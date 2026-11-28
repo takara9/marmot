@@ -13,6 +13,88 @@
 1. **周期ポーリングと全件処理の拡張性** — 多くのループが数秒ごとにリソース一覧を取得して順次処理します。リソース数や外部操作時間が増えると、変更検知の遅延や 1 回の reconcile の長時間化につながります。etcd watch / work queue の導入、処理時間・キュー長の計測、上限付き並列処理を段階的に検討します。例: [scheduler-controller.go](../pkg/controller/scheduler-controller.go#L73)、[network-controller.go](../pkg/controller/network-controller.go#L105)。
 2. **状態書き込み失敗の扱いが不統一** — 一部の遷移では DB 更新エラーを無視しています。外部操作の成功後に状態だけ更新できない場合、実体と etcd の状態が食い違い、次の reconcile が二重実行・誤判定する可能性があります。ステータス更新の失敗を共通のログ／メトリクスへ記録し、必要な操作を安全に再実行できるようにします。例: [volume-controller.go](../pkg/controller/volume-controller.go#L203)、[gateway-controller.go](../pkg/controller/gateway-controller.go#L360)、[kubernetes-engine-controller.go](../pkg/controller/kubernetes-engine-controller.go#L226)。
 3. **複数ステップ操作の進捗可視性** — VM 作成・Ansible・IPAM 解放など複数の副作用がある処理は、段階ごとの完了状態や所要時間を一貫して追跡できる仕組みがあると、障害時の原因特定と安全な再試行が容易になります。
+4. **外部コマンドのタイムアウトとキャンセルが統一されていない**（優先度: 高〜中） — `exec.CommandContext` を使う箇所（ceph、lvm、`virt-customize`、`ovn-nbctl` / `ovn-sbctl`、`ip netns exec … curl` など）と、期限なしの `exec.Command` を使う箇所が混在します。`context.WithTimeout` を使う箇所も、親が `context.Background()` のため、コントローラーの `Stop()` や marmotd の停止とは連動しません。直列の制御ループでは、1 件のハングが同じコントローラーの全リソースを止めます。
+   - **高 — 制御ループを止め得る箇所**:
+     - `ansible-playbook`: [runAnsiblePlaybookWithLogging](../pkg/controller/ansible-playbook-log.go#L96) は期限もキャンセルもなく `cmd.Run()` で待ちます。Gateway、VPN Gateway、ALB、NLB が使います。渡しているのは SSH の `ConnectTimeout=5` だけで、接続後のハングは防げません。
+     - ALB の `ssh`: agent 状態の読み取り（[application-load-balancer-ansible.go](../pkg/controller/application-load-balancer-ansible.go#L185)）と設定ハッシュの取得（[application-load-balancer-ansible.go](../pkg/controller/application-load-balancer-ansible.go#L241)）が、期限も `ConnectTimeout` もなしで毎周期の reconcile から呼ばれます。
+     - MKE コントロールプレーンのホスト操作: `systemctl`（[kubernetes-engine-etcd-systemd.go](../pkg/controller/kubernetes-engine-etcd-systemd.go#L37)）、`ip` / `ovs-vsctl`（[kubernetes-engine-control-plane-network_linux.go](../pkg/controller/kubernetes-engine-control-plane-network_linux.go#L45)）、`iptables` / `sysctl`（[kubernetes-engine-control-plane-nat_linux.go](../pkg/controller/kubernetes-engine-control-plane-nat_linux.go#L17)）。
+     - ジョブ実行: [db-job.go](../pkg/db/db-job.go#L261) はユーザー指定のコマンドを期限なしで実行します。
+   - **中 — marmotd 本体のホスト操作**: `qemu-img` ほか（[qcow.go](../pkg/qcow/qcow.go#L17)）、ゲストのセットアップ（`qemu-nbd`、`mount`、`kpartx`、`parted`、`partprobe`、`udevadm settle`。[setup-linux.go](../pkg/util/setup-linux.go#L446)）、`genisoimage`（[cloud-init.go](../pkg/marmotd/cloud-init.go#L71)）、`targetcli`（[volumes.go](../pkg/marmotd/volumes.go#L26)）、`ovs-vsctl` / `ovs-ofctl`（[ovs.go](../pkg/networkfabric/ovs.go#L47)）、`netplan apply` / `virsh net-*`（[hostbridge.go](../pkg/util/hostbridge.go#L396)）。NBD デバイスの操作がハングすると、マウントや NBD 接続が残り、`defer` の後片付けも期限なしです。
+   - **補助コントローラー**: mke-lb-controller の `haproxy -c` と `systemctl reload` / `restart`（[haproxy.go](../cmd/mke-lb-controller/haproxy.go#L70)）。marmot-lb-agent は「marmotd 外の補助コントローラー」の節を参照してください。
+   - **対応案**: 共通ヘルパー（context、既定のタイムアウト、出力サイズの上限、エラーへの stderr 付与）を用意します。コントローラーの停止と連動する親 context を渡します。`ansible-playbook` や `ssh` は子プロセスを生成するため、プロセスグループ単位の停止（`Setpgid`、`WaitDelay`）が必要です。`ssh` には `ConnectTimeout` と `ServerAliveInterval` を付けます。
+   - **対応済みに近いもの**: MKE ノードへの SSH 実行は、ダイヤル 10 秒、コマンド 5 分のタイムアウトがあり、期限切れで接続ごと強制クローズします（[kubernetes-engine-node-ssh.go](../pkg/controller/kubernetes-engine-node-ssh.go#L20)）。
+5. **グレースフルシャットダウンがない**（優先度: 高） — marmotd は SIGTERM / SIGINT を受けても、各処理を止める順序が決まっていません（[marmotd-main.go](../cmd/marmotd/marmotd-main.go)）。
+   - `signal.Notify` / `signal.NotifyContext` がありません。
+   - 各コントローラーの `Stop()` は、起動時の戻り値を `_` に捨てているため、どこからも呼ばれません。
+   - API サーバーは `e.Start()` / `e.StartTLS()` で起動し、`e.Shutdown()` を呼びません。処理中のリクエストを待たずに終了します。
+   - 内部 DNS は `context.Background()` で起動しており、止める手段がありません。
+   - `defer` で行っているログの flush と telemetry の終了は、`e.Start()` が戻らないため、SIGTERM では実行されません。etcd クライアントを閉じる処理（`Server.Close()`）も呼ばれません。
+   - [marmot.service](../cmd/marmotd/marmot.service) は `ExecStart=/bin/sh -c "cd …; marmotd …"` で `exec` を使わず、SIGTERM が marmotd 本体に届かない可能性があります。`KillMode` と `TimeoutStopSec` の指定もないため、停止は cgroup 全体への SIGTERM と 90 秒後の SIGKILL になります。`Restart=always` なので、`systemctl restart` のたびに強制終了が起きます。
+   - **影響**: 状態遷移の途中での中断（項目 6）、`ansible-playbook`、`qemu-nbd` + `mount`、`genisoimage`、`virt-customize` など子プロセスと一時リソースの残留、書き込み系 API の打ち切り、ログと telemetry の取りこぼし。
+   - **注意**: 停止時に VM や libvirt のドメインは止めません。対象は marmotd 自身のプロセスだけです。進行中の長時間処理を待ち切れない場合は、期限付きで諦める必要があります。
+   - **対応案**: `main` で `signal.NotifyContext(SIGTERM, SIGINT)` を受け、次の順で停止します。(1) API の新規受付を止める（`e.Shutdown(ctx)`、期限 10〜30 秒）、(2) 各コントローラーの `Stop()`（戻り値を保持する）、(3) 外部コマンドを context で期限付きキャンセル（項目 4 が前提）、(4) 内部 DNS の停止、(5) telemetry とログの flush、(6) etcd のクローズ。systemd は `exec marmotd …` にし、`TimeoutStopSec` をコントローラーの停止にかかる最長時間より少し長く設定します。
+6. **再起動後の「途中状態」の回復方針がコントローラーごとに違う**（優先度: 中〜高） — 同じ目的の状態でも、再起動後の結果が次のように分かれます。
+   | 方式 | コントローラー | 再起動後の挙動 |
+   |---|---|---|
+   | A. 状態から冪等に再開する | Network、Gateway、VPN Gateway、ALB、NLB、MKE | 実体の有無を確認して続きを進める。Gateway 系は `AnsibleRetries` と `ConfiguringSince` をラベルに永続化しており、再起動後も継続する |
+   | B. 自動再開せず `ERROR` にする | Server（[server-controller.go](../pkg/controller/server-controller.go#L385)） | `PROVISIONING` は、再起動後に `ERROR` になり、再作成を求める |
+   | C. 何もしないか、時間で整理する | Image（[image-controller.go](../pkg/controller/image-controller.go#L193)）、Volume（[volume-controller.go](../pkg/controller/volume-controller.go#L18)） | Image の `CREATING` は実装がなく、再起動で作成 goroutine が失われて滞留する。Volume の `PROVISIONING` / `ERROR` は、最終更新から 10 分で自動削除される |
+   | D. 失敗すると `ERROR` に遷移する | Network の `PROVISIONING` 再開失敗、Server の `STARTING` / `STOPPING` | 以後の回復は `ERROR` の扱いに依存する。Server の `ERROR` は何もしない分岐（[server-controller.go](../pkg/controller/server-controller.go#L314)）で、Network の `ERROR` は自動復旧を試みる |
+   - **問題点**: (1) 同じ「再起動」で結果が 3 通りに分かれ、ユーザーが予測できない。(2) 再試行の上限と永続化が一貫しない（Gateway 系はラベルに永続化するが、Server、Image、Volume にはなく、Volume の再試行はメモリ上だけ）。(3) 「進行中」か「中断された」かを判定する材料がバラバラ（Volume は更新日時だけ、Gateway 系は `ConfiguringSince` ラベル、Server と Image には判別情報がない）。(4) `ERROR` が終端のコントローラーと、自動復旧するコントローラーが混在する。
+   - **対応案**: (1) 各 `PROVISIONING` 系の状態を「冪等に再開できる」と「再開できないので `FAILED` にして理由を残す」に分類して明文化する。(2) 開始時刻、所有ノード、最終 heartbeat などの共通の進行情報を、ステータスまたはラベルに持たせる。(3) 再試行の上限とバックオフを、Gateway 系の `AnsibleRetries` を参考に、永続化された共通の仕組みにする。(4) 移行は Image の `CREATING`、Server の `PROVISIONING`、Volume の `PROVISIONING` の順で揃える。方針の決定が先で、実装はその後です。
+7. **複数ノード動作時の排他が統一されていない**（優先度: 中〜高） — 排他の仕組みが 3 層に分かれ、層ごとに方式が違います。
+   - **担当ノードの判定**: 共通の [evaluateNodeAssignment](../pkg/controller/node-filter.go#L16)（`metadata.nodeName` を照合し、未設定は「担当なし」）を Server、Volume、Image、Network、Gateway、VPN Gateway、ALB、NLB が使います。**MKE は独自実装**で、`nodeName` 未設定を「自分が担当」とみなします（[isKubernetesEngineOwnerHost](../pkg/controller/kubernetes-engine-controller.go#L606)）。`nodeName` が未設定のデータが残っていると、複数ノードが同時にコントロールプレーンを構築し得ます（コード上のコメントもスプリットブレインを懸念しています）。
+   - **担当ノードの決め方が 3 通り**: API の作成時に受け付けたノードを `assignNodeNameIfUnset` で割り当てる（Network、Gateway、ALB、NLB）、スケジューラーのリーダーが割り当てる（Server）、iSCSI サーバーのノードを探して割り当てる（Volume）。Server は、VM コントローラーの `ResolveAndAssignServerNodeByStorage`（[server.go](../pkg/marmotd/server.go#L272)。ストレージ制約や `nodeName` 指定がある場合だけ割り当て、`UpdateServer` で書き込む）と、スケジューラーの `AssignNodeToServer`（`CAS` 付き、設定済みならスキップ）の 2 経路があります。
+   - **リーダー選出**: Scheduler と Network は、アクティブな HostStatus のうち `HostId` 最小のノードをリーダーとします（[scheduler.go](../pkg/marmotd/scheduler.go#L35)）。etcd のリースやロックは使っておらず、フェンシングがありません。ハートビートの遅延や HostStatus の一時的なずれで、2 ノードが同時にリーダーを名乗り得ます。ほかのコントローラーにはリーダーの概念がなく、「1 ノードだけでよい処理」の仕組みが分かれています。
+   - **データ更新の排他**: `LockKey`（etcd の分散ミューテックス）と `PutJSONCAS`（ModRevision による楽観排他）の併用が基本ですが、使い方に差があります。Network の `UpdateVirtualNetworkStatus` は戻り値がなく、失敗が呼び出し元に伝わりません。`UpdateServerStatus` は競合時に上限なしで再試行します。[LockKey](../pkg/db/db-etcd.go#L140) は共有の `Database` のフィールド `d.Mutex` に毎回代入するため、1 つの `Database` を複数の goroutine（API ハンドラーなど）で共有すると、フィールドへの書き込みが競合します（戻り値のミューテックスで解放するため、通常は動作します）。
+   - **フェイルオーバーがない**: リソースは担当ノードに固定され、そのノードが停止しても、別ノードが引き継ぎません。例外は mgmt ネットワークの head 引き継ぎだけです。
+   - **対応案**: (1) MKE の `nodeName` 未設定時の扱いを共通関数と揃える（または共通関数で選べるようにする）。(2) etcd のリース／ロックによるリーダー選出とフェンシングトークンを導入する。(3) 状態更新の API を共通化する（`CAS` 付き、競合時は上限付きで再試行、戻り値でエラーを返す）。(4) 担当ノード障害時のフェイルオーバー方針（自動か手動か）を決める。
+8. **状態更新エラーを握りつぶしている箇所が、コントローラーごとに偏在する**（優先度: 中） — 項目 2 の実測です。`pkg/controller/` の本体コードで、状態更新の失敗を呼び出し元で扱っていない箇所の概数は次のとおりです。Server、Volume、Image は、エラーを確認しています。
+   | コントローラー | 概数 | 形態 |
+   |---|---|---|
+   | ALB | 約 42 | `_ = c.db.Update…` |
+   | NLB | 約 31 | 同上 |
+   | VPN Gateway | 約 27 | 同上 |
+   | Network | 約 27 | 戻り値のない関数（[UpdateVirtualNetworkStatus](../pkg/db/db-virtual_network.go#L378)）を呼ぶだけ |
+   | Gateway | 約 25 | `_ = c.db.Update…` |
+   | MKE | 約 18 | 同上 |
+   - **形態**: (a) 戻り値を `_ =` で捨てる（Gateway 系、MKE。DB 側の [UpdateGatewayStatusWithMessage](../pkg/db/db-gateway.go#L302) は失敗してもログを出さずにエラーを返すだけなので、**書き込み失敗がログにも残りません**）。(b) そもそも戻り値がない（Network。エラーは DB 層で `slog.Error` に出すだけで、呼び出し側は成否を知れず、後続の判断ができません。競合は再試行するため堅牢です）。
+   - **実害になる場面**: `FAILED` / `ERROR` への遷移が書けないと、状態が古いまま同じ失敗を毎周期繰り返します。Gateway の `ACTIVE` → `CONFIGURING` への遷移が書けないまま ansible を実行すると、状態が `ACTIVE` のままになります（[gateway-controller.go](../pkg/controller/gateway-controller.go#L352) 付近）。再試行回数の書き込み失敗は、上限（`FAILED` への遷移）に到達しないまま回り続ける恐れがあります。外部操作の成功後に状態だけ書けないと、次の reconcile で二重実行や誤判定が起きます。
+   - **対応案**: 状態更新の共通ヘルパーを用意し、失敗時はリソース種別、ID、遷移先の状態、エラーを構造化ログに出し、メトリクスのカウンターを増やします。遷移の種類で扱いを分けます。(1) 実体操作の前提になる書き込み（`PENDING` → `PROVISIONING` など）は、失敗したら実体操作を止めて呼び出し元へ返し、再試行する。(2) `FAILED` / `ERROR` への遷移は、失敗をエラーログに記録し、次の周期で再度遷移を試みる。(3) メッセージだけの更新は、ログのみでよい。Network の `void` 関数は `error` を返す形に変更します。着手順は、Gateway、VPN Gateway、ALB、NLB の `ACTIVE` ⇄ `CONFIGURING` と `FAILED` への遷移、MKE の `PROVISIONING`、メッセージ更新の順です。
+9. **バックグラウンド goroutine の管理が不足している**（優先度: 中〜高） — 各コントローラーのループは `stopChan` / `doneChan` / `stopOnce` で停止と待機ができますが（etcd watch の goroutine も context のキャンセルと待機が揃っています）、それ以外の goroutine は追跡も停止もできません。
+   - **未追跡の goroutine**: Image コントローラーは、作成と同期の処理を 4 箇所の `go func` で起動します（[image-controller.go](../pkg/controller/image-controller.go#L163)、[image-controller.go](../pkg/controller/image-controller.go#L173)、[image-controller.go](../pkg/controller/image-controller.go#L184)、[image-controller.go](../pkg/controller/image-controller.go#L293)）。`WaitGroup` や `doneChan` に登録されておらず、親の context は `context.Background()` のため `Stop()` と連動しません。`Stop()` が戻っても動き続け、並列数にも上限がありません。
+   - **同期 goroutine の重複起動**: [startFollowerSync](../pkg/controller/image-controller.go#L270) は、`CREATING` への状態更新に失敗しても、ログを出すだけで `return` せずに goroutine を起動します。`IMAGE_WAITING` は毎周期処理されるため、更新が失敗し続けると、同じ Image の同期 goroutine が周期ごとに増える可能性があります。`PENDING` 側は更新失敗時に `continue` するため安全です。**未再現**です。
+   - **内部 DNS の停止が呼ばれない**: [StartInternalDNSServer](../pkg/internal-dns/dns-server.go#L80) には `ctx.Done()` を待つ停止用の goroutine がありますが、main は `context.Background()` を渡しており（[marmotd-main.go](../cmd/marmotd/marmotd-main.go#L189)）、キャンセルされません。停止の完了を待つ手段もありません。
+   - **`Stop()` の待機に期限がない**: 各コントローラーの `Stop()` は `<-c.doneChan` を期限なしで待ちます（例: [server-controller.go](../pkg/controller/server-controller.go#L168)）。外部コマンドがハングしたループがあると、停止も戻りません。さらに `Stop()` は main から呼ばれていません（共通の課題 5）。
+   - **panic からの保護がない**: テスト以外のコードに `recover()` がありません。コントローラーのループ、Image の作成、DNS、watch のどの goroutine で panic が起きても、marmotd プロセス全体が停止し、`PROVISIONING` 中の処理の中断（共通の課題 6）も同時に起きます。1 件のリソースの不正なデータで、全コントローラーが止まる可能性があります。
+   - **管理方法が統一されていない**: `sync.WaitGroup` を使うのは [loki_slog.go](../pkg/marmotd/loki_slog.go) だけで、ほかはチャンネルで個別に待つ方式です。ログ送信の flush は、main の `defer` が SIGTERM で実行されないため、機能しません（共通の課題 5）。
+   - **管理できている箇所**: API キー掃除用の goroutine（`cleanupCancel` / `cleanupDone`。ただし `Server.Close()` が呼ばれていません）、mgmt DNS のフォワーダー（セマフォで同時数を制限）、MKE ノードへの SSH 実行（タイムアウトで接続ごと閉じて goroutine を終了）。
+   - **対応案**: (1) Image の作成と同期を、`WaitGroup` と、`Stop()` でキャンセルされる親 context で管理する。(2) 状態更新に成功した場合だけ goroutine を起動する（`startFollowerSync`）、または処理中の ID を記録して二重起動を防ぐ。(3) 内部 DNS に、キャンセル可能な context を渡し、停止完了を待つ。(4) `Stop()` の待機にタイムアウトを付け、超過をログに出す。(5) goroutine の入口に `recover` 付きの共通ラッパーを置き、ログを出して、対象リソースを `ERROR` にするか継続する。(6) Image の作成にセマフォまたはワーカープールを導入し、並列数を制限する。(1)(3)(4) は外部コマンドの期限とキャンセル（共通の課題 4）とグレースフルシャットダウン（共通の課題 5）が前提または同時対応です。
+10. **管理対象 VM への SSH でホスト鍵を検証していない**（優先度: 中〜高、セキュリティ） — marmotd が VM へ SSH で接続するすべての経路で、ホスト鍵を検証しません。
+   | 経路 | 設定 | 接続先 |
+   |---|---|---|
+   | MKE ノードへの SSH（Go の `x/crypto/ssh`） | `ssh.InsecureIgnoreHostKey()`（[kubernetes-engine-node-ssh.go](../pkg/controller/kubernetes-engine-node-ssh.go#L616)） | MKE ノード VM |
+   | Gateway の ansible | `StrictHostKeyChecking=no`、`UserKnownHostsFile=/dev/null`（[gateway-ansible.go](../pkg/controller/gateway-ansible.go#L202)） | Gateway VM（`BindPublicIpAddress`） |
+   | VPN Gateway の ansible | 同上（[vpn-gateway-ansible.go](../pkg/controller/vpn-gateway-ansible.go#L194)） | VPN Gateway VM |
+   | NLB の ansible | 同上（[network-load-balancer-ansible.go](../pkg/controller/network-load-balancer-ansible.go#L179)） | NLB VM |
+   | ALB の ansible | 同上（[application-load-balancer-ansible.go](../pkg/controller/application-load-balancer-ansible.go#L160)） | ALB VM |
+   | ALB の `ssh`（状態読み取りとハッシュ取得） | 同上（[application-load-balancer-ansible.go](../pkg/controller/application-load-balancer-ansible.go#L180)、[application-load-balancer-ansible.go](../pkg/controller/application-load-balancer-ansible.go#L236)） | ALB VM |
+   | mactl の `server ansible` | `ANSIBLE_HOST_KEY_CHECKING=False`、`UserKnownHostsFile=/dev/null`（[server_ansible.go](../cmd/mactl/cmd/server_ansible.go#L500)） | ユーザーの VM |
+   - **状況**: いずれの経路でも鍵は保存も照合もされません。MKE ノードの箇所には、「使い捨ての VM で、事前にホスト鍵を検証する手段がない」ため無視する、というコメントがあります。
+   - **影響**: 接続先のなりすましと中間者攻撃を検知できません。接続は root 権限で、ansible による設定の適用、`/etc` 配下への書き込み、MKE のクラスタ証明書や admin の kubeconfig の配布を行います。鍵認証のため秘密鍵そのものは漏れませんが、偽のホストへ設定やファイルを渡す、結果を偽装して `ACTIVE` と誤認させる、といった影響があります。Gateway は接続先がホストブリッジ上の公開側アドレスで、他の経路より外部に近く、攻撃面が広くなります。
+   - **検証が難しい背景**: VM は cloud-init で作られ、初回起動時にゲスト側でホスト鍵が生成されます。marmotd 側にはその鍵を知る手段がなく、cloud-init で `ssh_keys` / `ssh_genkeytypes` / `phone_home` を指定する処理も `pkg/` 配下に見当たりません。`UserKnownHostsFile=/dev/null` のため、初回の鍵も保存されず、初回接続で信頼する方式（TOFU）にも必要な情報が残りません。
+   - **対応案**: (1) 事前配布: marmotd が VM ごとにホスト鍵ペアを生成して cloud-init の `ssh_keys` で注入し、公開鍵を DB（VM のメタデータ）に保存して接続時に照合する。最も確実。(2) TOFU: 初回接続で得た鍵を DB に保存し、2 回目以降は照合する。鍵が変わったら失敗または `ERROR` にする。実装は小さいが、VM の再作成時に保存した鍵を更新する必要がある。(3) 実装: Go 側は `HostKeyCallback`（`ssh.FixedHostKey` または DB を引く独自のコールバック）を実装する。ansible と `ssh` コマンドは、`known_hosts` ファイルを用意して `StrictHostKeyChecking=yes` にする。(4) 優先順: 公開側に近い Gateway と、秘密を扱う MKE ノードを先にする。
+   - **注意**: コード上の読み取りによる指摘で、攻撃の再現はしていません。mactl の経路は、ユーザーが自分の VM へ接続する用途のため、marmotd の自動接続とは影響が異なります。
+11. **Gateway / VPN Gateway / ALB / NLB のコントローラーにコードの重複が大きい**（優先度: 中、保守性） — この 4 つのコントローラー（合計約 4,100 行）は、ほぼ同じ構造をコピーして作られています。共通の課題 4、8、9、10 などの課題が 4 箇所に同時に存在するのも、このためです。
+   - **計測**: 重複検出ツール `dupl`（一時的にインストールし、計測後に削除。リポジトリのファイルは変更していません）による概数です。`pkg/controller/` のテストを除く約 14,800 行で、`-t 100` で 15 グループ、`-t 50` で 52 グループが見つかります。リポジトリ全体（`pkg/` と `cmd/`、テストと生成コードを除く）では `-t 100` で 62 グループです。閾値によって変わる目安で、重複の割合ではありません。
+   - **構造の重複**: 関数の並びがほぼ同一です。`Start*Controller`、`*ControllerLoop`、`reconcile*Pending` / `Provisioning` / `Configuring` / `Active` / `Deleting`、`wait*SSHReadiness`、`handle*ConfigFailure`、`increment*ConfigRetries`、`ensure*ManagedServerLabel`、`update*Labels`、`ensure*ServerEntry`、`build*ServerSpec`、`*AppliedConfigHash`、`*ConfiguringSince` が、Gateway（[gateway-controller.go](../pkg/controller/gateway-controller.go)）と VPN Gateway（[vpn-gateway-controller.go](../pkg/controller/vpn-gateway-controller.go)）で対応しています。
+   - **重複するブロック（30〜75 行）**: `Stop()` と起動処理（`Stop()` は 11 コントローラーに同じ形で存在）、`PENDING` からのサーバー作成（ALB、NLB、VPN）、`handle*ConfigFailure` と `increment*Retries`（Gateway、VPN、NLB）、`ensure*ServerEntry` と `build*ServerSpec`（Gateway と NLB で約 75 行が一致）、ALB と NLB の 40〜60 行のブロック。同名の補助関数も別々に存在します（`lookupNetworkMaskLen`、`deriveGatewayInternalInterfaceAddress`、`findServerByName`。[gateway-controller.go](../pkg/controller/gateway-controller.go#L510)、[vpn-gateway-controller.go](../pkg/controller/vpn-gateway-controller.go#L48)）。
+   - **ansible の実行**: 4 つの `*-ansible.go` の末尾 22〜23 行が同一です。ログの共通処理（[runAnsiblePlaybookWithLogging](../pkg/controller/ansible-playbook-log.go#L96)）は切り出されています。
+   - **DB 層**: [db-load-balancer.go](../pkg/db/db-load-balancer.go)、[db-network-load-balancer.go](../pkg/db/db-network-load-balancer.go)、[db-vpn-gateway.go](../pkg/db/db-vpn-gateway.go) で、約 76 行の同一ブロックが 3 つ重複しています。
+   - **その他**: `kubernetes-engine-node-scale-in.go` の中で 23 行のブロックが 2 回、`kubernetes-engine-etcd-systemd.go` と `kubernetes-engine-pki.go` で 16 行の一致があります。Server、Volume、Network、Image、Host、MKE のループ起動部も、`ticker` + `stopChan` + `doneChan` の形を繰り返しています。
+   - **影響**: 同じ修正を 4 箇所に入れる必要があり、漏れによるコントローラー間の挙動の差が既に出ています。例として、`ConnectTimeout=5` は Gateway と VPN の ansible にあり（[gateway-ansible.go](../pkg/controller/gateway-ansible.go#L202)、[vpn-gateway-ansible.go](../pkg/controller/vpn-gateway-ansible.go#L194)）、NLB と ALB にはありません。`ConfiguringSince` による SSH 待機も、Gateway と VPN にだけあります。課題を共通部分で直すほうが、個別に直すより効果が大きい構造です。
+   - **対応案**: 「VM を持つ ansible 管理リソース」の共通フロー（`PENDING` → `PROVISIONING` → `CONFIGURING` → `ACTIVE` ⇄ `DELETING`、再試行、SSH 待機、設定ハッシュの比較）を共通化し、playbook の生成、サーバー仕様の作成、ハッシュの計算などリソース固有の部分をインターフェースとして差し込みます。全面的な書き換えはせず、既に同一のブロック（`Stop()` と起動処理、`incrementRetries`、`handleConfigFailure`、`updateLabels`、補助関数、DB 層の同一ブロック）から段階的に進めます。
+   - **前提と注意**: コントローラーの単体テストが十分でない場合は、先に Ginkgo のテストで現行の挙動を固定します。重複そのものは機能の不具合ではないため、先に挙げた課題（共通の課題 4、8、9、10）の修正と同時に、共通化する部分から進めるのが効率的です。
 
 ## コントローラー別
 
@@ -56,16 +138,19 @@
 
 ### Host コントローラー
 
+- **対応方針 — etcd watch の対象外**: Host コントローラーは etcd のリソースを reconcile せず、自ノードの情報を収集して `hoststatus` へ書き込みます。watch する対象がなく、書き込みが自己通知になるだけなので、10 秒周期のままとします。
 - **中 — ホスト状態の更新失敗で OVN bootstrap の再試行もスキップする**: 定期処理では HostStatus の収集・更新が失敗すると戻り、後続の OVN bootstrap を実行しません（[host-controller.go](../pkg/controller/host-controller.go#L81)）。両処理を独立させ、片方の一時障害で他方の復旧が妨げられないようにします。
 - **低 — 初回 HostStatus の失敗はログのみで起動を継続する**: 初回収集エラーでもサービスは続行します（[host-controller.go](../pkg/controller/host-controller.go#L35)）。起動後、状態が正常に登録されるまでの readiness / health を明示すると、スケジューラーや運用監視が初期化途中のノードを判別しやすくなります。
 
 ### Scheduler コントローラー
 
+- **対応状況 — Server 変更の検知**: `/marmot/server/` の etcd watch を通知に使い、変更時と watch の開始・再作成時に、リーダー判定と未割当 `PENDING` Server の割り当てを含む全件 reconcile を要求します。通知は集約し、watch 起因の実行は前回の処理完了から1秒以上空けます。5秒周期と直列処理は維持し、watch の終了・エラーはログに記録して再試行します。停止時は watch の終了を待ちます。`/marmot/hoststatus/` はハートビートで定期更新されるため watch せず、リーダーの交代は5秒周期で検知します。VM コントローラーによる Server の状態更新や自身の割り当て書き込みでも通知されますが、実行は1秒以上空けるため、非リーダーのノードは `hoststatus` の取得のみ、リーダーは Server の全件取得が増えます。単体テストは [image-scheduler-watch_test.go](../pkg/controller/image-scheduler-watch_test.go) に追加しました。
 - **中 — ノード負荷を Server 台数だけで評価する**: `buildNodeLoads` は削除中でない Server の数を数え、最少台数のノードへ割り当てます（[scheduler-controller.go](../pkg/controller/scheduler-controller.go#L167)、[scheduler-controller.go](../pkg/controller/scheduler-controller.go#L193)）。CPU / メモリ / ストレージ容量や Server 要求量を考慮しないため、ノードごとの容量差が大きい環境では偏りが残ります。まず配置制約と容量の情報源を明文化し、容量を考慮したスコアリングを検討します。
 - **低 — リーダーは HostStatus から毎周期決定される**: リーダー確認はアクティブホスト状態に基づきます（[scheduler-controller.go](../pkg/controller/scheduler-controller.go#L76)、[scheduler.go](../pkg/marmotd/scheduler.go#L35)）。ホスト状態の更新遅延時にも二重実行を防ぎたい場合は、etcd のリース／ロックによるリーダーフェンシングを検討します。
 
 ### Image コントローラー
 
+- **対応状況 — Image 変更の検知**: `/marmot/image/` の etcd watch を通知に使い、変更時と watch の開始・再作成時に全件 reconcile を要求します。`/marmot/osTemplateImage/` のキーは対象外です。通知は集約し、watch 起因の実行は前回の処理完了から1秒以上空けます。5秒周期と直列処理は維持し、watch の終了・エラーはログに記録して再試行します。停止時は watch の終了を待ちます。作成・同期の重い処理は従来どおり goroutine で実行するため、制御ループは短時間で終わります。全件取得は残ります。単体テストは [image-scheduler-watch_test.go](../pkg/controller/image-scheduler-watch_test.go) に追加しました。
 - **中 — 非同期作成中の Image は再起動後に自動再開しない**: `PENDING` から `CREATING` に変更して作成処理を goroutine で起動しますが、後続の `CREATING` 分岐はログのみです（[image-controller.go](../pkg/controller/image-controller.go#L151)、[image-controller.go](../pkg/controller/image-controller.go#L160)、[image-controller.go](../pkg/controller/image-controller.go#L190)）。プロセス終了で goroutine が失われた場合に作成が滞留するため、処理の永続化、起動時の再開判定、またはタイムアウト後の明示的な失敗遷移を設けます。
 - **中 — 作成 goroutine の並列数に上限がない**: 同一ループ内で複数の `PENDING` Image があればそれぞれ goroutine を起動します（[image-controller.go](../pkg/controller/image-controller.go#L133)）。大量同時登録時の帯域・CPU・ディスク負荷を抑えるため、並列数制御とキャンセル可能なワークキューを検討します。
 
@@ -124,3 +209,11 @@
 3. mke-lb-controller の入力取得失敗時に最後の正常 HAProxy 設定を維持する。
 4. Image / mke-node-controller のプロセス再起動をまたぐ処理状態を回復可能にする。
 5. 各コントローラーの状態永続化エラーと reconcile 所要時間を共通に可観測化する。
+6. 外部コマンドの共通ヘルパー（期限とキャンセル）を導入する。まず `runAnsiblePlaybookWithLogging` と ALB の `ssh` 2 箇所に適用し、次に MKE のホスト操作、残りの順に置き換える（共通の課題 4）。
+7. グレースフルシャットダウンを導入する。外部コマンドのキャンセル伝播（項目 6）が前提で、同時か直後に行う（共通の課題 5）。
+8. Gateway、VPN Gateway、ALB、NLB、MKE の状態更新エラーの扱いを共通化する（共通の課題 8）。
+9. 再起動後の途中状態の回復方針を決めて揃える。Image の `CREATING`、Server の `PROVISIONING`、Volume の `PROVISIONING` の順（共通の課題 6）。
+10. MKE の担当ノード判定を共通関数と揃え、リーダー選出にフェンシングを導入する（共通の課題 7）。
+11. goroutine の入口に `recover` 付きの共通ラッパーを置き、Image の作成・同期の二重起動を防ぎ、`Stop()` と連動して追跡する（共通の課題 9）。`startFollowerSync` の二重起動の確認と `recover` は、他の項目と独立して先に着手できる。
+12. SSH のホスト鍵検証を導入する。まず Gateway と MKE ノードに適用し、VM ごとのホスト鍵の生成・保存・照合の方式（事前配布か TOFU か）を決める（共通の課題 10）。
+13. Gateway / VPN Gateway / ALB / NLB の共通フローを共通化する。現行の挙動をテストで固定したうえで、同一のブロックから段階的に進め、共通の課題 4、8、9、10 の修正を共通部分に入れる（共通の課題 11）。
