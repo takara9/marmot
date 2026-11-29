@@ -29,6 +29,12 @@ type controller struct {
 	allowedUpstreamCIDRs []netip.Prefix
 	domain               string // 自己ドメイン (例: "labo.local")
 	lookupDNSRecord      func(context.Context, string) ([]byte, bool, error)
+	stopped              chan struct{} // シャットダウン完了時にクローズされる
+}
+
+// Done は DNS サーバーの停止完了を通知するチャネルを返します。
+func (c *controller) Done() <-chan struct{} {
+	return c.stopped
 }
 
 // StartInternalDNSServer はサーバーを非同期で開始し、制御構造体を返します。
@@ -61,6 +67,7 @@ func StartInternalDNSServer(ctx context.Context, node string, etcdUrl string, cf
 		domain:               cfg.Domain,
 		client:               &dns.Client{Timeout: 5 * time.Second},
 		allowedUpstreamCIDRs: allowedUpstreamCIDRs,
+		stopped:              make(chan struct{}),
 	}
 
 	// DNSサーバーの実体を作成
@@ -78,6 +85,7 @@ func StartInternalDNSServer(ctx context.Context, node string, etcdUrl string, cf
 
 	// Graceful Shutdown 用の監視ゴルーチン
 	go func() {
+		defer close(c.stopped)
 		<-ctx.Done() // 外部（main等）からの終了通知を待機
 		slog.Debug("DNSサーバーのシャットダウンを開始します...")
 
