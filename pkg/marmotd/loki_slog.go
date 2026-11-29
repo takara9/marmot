@@ -32,6 +32,9 @@ type lokiWriter struct {
 	closed bool
 	ch     chan lokiEntry
 	wg     sync.WaitGroup
+
+	pushCtx    context.Context
+	cancelPush context.CancelFunc
 }
 
 type lokiEntry struct {
@@ -80,7 +83,10 @@ func newLokiWriter(cfg *MarmotdConfig) (*lokiWriter, error) {
 		labels["node"] = node
 	}
 
+	pushCtx, cancelPush := context.WithCancel(context.Background())
 	w := &lokiWriter{
+		pushCtx:    pushCtx,
+		cancelPush: cancelPush,
 		pushURL: pushURL,
 		client: &http.Client{
 			Timeout: 3 * time.Second,
@@ -266,6 +272,9 @@ func (w *lokiWriter) Enqueue(ts time.Time, line string) {
 func (w *lokiWriter) run() {
 	defer w.wg.Done()
 	for entry := range w.ch {
+		if w.pushCtx.Err() != nil {
+			continue
+		}
 		if err := w.push(entry); err != nil {
 			fmt.Fprintf(os.Stderr, "failed to push log to loki: %v\n", err)
 		}
@@ -286,7 +295,7 @@ func (w *lokiWriter) push(entry lokiEntry) error {
 		return err
 	}
 
-	req, err := http.NewRequest(http.MethodPost, w.pushURL, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(w.pushCtx, http.MethodPost, w.pushURL, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
@@ -308,7 +317,7 @@ func (w *lokiWriter) push(entry lokiEntry) error {
 	return nil
 }
 
-func (w *lokiWriter) Close(context.Context) error {
+func (w *lokiWriter) Close(ctx context.Context) error {
 	w.mu.Lock()
 	if w.closed {
 		w.mu.Unlock()
@@ -318,6 +327,20 @@ func (w *lokiWriter) Close(context.Context) error {
 	close(w.ch)
 	w.mu.Unlock()
 
-	w.wg.Wait()
-	return nil
+	done := make(chan struct{})
+	go func() {
+		w.wg.Wait()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+		w.cancelPush()
+		return nil
+	case <-ctx.Done():
+		// 期限超過: 送信中のリクエストを中断し、未送信のログは破棄する
+		w.cancelPush()
+		<-done
+		return ctx.Err()
+	}
 }
