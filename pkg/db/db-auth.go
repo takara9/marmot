@@ -347,7 +347,7 @@ func bootstrapAdminPassword() string {
 	p := strings.TrimSpace(string(data))
 	valid := len(p) >= 8
 	for _, ch := range p {
-		if !((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')) {
+		if (ch < 'a' || ch > 'z') && (ch < 'A' || ch > 'Z') && (ch < '0' || ch > '9') {
 			valid = false
 		}
 	}
