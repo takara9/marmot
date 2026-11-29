@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/takara9/marmot/pkg/marmotd"
 
@@ -14,16 +15,45 @@ import (
 )
 
 var _ = Describe("downloadImageFromHeadWithContext", func() {
-	It("uses HTTPS when marmotd is configured for TLS", func() {
+	It("tries HTTPS first regardless of the follower's own TLS configuration", func() {
 		orig := marmotd.CurrentConfig()
-		marmotd.SetRuntimeConfig(&marmotd.MarmotdConfig{
-			APIListenAddr: "0.0.0.0:9443",
-			TLSCertFile:   "/etc/marmot/certs/server.crt",
-			TLSKeyFile:    "/etc/marmot/certs/server.key",
-		})
+		marmotd.SetRuntimeConfig(&marmotd.MarmotdConfig{APIListenAddr: "0.0.0.0:9443"})
 		defer marmotd.SetRuntimeConfig(orig)
 
 		Expect(buildHeadImageDownloadURL("10.0.0.2", "image-123")).To(Equal("https://10.0.0.2:9443/api/v1/image/image-123/qcow2"))
+	})
+
+	It("does not fall back to HTTP when the head node is not explicitly allowed", func() {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer server.Close()
+
+		destPath := filepath.Join(GinkgoT().TempDir(), "image.qcow2")
+		httpsURL := "https://" + strings.TrimPrefix(server.URL, "http://")
+		Expect(downloadImageFromHeadWithContext(context.Background(), httpsURL, destPath, "test-token")).NotTo(Succeed())
+		_, err := os.Stat(destPath)
+		Expect(os.IsNotExist(err)).To(BeTrue())
+	})
+
+	It("falls back to HTTP when the head node only serves HTTP and is explicitly allowed", func() {
+		orig := marmotd.CurrentConfig()
+		marmotd.SetRuntimeConfig(&marmotd.MarmotdConfig{ImageSyncHTTPAllowedHeads: []string{"127.0.0.1"}})
+		defer marmotd.SetRuntimeConfig(orig)
+
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("qcow2-bytes"))
+		}))
+		defer server.Close()
+
+		destPath := filepath.Join(GinkgoT().TempDir(), "image.qcow2")
+		httpsURL := "https://" + strings.TrimPrefix(server.URL, "http://")
+		Expect(downloadImageFromHeadWithContext(context.Background(), httpsURL, destPath, "test-token")).To(Succeed())
+
+		data, err := os.ReadFile(destPath)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(data)).To(Equal("qcow2-bytes"))
 	})
 
 	It("sends the auth token as a Bearer header", func() {

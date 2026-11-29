@@ -2,7 +2,9 @@ package db_test
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -462,6 +464,10 @@ var _ = Describe("Auth", Ordered, func() {
 		})
 
 		It("EnsureBootstrapAdmin seeds the default admin only on empty auth store", func() {
+			origPasswordFile := db.BootstrapAdminPasswordFile
+			db.BootstrapAdminPasswordFile = filepath.Join(GinkgoT().TempDir(), "absent")
+			DeferCleanup(func() { db.BootstrapAdminPasswordFile = origPasswordFile })
+
 			users, err := d.ListUsers()
 			Expect(err).NotTo(HaveOccurred())
 			for _, u := range users {
@@ -515,6 +521,49 @@ var _ = Describe("Auth", Ordered, func() {
 
 			err = d.DeleteUserById("bob")
 			Expect(err).NotTo(HaveOccurred())
+		})
+
+		It("EnsureBootstrapAdmin uses the installer-generated password file and removes it", func() {
+			origPasswordFile := db.BootstrapAdminPasswordFile
+			db.BootstrapAdminPasswordFile = filepath.Join(GinkgoT().TempDir(), "initial-admin-password")
+			DeferCleanup(func() { db.BootstrapAdminPasswordFile = origPasswordFile })
+
+			users, err := d.ListUsers()
+			Expect(err).NotTo(HaveOccurred())
+			for _, u := range users {
+				id := u.Metadata.Id
+				if id == "" {
+					id = u.Metadata.Name
+				}
+				if id != "" {
+					Expect(d.DeleteUserById(id)).To(Succeed())
+				}
+			}
+
+			Expect(os.WriteFile(db.BootstrapAdminPasswordFile, []byte("Ab3dEf7h\n"), 0600)).To(Succeed())
+			Expect(d.EnsureBootstrapAdmin()).To(Succeed())
+
+			_, err = d.AuthenticateUser(db.BootstrapAdminUserID, "Ab3dEf7h")
+			Expect(err).NotTo(HaveOccurred())
+			_, err = d.AuthenticateUser(db.BootstrapAdminUserID, db.BootstrapAdminPassword)
+			Expect(err).To(HaveOccurred())
+			Expect(db.BootstrapAdminPasswordFile).NotTo(BeAnExistingFile())
+
+			// ユーザーが存在する場合は admin を変更せず、残っているファイルだけ削除する
+			Expect(os.WriteFile(db.BootstrapAdminPasswordFile, []byte("Zz9yXx8w"), 0600)).To(Succeed())
+			Expect(d.EnsureBootstrapAdmin()).To(Succeed())
+			_, err = d.AuthenticateUser(db.BootstrapAdminUserID, "Ab3dEf7h")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(db.BootstrapAdminPasswordFile).NotTo(BeAnExistingFile())
+
+			// 不正な内容のファイルでは既定パスワードを使う
+			Expect(d.DeleteUserById(db.BootstrapAdminUserID)).To(Succeed())
+			Expect(os.WriteFile(db.BootstrapAdminPasswordFile, []byte("short"), 0600)).To(Succeed())
+			Expect(d.EnsureBootstrapAdmin()).To(Succeed())
+			_, err = d.AuthenticateUser(db.BootstrapAdminUserID, db.BootstrapAdminPassword)
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect(d.DeleteUserById(db.BootstrapAdminUserID)).To(Succeed())
 		})
 	})
 })
