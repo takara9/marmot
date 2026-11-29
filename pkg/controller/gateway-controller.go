@@ -183,22 +183,28 @@ func (c *gwController) deleteGatewayForMissingInternalServer(gateway api.Gateway
 	slog.Debug("gateway deleted because spec.internalServerName target no longer exists", "gatewayId", gatewayID, "internalServerName", strings.TrimSpace(gateway.Spec.InternalServerName))
 }
 
+// setStatus は Gateway の状態を更新し、失敗を必ずログに記録する。
+func (c *gwController) setStatus(gatewayID string, status int, message string) error {
+	return logStatusUpdateError("gateway", gatewayID, status,
+		c.db.UpdateGatewayStatusWithMessage(gatewayID, status, message))
+}
+
 func (c *gwController) reconcileGatewayPending(gateway api.Gateway) {
 	gatewayID := api.GatewayID(gateway)
 
 	if err := validateGatewayInternalNetwork(c.db, gateway.Spec.InternalVirtualNetwork); err != nil {
-		_ = c.db.UpdateGatewayStatusWithMessage(gatewayID, db.GATEWAY_FAILED, err.Error())
+		_ = c.setStatus(gatewayID, db.GATEWAY_FAILED, err.Error())
 		return
 	}
 
 	serverID, err := c.ensureGatewayServerEntry(gateway)
 	if err != nil {
-		_ = c.db.UpdateGatewayStatusWithMessage(gatewayID, db.GATEWAY_FAILED, err.Error())
+		_ = c.setStatus(gatewayID, db.GATEWAY_FAILED, err.Error())
 		return
 	}
 
 	if err := c.ensureGatewayManagedServerLabel(gatewayID, serverID); err != nil {
-		_ = c.db.UpdateGatewayStatusWithMessage(gatewayID, db.GATEWAY_FAILED, err.Error())
+		_ = c.setStatus(gatewayID, db.GATEWAY_FAILED, err.Error())
 		return
 	}
 
@@ -214,7 +220,7 @@ func (c *gwController) reconcileGatewayProvisioning(gateway api.Gateway) {
 		_ = c.updateGatewayLabels(gatewayID, func(labels map[string]interface{}) {
 			db.ClearGatewayConfiguringSince(labels)
 		})
-		_ = c.db.UpdateGatewayStatusWithMessage(gatewayID, db.GATEWAY_PENDING, "gateway server reference is missing")
+		_ = c.setStatus(gatewayID, db.GATEWAY_PENDING, "gateway server reference is missing")
 		return
 	}
 
@@ -224,10 +230,10 @@ func (c *gwController) reconcileGatewayProvisioning(gateway api.Gateway) {
 			_ = c.updateGatewayLabels(gatewayID, func(labels map[string]interface{}) {
 				db.ClearGatewayConfiguringSince(labels)
 			})
-			_ = c.db.UpdateGatewayStatusWithMessage(gatewayID, db.GATEWAY_PENDING, "gateway server not found, recreating")
+			_ = c.setStatus(gatewayID, db.GATEWAY_PENDING, "gateway server not found, recreating")
 			return
 		}
-		_ = c.db.UpdateGatewayStatusWithMessage(gatewayID, db.GATEWAY_FAILED, err.Error())
+		_ = c.setStatus(gatewayID, db.GATEWAY_FAILED, err.Error())
 		return
 	}
 
@@ -237,13 +243,13 @@ func (c *gwController) reconcileGatewayProvisioning(gateway api.Gateway) {
 
 	switch server.Status.StatusCode {
 	case db.SERVER_RUNNING:
-		_ = c.db.UpdateGatewayStatusWithMessage(gatewayID, db.GATEWAY_CONFIGURING, "gateway VM running, applying ansible")
+		_ = c.setStatus(gatewayID, db.GATEWAY_CONFIGURING, "gateway VM running, applying ansible")
 	case db.SERVER_ERROR:
 		msg := "gateway server entered error state"
 		if server.Status.Message != nil && strings.TrimSpace(*server.Status.Message) != "" {
 			msg = strings.TrimSpace(*server.Status.Message)
 		}
-		_ = c.db.UpdateGatewayStatusWithMessage(gatewayID, db.GATEWAY_FAILED, msg)
+		_ = c.setStatus(gatewayID, db.GATEWAY_FAILED, msg)
 	}
 }
 
@@ -254,7 +260,7 @@ func (c *gwController) reconcileGatewayConfiguring(gateway api.Gateway) {
 		_ = c.updateGatewayLabels(gatewayID, func(labels map[string]interface{}) {
 			db.ClearGatewayConfiguringSince(labels)
 		})
-		_ = c.db.UpdateGatewayStatusWithMessage(gatewayID, db.GATEWAY_PENDING, "gateway server reference is missing")
+		_ = c.setStatus(gatewayID, db.GATEWAY_PENDING, "gateway server reference is missing")
 		return
 	}
 
@@ -264,10 +270,10 @@ func (c *gwController) reconcileGatewayConfiguring(gateway api.Gateway) {
 			_ = c.updateGatewayLabels(gatewayID, func(labels map[string]interface{}) {
 				db.ClearGatewayConfiguringSince(labels)
 			})
-			_ = c.db.UpdateGatewayStatusWithMessage(gatewayID, db.GATEWAY_PENDING, "gateway server not found, recreating")
+			_ = c.setStatus(gatewayID, db.GATEWAY_PENDING, "gateway server not found, recreating")
 			return
 		}
-		_ = c.db.UpdateGatewayStatusWithMessage(gatewayID, db.GATEWAY_FAILED, err.Error())
+		_ = c.setStatus(gatewayID, db.GATEWAY_FAILED, err.Error())
 		return
 	}
 	if server.Status == nil || server.Status.StatusCode != db.SERVER_RUNNING {
@@ -300,10 +306,10 @@ func (c *gwController) reconcileGatewayConfiguring(gateway api.Gateway) {
 		db.ClearGatewayConfiguringSince(labels)
 		db.SetGatewayAppliedConfigHash(labels, configHash)
 	}); err != nil {
-		_ = c.db.UpdateGatewayStatusWithMessage(gatewayID, db.GATEWAY_FAILED, err.Error())
+		_ = c.setStatus(gatewayID, db.GATEWAY_FAILED, err.Error())
 		return
 	}
-	_ = c.db.UpdateGatewayStatusWithMessage(gatewayID, db.GATEWAY_ACTIVE, "")
+	_ = c.setStatus(gatewayID, db.GATEWAY_ACTIVE, "")
 }
 
 // waitForGatewaySSHReadiness はVM起動直後でSSHがまだ開いていない間、ansibleRetriesを消費せずCONFIGURINGのまま待機する。
@@ -314,14 +320,14 @@ func (c *gwController) waitForGatewaySSHReadiness(gatewayID string, gateway api.
 		if err := c.updateGatewayLabels(gatewayID, func(labels map[string]interface{}) {
 			db.SetGatewayConfiguringSince(labels, time.Now())
 		}); err != nil {
-			_ = c.db.UpdateGatewayStatusWithMessage(gatewayID, db.GATEWAY_FAILED, err.Error())
+			_ = c.setStatus(gatewayID, db.GATEWAY_FAILED, err.Error())
 			return
 		}
-		_ = c.db.UpdateGatewayStatusWithMessage(gatewayID, db.GATEWAY_CONFIGURING, "gateway waiting for SSH to become reachable")
+		_ = c.setStatus(gatewayID, db.GATEWAY_CONFIGURING, "gateway waiting for SSH to become reachable")
 		return
 	}
 	if time.Since(since) < gatewaySSHReadinessTimeout {
-		_ = c.db.UpdateGatewayStatusWithMessage(gatewayID, db.GATEWAY_CONFIGURING, "gateway waiting for SSH to become reachable")
+		_ = c.setStatus(gatewayID, db.GATEWAY_CONFIGURING, "gateway waiting for SSH to become reachable")
 		return
 	}
 	c.handleGatewayConfigFailure(gatewayID, fmt.Errorf("gateway target %s did not become SSH reachable within %s", gateway.Spec.BindPublicIpAddress, gatewaySSHReadinessTimeout))
@@ -331,17 +337,17 @@ func (c *gwController) reconcileGatewayActive(gateway api.Gateway) {
 	gatewayID := api.GatewayID(gateway)
 	serverID := gatewayManagedServerID(gateway)
 	if strings.TrimSpace(serverID) == "" {
-		_ = c.db.UpdateGatewayStatusWithMessage(gatewayID, db.GATEWAY_PENDING, "gateway server reference is missing")
+		_ = c.setStatus(gatewayID, db.GATEWAY_PENDING, "gateway server reference is missing")
 		return
 	}
 
 	server, err := c.db.GetServerById(serverID)
 	if err != nil {
 		if errors.Is(err, db.ErrNotFound) {
-			_ = c.db.UpdateGatewayStatusWithMessage(gatewayID, db.GATEWAY_PENDING, "gateway server disappeared")
+			_ = c.setStatus(gatewayID, db.GATEWAY_PENDING, "gateway server disappeared")
 			return
 		}
-		_ = c.db.UpdateGatewayStatusWithMessage(gatewayID, db.GATEWAY_FAILED, err.Error())
+		_ = c.setStatus(gatewayID, db.GATEWAY_FAILED, err.Error())
 		return
 	}
 	if server.Status != nil && server.Status.StatusCode == db.SERVER_ERROR {
@@ -349,7 +355,7 @@ func (c *gwController) reconcileGatewayActive(gateway api.Gateway) {
 		if server.Status.Message != nil && strings.TrimSpace(*server.Status.Message) != "" {
 			msg = strings.TrimSpace(*server.Status.Message)
 		}
-		_ = c.db.UpdateGatewayStatusWithMessage(gatewayID, db.GATEWAY_FAILED, msg)
+		_ = c.setStatus(gatewayID, db.GATEWAY_FAILED, msg)
 		return
 	}
 	targetIP, err := c.resolveGatewayInternalServerTarget(gateway)
@@ -362,10 +368,10 @@ func (c *gwController) reconcileGatewayActive(gateway api.Gateway) {
 			db.SetGatewayAnsibleRetries(labels, 0)
 			db.ClearGatewayConfiguringSince(labels)
 		}); err != nil {
-			_ = c.db.UpdateGatewayStatusWithMessage(gatewayID, db.GATEWAY_FAILED, err.Error())
+			_ = c.setStatus(gatewayID, db.GATEWAY_FAILED, err.Error())
 			return
 		}
-		_ = c.db.UpdateGatewayStatusWithMessage(gatewayID, db.GATEWAY_CONFIGURING, "gateway configuration drift detected")
+		_ = c.setStatus(gatewayID, db.GATEWAY_CONFIGURING, "gateway configuration drift detected")
 	}
 }
 
@@ -611,15 +617,15 @@ func (c *gwController) handleGatewayConfigFailure(gatewayID string, err error) {
 	}
 	retries, labelErr := c.incrementGatewayConfigRetries(gatewayID)
 	if labelErr != nil {
-		_ = c.db.UpdateGatewayStatusWithMessage(gatewayID, db.GATEWAY_FAILED, labelErr.Error())
+		_ = c.setStatus(gatewayID, db.GATEWAY_FAILED, labelErr.Error())
 		return
 	}
 	message := fmt.Sprintf("gateway ansible apply failed (%d/%d): %v", retries, gatewayAnsibleMaxRetryCount, err)
 	if retries >= gatewayAnsibleMaxRetryCount {
-		_ = c.db.UpdateGatewayStatusWithMessage(gatewayID, db.GATEWAY_FAILED, message)
+		_ = c.setStatus(gatewayID, db.GATEWAY_FAILED, message)
 		return
 	}
-	_ = c.db.UpdateGatewayStatusWithMessage(gatewayID, db.GATEWAY_CONFIGURING, message)
+	_ = c.setStatus(gatewayID, db.GATEWAY_CONFIGURING, message)
 }
 
 func (c *gwController) incrementGatewayConfigRetries(gatewayID string) (int, error) {
