@@ -2,11 +2,15 @@ package controller
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -518,16 +522,67 @@ func buildHeadImageDownloadURL(headIP, imageID string) string {
 		}
 	}
 
-	scheme := "http"
-	if strings.TrimSpace(cfg.TLSCertFile) != "" && strings.TrimSpace(cfg.TLSKeyFile) != "" {
-		scheme = "https"
-	}
+	// head の HTTPS 有無はフォロワー側の設定では決まらないため、まず HTTPS を試行し、
+	// head が HTTP のみで image_sync_http_allowed_heads に明示された場合だけ
+	// downloadImageFromHeadWithContext が HTTP へフォールバックする。
+	return fmt.Sprintf("https://%s:%s/api/v1/image/%s/qcow2", headIP, port, imageID)
+}
 
-	return fmt.Sprintf("%s://%s:%s/api/v1/image/%s/qcow2", scheme, headIP, port, imageID)
+// buildHeadImageDownloadTLSConfig は、このノードに tls_cert_file が設定されている場合に
+// それを信頼するルート証明書へ追加したTLS設定を返す。未設定時は nil を返す（システム証明書のみ）。
+func buildHeadImageDownloadTLSConfig() (*tls.Config, error) {
+	cfg := marmotd.CurrentConfig()
+	certFile := strings.TrimSpace(cfg.TLSCertFile)
+	if certFile == "" || strings.TrimSpace(cfg.TLSKeyFile) == "" {
+		return nil, nil
+	}
+	certData, err := os.ReadFile(certFile)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read marmotd TLS certificate %q: %w", certFile, err)
+	}
+	pool, err := x509.SystemCertPool()
+	if err != nil || pool == nil {
+		pool = x509.NewCertPool()
+	}
+	if !pool.AppendCertsFromPEM(certData) {
+		return nil, fmt.Errorf("failed to parse marmotd TLS certificate %q", certFile)
+	}
+	return &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}, nil
 }
 
 func downloadImageFromHeadWithContext(ctx context.Context, sourceURL, destPath, authToken string) error {
+	err := downloadImageFromHeadOnce(ctx, sourceURL, destPath, authToken)
+	if err != nil && strings.HasPrefix(sourceURL, "https://") && errors.Is(err, http.ErrSchemeMismatch) && isHTTPAllowedHead(sourceURL) {
+		// 設定で明示的に許可された head が HTTP のみで待ち受けている場合（HTTPS 未移行の既存環境）だけ
+		// HTTP で再試行する。それ以外は経路上の攻撃者による降格を避けるため再試行しない。
+		return downloadImageFromHeadOnce(ctx, "http://"+strings.TrimPrefix(sourceURL, "https://"), destPath, authToken)
+	}
+	return err
+}
+
+func isHTTPAllowedHead(sourceURL string) bool {
+	u, err := url.Parse(sourceURL)
+	if err != nil {
+		return false
+	}
+	host := u.Hostname()
+	for _, allowed := range marmotd.CurrentConfig().ImageSyncHTTPAllowedHeads {
+		if strings.TrimSpace(allowed) == host {
+			return true
+		}
+	}
+	return false
+}
+
+func downloadImageFromHeadOnce(ctx context.Context, sourceURL, destPath, authToken string) error {
 	client := &http.Client{Timeout: marmotd.CurrentConfig().ImageDownloadTimeout()}
+	tlsConfig, err := buildHeadImageDownloadTLSConfig()
+	if err != nil {
+		return err
+	}
+	if tlsConfig != nil {
+		client.Transport = &http.Transport{Proxy: http.ProxyFromEnvironment, TLSClientConfig: tlsConfig}
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, sourceURL, nil)
 	if err != nil {
 		return fmt.Errorf("create request failed: %w", err)

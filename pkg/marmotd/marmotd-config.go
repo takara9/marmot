@@ -192,6 +192,12 @@ type MarmotdConfig struct {
 	// 空の場合は HTTP を使用する。
 	TLSKeyFile string `json:"tls_key_file"`
 
+	// イメージ同期で HTTP へのフォールバックを明示的に許可する head ノードの
+	// ホスト（IP）一覧。HTTPS 未移行の既存 head のみを指定する。
+	// 一覧に無い head は HTTP へ降格しない。
+	// 例: ["192.168.1.10"]
+	ImageSyncHTTPAllowedHeads []string `json:"image_sync_http_allowed_heads"`
+
 	// Ceph 連携の有効/無効フラグ。
 	// true の場合、Ceph をバックエンドストレージとして利用可能にする。
 	// false（省略時）の場合、Ceph 機能は無効化される。
