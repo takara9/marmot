@@ -15,9 +15,9 @@
    - **取り組み状況（Gateway、VPN Gateway、ALB、NLB、MKE は対応済み、Network は対象外）**: 状態更新の失敗を必ず構造化ログに残すようにしました。共通ヘルパー [logStatusUpdateError](../pkg/controller/status-update.go) を呼ぶ `setStatus` を各コントローラーに追加し、`_ = c.db.Update…` を `_ = c.setStatus(…)` に置き換えています。状態遷移、再試行回数、待機時間は変えていません。詳細は、後述の「共通の課題 8」の対応状況を参照してください。
      | 対象 | 置換箇所 | PR | 対応コミット |
      |---|---|---|---|
-     | 共通ヘルパー、Gateway | 21 | #807 | [c1cebc99](https://github.com/takara9/marmot/commit/c1cebc99952ee84585c8f111c9153ae25bb772d7) |
+     | 共通ヘルパー、Gateway | 25 | #807 | [c1cebc99](https://github.com/takara9/marmot/commit/c1cebc99952ee84585c8f111c9153ae25bb772d7) |
      | VPN Gateway | 27 | #808 | [695168b6](https://github.com/takara9/marmot/commit/695168b6f310e735053325386fe69fd4c2551fdc) |
-     | ALB、NLB、MKE | 41、30、18 | #809 | [498739ae](https://github.com/takara9/marmot/commit/498739ae363b4a47ef4f52944cd5ad2b82c29171) |
+     | ALB、NLB、MKE | 42、31、18 | #809 | [498739ae](https://github.com/takara9/marmot/commit/498739ae363b4a47ef4f52944cd5ad2b82c29171) |
    - **対象外**: Network は、DB 層で失敗を既にログに出しているため、コードを変更していません。Server、Volume、Image は、従来からエラーを確認しています。
    - **残る課題**: メトリクスのカウンターは未導入です。実際の etcd で書き込みを失敗させる自動テストは整備していません。ALB、NLB、MKE のコントローラーには、状態遷移を検証するテストが少なく、置換が機械的であることで担保しています。ほかのコントローラーに、結果を捨てているラベル更新（例: ALB の `resetApplicationLoadBalancerAgentStateReadSuccesses`）が残っています。
 3. **複数ステップ操作の進捗可視性** — VM 作成・Ansible・IPAM 解放など複数の副作用がある処理は、段階ごとの完了状態や所要時間を一貫して追跡できる仕組みがあると、障害時の原因特定と安全な再試行が容易になります。
@@ -57,20 +57,24 @@
    - **データ更新の排他**: `LockKey`（etcd の分散ミューテックス）と `PutJSONCAS`（ModRevision による楽観排他）の併用が基本ですが、使い方に差があります。Network の `UpdateVirtualNetworkStatus` は戻り値がなく、失敗が呼び出し元に伝わりません。`UpdateServerStatus` は競合時に上限なしで再試行します。[LockKey](../pkg/db/db-etcd.go#L140) は共有の `Database` のフィールド `d.Mutex` に毎回代入するため、1 つの `Database` を複数の goroutine（API ハンドラーなど）で共有すると、フィールドへの書き込みが競合します（戻り値のミューテックスで解放するため、通常は動作します）。
    - **フェイルオーバーがない**: リソースは担当ノードに固定され、そのノードが停止しても、別ノードが引き継ぎません。例外は mgmt ネットワークの head 引き継ぎだけです。
    - **対応案**: (1) MKE の `nodeName` 未設定時の扱いを共通関数と揃える（または共通関数で選べるようにする）。(2) etcd のリース／ロックによるリーダー選出とフェンシングトークンを導入する。(3) 状態更新の API を共通化する（`CAS` 付き、競合時は上限付きで再試行、戻り値でエラーを返す）。(4) 担当ノード障害時のフェイルオーバー方針（自動か手動か）を決める。
-8. **状態更新エラーを握りつぶしている箇所が、コントローラーごとに偏在する**（優先度: 中） — 項目 2 の実測です。`pkg/controller/` の本体コードで、状態更新の失敗を呼び出し元で扱っていない箇所の概数は次のとおりです。Server、Volume、Image は、エラーを確認しています。
-   | コントローラー | 概数 | 形態 |
-   |---|---|---|
-   | ALB | 約 42 | `_ = c.db.Update…` |
-   | NLB | 約 31 | 同上 |
-   | VPN Gateway | 約 27 | 同上 |
-   | Network | 約 27 | 戻り値のない関数（[UpdateVirtualNetworkStatus](../pkg/db/db-virtual_network.go#L378)）を呼ぶだけ |
-   | Gateway | 約 25 | `_ = c.db.Update…` |
-   | MKE | 約 18 | 同上 |
-   - **形態**: (a) 戻り値を `_ =` で捨てる（Gateway 系、MKE。DB 側の [UpdateGatewayStatusWithMessage](../pkg/db/db-gateway.go#L302) は失敗してもログを出さずにエラーを返すだけなので、**書き込み失敗がログにも残りません**）。(b) そもそも戻り値がない（Network。エラーは DB 層で `slog.Error` に出すだけで、呼び出し側は成否を知れず、後続の判断ができません。競合は再試行するため堅牢です）。
-   - **実害になる場面**: `FAILED` / `ERROR` への遷移が書けないと、状態が古いまま同じ失敗を毎周期繰り返します。Gateway の `ACTIVE` → `CONFIGURING` への遷移が書けないまま ansible を実行すると、状態が `ACTIVE` のままになります（[gateway-controller.go](../pkg/controller/gateway-controller.go#L352) 付近）。再試行回数の書き込み失敗は、上限（`FAILED` への遷移）に到達しないまま回り続ける恐れがあります。外部操作の成功後に状態だけ書けないと、次の reconcile で二重実行や誤判定が起きます。
-   - **対応案**: 状態更新の共通ヘルパーを用意し、失敗時はリソース種別、ID、遷移先の状態、エラーを構造化ログに出し、メトリクスのカウンターを増やします。遷移の種類で扱いを分けます。(1) 実体操作の前提になる書き込み（`PENDING` → `PROVISIONING` など）は、失敗したら実体操作を止めて呼び出し元へ返し、再試行する。(2) `FAILED` / `ERROR` への遷移は、失敗をエラーログに記録し、次の周期で再度遷移を試みる。(3) メッセージだけの更新は、ログのみでよい。着手順は、Gateway、VPN Gateway、ALB、NLB の `ACTIVE` ⇄ `CONFIGURING` と `FAILED` への遷移、MKE の `PROVISIONING`、メッセージ更新の順です。
-   - **対応状況（Gateway、VPN Gateway、ALB、NLB、MKE は対応済み）**: 各コントローラーに、共通ヘルパー [logStatusUpdateError](../pkg/controller/status-update.go) を呼ぶ `setStatus` を追加し、`_ = c.db.Update…` を `_ = c.setStatus(…)` に置き換えました（Gateway #807、VPN Gateway #808、ALB・NLB・MKE #809）。状態遷移、再試行回数、待機時間は変えておらず、ログが増える以外の挙動は変わりません。すでにエラーを確認してログを出していた箇所は、そのままにしています。**制約**: メトリクスのカウンターは未導入です。実際の etcd で書き込みを失敗させる自動テストは整備していません。ALB・NLB・MKE のコントローラーには、状態遷移を検証するテストが少なく、置換が機械的であることで担保しています。
-   - **Network は対象外とします**: Network の状態更新（[UpdateVirtualNetworkStatusWithMessage](../pkg/db/db-virtual_network.go#L384)）は、DB 層で失敗を既にログに出しています（更新の失敗は `slog.Error`、対象の消失は `slog.Warn`、競合は再試行）。Gateway 系のように「失敗がどこにも残らない」状態ではありません。残る問題は「呼び出し側が成否を使えない」ことだけですが、27 箇所に、成否で処理を変えるべき箇所は見当たりません（失敗しても次の周期で再判定されます）。一方、DB 関数の戻り値を `error` に変えると、[network.go](../pkg/marmotd/network.go)（15 箇所）、[network_management.go](../pkg/marmotd/network_management.go)（1 箇所）、テスト 3 ファイルにも影響が広がります。戻り値を使う箇所がないまま、二重にログを出すことにもなるため、コードは変更しません。成否で処理を変える必要が生じた場合に、改めて検討します。
+8. **状態更新エラーを握りつぶしている箇所が、コントローラーごとに偏在していた（対応済み。Network は対象外）**（優先度: 低。残るのは可観測性の拡充のみ） — 項目 2 の実測と、その対応結果です。当初は、`pkg/controller/` の本体コードで、状態更新の失敗を呼び出し元で扱っていない箇所が、次のとおり 143 箇所ありました。Server、Volume、Image は、従来からエラーを確認しています。現在は、Gateway 系と MKE の 5 コントローラーで、すべて失敗をログに記録します（`pkg/controller/` に `_ = …db.Update…` は 0 件です）。
+   | コントローラー | 当初の箇所数 | 現状 | PR | 対応コミット |
+   |---|---|---|---|---|
+   | ALB | 42 | 対応済み（`setStatus` 経由でログに記録） | #809 | [498739ae](https://github.com/takara9/marmot/commit/498739ae363b4a47ef4f52944cd5ad2b82c29171) |
+   | NLB | 31 | 同上 | #809 | 同上 |
+   | VPN Gateway | 27 | 同上 | #808 | [695168b6](https://github.com/takara9/marmot/commit/695168b6f310e735053325386fe69fd4c2551fdc) |
+   | Gateway | 25 | 同上 | #807 | [c1cebc99](https://github.com/takara9/marmot/commit/c1cebc99952ee84585c8f111c9153ae25bb772d7) |
+   | MKE | 18 | 同上 | #809 | [498739ae](https://github.com/takara9/marmot/commit/498739ae363b4a47ef4f52944cd5ad2b82c29171) |
+   | Network | 27 | 対象外（DB 層で既にログされる。下記参照） | — | — |
+   - **当初の形態**: (a) 戻り値を `_ =` で捨てる（Gateway 系、MKE）。DB 側の [UpdateGatewayStatusWithMessage](../pkg/db/db-gateway.go#L302) は、失敗してもログを出さずにエラーを返すだけなので、**書き込み失敗がログにも残りませんでした**。(b) 戻り値がない（Network）。エラーは DB 層で `slog.Error` に出しており、ログには残っています。
+   - **実害の見立て**: 多くの遷移は、失敗しても状態が古いまま残り、次の reconcile で同じ条件が再判定されて再試行されます（例: `ACTIVE` → `CONFIGURING` は、設定ハッシュの差が残るため再検知されます）。そのため主な問題は、状態が食い違うことではなく、**失敗に気づけないこと**でした。例外は、外部操作（ansible など）が成功した後に状態だけ書けない場合で、次の周期で再実行されます（playbook は冪等ですが無駄な実行です）。
+   - **実施内容**: 共通ヘルパー [logStatusUpdateError](../pkg/controller/status-update.go) を追加し、各コントローラーに、これを呼ぶ `setStatus` を置きました。`_ = c.db.Update…` を `_ = c.setStatus(…)` に置き換え、失敗時にリソース種別、ID、遷移先の状態、エラーを構造化ログ（`slog.Error`）に出します。**状態遷移、再試行回数、待機時間は変えておらず、ログが増える以外の挙動は変わりません**。すでにエラーを確認してログを出していた箇所（`PROVISIONING` などへの更新）は、そのままにしています。
+   - **Network を対象外とした理由**: Network の状態更新（[UpdateVirtualNetworkStatusWithMessage](../pkg/db/db-virtual_network.go#L384)）は、DB 層で失敗を既にログに出しています（更新の失敗は `slog.Error`、対象の消失は `slog.Warn`、競合は再試行）。27 箇所に、成否で処理を変えるべき箇所は見当たりません（失敗しても次の周期で再判定されます）。一方、DB 関数の戻り値を `error` に変えると、[network.go](../pkg/marmotd/network.go)（15 箇所）、[network_management.go](../pkg/marmotd/network_management.go)（1 箇所）、テスト 3 ファイルにも影響が広がり、二重にログを出すことにもなるため、コードは変更しません。成否で処理を変える必要が生じた場合に、改めて検討します。
+   - **残る課題**:
+     - メトリクスのカウンターは未導入です。
+     - 実際の etcd で書き込みを失敗させる自動テストは整備していません。ヘルパーの単体テストのみです（[status-update_test.go](../pkg/controller/status-update_test.go)）。
+     - ALB、NLB、MKE のコントローラーには、状態遷移を検証するテストが少なく、置換が機械的であることで担保しています。
+     - 結果を捨てているラベル更新が残っています（例: ALB の `resetApplicationLoadBalancerAgentStateReadSuccesses`、NLB の `handleNetworkLoadBalancerConfigFailure` 内の `updateNetworkLoadBalancerLabels`）。これは状態更新ではないため、今回の対象外です。
 9. **バックグラウンド goroutine の管理が不足している**（優先度: 中〜高） — 各コントローラーのループは `stopChan` / `doneChan` / `stopOnce` で停止と待機ができますが（etcd watch の goroutine も context のキャンセルと待機が揃っています）、それ以外の goroutine は追跡も停止もできません。
    - **未追跡の goroutine**: Image コントローラーは、作成と同期の処理を 4 箇所の `go func` で起動します（[image-controller.go](../pkg/controller/image-controller.go#L163)、[image-controller.go](../pkg/controller/image-controller.go#L173)、[image-controller.go](../pkg/controller/image-controller.go#L184)、[image-controller.go](../pkg/controller/image-controller.go#L293)）。`WaitGroup` や `doneChan` に登録されておらず、親の context は `context.Background()` のため `Stop()` と連動しません。`Stop()` が戻っても動き続け、並列数にも上限がありません。
    - **同期 goroutine の重複起動**: [startFollowerSync](../pkg/controller/image-controller.go#L270) は、`CREATING` への状態更新に失敗しても、ログを出すだけで `return` せずに goroutine を起動します。`IMAGE_WAITING` は毎周期処理されるため、更新が失敗し続けると、同じ Image の同期 goroutine が周期ごとに増える可能性があります。`PENDING` 側は更新失敗時に `continue` するため安全です。**未再現**です。
