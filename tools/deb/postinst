@@ -187,7 +187,8 @@ chmod 600 "${TLS_KEY_FILE}"
 chmod 644 "${TLS_CERT_FILE}"
 
 # marmotd.json の証明書パスが未設定の場合のみ設定し、API を HTTPS で待ち受ける。利用者が設定した値は上書きしない。
-if [ -f "${CONFIG_FILE}" ]; then
+# アップグレード時($2 に旧バージョンが入る)は、稼働済み MKE の mke-lb-controller が HTTP の接続 URL を固定で持つため、自動で HTTPS 化しない。
+if [ -z "${2:-}" ] && [ -f "${CONFIG_FILE}" ]; then
     sed -i -E "s#(\"tls_cert_file\": *)\"\"#\1\"${TLS_CERT_FILE}\"#" "${CONFIG_FILE}"
     sed -i -E "s#(\"tls_key_file\": *)\"\"#\1\"${TLS_KEY_FILE}\"#" "${CONFIG_FILE}"
 fi

@@ -8,6 +8,12 @@ CLIENT_SSH_ALIAS=mactl-ssh
 CLIENT_CONFIG=config_marmot
 ADMIN_CMD=maadm
 
+# 既存インストールの有無(後続の HTTPS 自動有効化の判定に使う)
+EXISTING_INSTALL=0
+if [ -f /etc/systemd/system/marmot.service ]; then
+	EXISTING_INSTALL=1
+fi
+
 rm -fr ${DISTDIR}
 mkdir ${DISTDIR}
 install -m 0755 ${BINDIR}/${SERVER_EXE} ${DISTDIR}
@@ -66,7 +72,8 @@ chmod 600 "${TLS_KEY_FILE}"
 chmod 644 "${TLS_CERT_FILE}"
 
 # marmotd.json の証明書パスが未設定の場合のみ設定し、API を HTTPS で待ち受ける。利用者が設定した値は上書きしない。
-if [ -f /etc/marmot/marmotd.json ]; then
+# 既存インストールでは、稼働済み MKE の mke-lb-controller が HTTP の接続 URL を固定で持つため、自動で HTTPS 化しない。
+if [ "${EXISTING_INSTALL}" = "0" ] && [ -f /etc/marmot/marmotd.json ]; then
 	sed -i -E "s#(\"tls_cert_file\": *)\"\"#\1\"${TLS_CERT_FILE}\"#" /etc/marmot/marmotd.json
 	sed -i -E "s#(\"tls_key_file\": *)\"\"#\1\"${TLS_KEY_FILE}\"#" /etc/marmot/marmotd.json
 fi
