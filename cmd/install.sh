@@ -34,7 +34,19 @@ mkdir -p "${CERT_DIR}"
 chmod 700 "${CERT_DIR}"
 
 # 証明書とキーが存在しない場合のみ、自己署名証明書を生成する(再インストール時は既存の証明書を再利用)
-if [ ! -f "${TLS_CERT_FILE}" ] || [ ! -f "${TLS_KEY_FILE}" ]; then
+# 旧インストーラーが生成した SAN なしの自己署名証明書(O=Marmot)は、検証ありのクライアントが使えないため再生成する。利用者が用意した証明書は対象外。
+TLS_REGENERATE=0
+if [ -f "${TLS_CERT_FILE}" ] && [ -f "${TLS_KEY_FILE}" ]; then
+	CERT_TEXT="$(openssl x509 -in "${TLS_CERT_FILE}" -noout -subject -issuer -ext subjectAltName 2>/dev/null || true)"
+	CERT_SUBJECT="$(openssl x509 -in "${TLS_CERT_FILE}" -noout -subject 2>/dev/null | sed 's/^subject= *//')"
+	CERT_ISSUER="$(openssl x509 -in "${TLS_CERT_FILE}" -noout -issuer 2>/dev/null | sed 's/^issuer= *//')"
+	if [ -n "${CERT_SUBJECT}" ] && [ "${CERT_SUBJECT}" = "${CERT_ISSUER}" ] && echo "${CERT_SUBJECT}" | grep -q 'O *= *Marmot' \
+		&& ! echo "${CERT_TEXT}" | grep -q 'IP Address:'; then
+		TLS_REGENERATE=1
+	fi
+fi
+
+if [ ! -f "${TLS_CERT_FILE}" ] || [ ! -f "${TLS_KEY_FILE}" ] || [ "${TLS_REGENERATE}" = "1" ]; then
 	rm -f "${TLS_CERT_FILE}" "${TLS_KEY_FILE}"
 
 	HOSTNAME="$(hostname)"
