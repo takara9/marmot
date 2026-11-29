@@ -25,6 +25,7 @@ const (
 	apiShutdownTimeout    = 30 * time.Second
 	controllerStopTimeout = 60 * time.Second
 	dnsStopTimeout        = 6 * time.Second
+	etcdCloseTimeout      = 10 * time.Second
 )
 
 // 定期的に実行したい関数
@@ -316,7 +317,18 @@ func main() {
 	}
 
 	// 4. etcd を閉じる。logger と telemetry の flush は defer が行う
-	if err := Server.Ma.Db.Close(); err != nil {
-		slog.Warn("Failed to close etcd client", "err", err)
+	// セッション終了のリース解放が長引く場合は、期限後にクライアントを閉じてリースの自然失効に任せる
+	closeDone := make(chan error, 1)
+	go func() { closeDone <- Server.Ma.Db.Close() }()
+	select {
+	case err := <-closeDone:
+		if err != nil {
+			slog.Warn("Failed to close etcd client", "err", err)
+		}
+	case <-time.After(etcdCloseTimeout):
+		slog.Warn("etcd close timed out; closing client and leaving lease to expire")
+		if cli := Server.Ma.Db.Cli; cli != nil {
+			_ = cli.Close()
+		}
 	}
 }
