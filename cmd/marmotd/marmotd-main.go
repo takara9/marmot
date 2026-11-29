@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -282,12 +283,19 @@ func main() {
 		slog.Warn("API server shutdown timed out", "err", err)
 	}
 
-	// 2. コントローラーを起動の逆順で停止する。外部コマンドが長引く場合は待ち切らない
+	// 2. 全コントローラーへ起動の逆順で停止を通知し、共通の期限内で完了を待つ。
+	// 各 Stop() は通知後に完了を待つため、個別の goroutine で実行し、1つが長引いても他の通知を妨げない
+	var stopWg sync.WaitGroup
+	for i := len(stoppers) - 1; i >= 0; i-- {
+		stopWg.Add(1)
+		go func(stopFn func()) {
+			defer stopWg.Done()
+			stopFn()
+		}(stoppers[i])
+	}
 	stopped := make(chan struct{})
 	go func() {
-		for i := len(stoppers) - 1; i >= 0; i-- {
-			stoppers[i]()
-		}
+		stopWg.Wait()
 		close(stopped)
 	}()
 	select {
