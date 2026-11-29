@@ -2,9 +2,13 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"log/slog"
+	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/labstack/echo/v4"
@@ -15,6 +19,12 @@ import (
 )
 
 var controllerCounter uint64 = 0
+
+const (
+	apiShutdownTimeout    = 30 * time.Second
+	controllerStopTimeout = 60 * time.Second
+	dnsStopGrace          = 200 * time.Millisecond
+)
 
 // 定期的に実行したい関数
 //func dispatchJobTask() {
@@ -43,6 +53,18 @@ func main() {
 	}
 	logger := slog.New(slog.NewJSONHandler(os.Stderr, opts))
 	slog.SetDefault(logger)
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer stop()
+
+	// 停止対象を起動順に積み、逆順で止める
+	var stoppers []func()
+	addStopper := func(name string, f func()) {
+		stoppers = append(stoppers, func() {
+			slog.Info("Stopping", "component", name)
+			f()
+		})
+	}
 
 	configPath := flag.String("config", marmotd.DefaultConfigPath, "Path to JSON config file")
 	flag.Parse()
@@ -131,62 +153,70 @@ func main() {
 	slog.Debug("Starting controllers", "nodeName", cfg.NodeName, "etcdURL", cfg.EtcdURL, "deletionDelaySeconds", cfg.DeletionDelaySeconds)
 
 	// 仮想マシンコントローラー
-	_, err = controller.StartVmController(cfg.NodeName, cfg.EtcdURL, cfg.DeletionDelaySeconds) // VMコントローラーの開始
+	vmc, err := controller.StartVmController(cfg.NodeName, cfg.EtcdURL, cfg.DeletionDelaySeconds) // VMコントローラーの開始
 	if err != nil {
 		slog.Error("Failed to start controller", "err", err)
 		return
 	}
+	addStopper("vm-controller", vmc.Stop)
 	// ボリュームコントローラー
-	_, err = controller.StartVolController(cfg.NodeName, cfg.EtcdURL, cfg.DeletionDelaySeconds) // ボリュームコントローラーの開始
+	volc, err := controller.StartVolController(cfg.NodeName, cfg.EtcdURL, cfg.DeletionDelaySeconds) // ボリュームコントローラーの開始
 	if err != nil {
 		slog.Error("Failed to start controller", "err", err)
 		return
 	}
+	addStopper("volume-controller", volc.Stop)
 
 	// ネットワークコントローラー
-	_, err = controller.StartNetController(cfg.NodeName, cfg.EtcdURL, cfg.DeletionDelaySeconds) // ネットワークコントローラーの開始
+	netc, err := controller.StartNetController(cfg.NodeName, cfg.EtcdURL, cfg.DeletionDelaySeconds) // ネットワークコントローラーの開始
 	if err != nil {
 		slog.Error("Failed to start controller", "err", err)
 		return
 	}
+	addStopper("network-controller", netc.Stop)
 
 	// ゲートウェイコントローラー
-	_, err = controller.StartGatewayController(cfg.NodeName, cfg.EtcdURL)
+	gwc, err := controller.StartGatewayController(cfg.NodeName, cfg.EtcdURL)
 	if err != nil {
 		slog.Error("Failed to start gateway controller", "err", err)
 		return
 	}
+	addStopper("gateway-controller", gwc.Stop)
 
 	// VPNゲートウェイコントローラー
-	_, err = controller.StartVpnGatewayController(cfg.NodeName, cfg.EtcdURL)
+	vpnc, err := controller.StartVpnGatewayController(cfg.NodeName, cfg.EtcdURL)
 	if err != nil {
 		slog.Error("Failed to start vpn gateway controller", "err", err)
 		return
 	}
+	addStopper("vpn-gateway-controller", vpnc.Stop)
 
 	// アプリケーションロードバランサーコントローラー
-	_, err = controller.StartApplicationLoadBalancerController(cfg.NodeName, cfg.EtcdURL)
+	albc, err := controller.StartApplicationLoadBalancerController(cfg.NodeName, cfg.EtcdURL)
 	if err != nil {
 		slog.Error("Failed to start application load balancer controller", "err", err)
 		return
 	}
+	addStopper("alb-controller", albc.Stop)
 
 	// ネットワークロードバランサーコントローラー
-	_, err = controller.StartNetworkLoadBalancerController(cfg.NodeName, cfg.EtcdURL)
+	nlbc, err := controller.StartNetworkLoadBalancerController(cfg.NodeName, cfg.EtcdURL)
 	if err != nil {
 		slog.Error("Failed to start network load balancer controller", "err", err)
 		return
 	}
+	addStopper("nlb-controller", nlbc.Stop)
 
 	// KubernetesEngineコントローラー（MKE）
-	_, err = controller.StartKubernetesEngineController(cfg.NodeName, cfg.EtcdURL, "")
+	mkec, err := controller.StartKubernetesEngineController(cfg.NodeName, cfg.EtcdURL, "")
 	if err != nil {
 		slog.Error("Failed to start kubernetes engine controller", "err", err)
 		return
 	}
+	addStopper("kubernetes-engine-controller", mkec.Stop)
 
 	// DNSサーバーコントローラー
-	_, err = internaldns.StartInternalDNSServer(context.Background(), cfg.NodeName, cfg.EtcdURL, cfg) // DNSサーバーコントローラーの開始
+	_, err = internaldns.StartInternalDNSServer(ctx, cfg.NodeName, cfg.EtcdURL, cfg) // DNSサーバーコントローラーの開始
 	if err != nil {
 		slog.Error("Failed to start DNS server", "err", err)
 		return
@@ -199,42 +229,79 @@ func main() {
 	}
 
 	// イメージコントローラーの開始
-	_, err = controller.StartImageController(cfg.NodeName, cfg.EtcdURL, cfg.DeletionDelaySeconds)
+	imgc, err := controller.StartImageController(cfg.NodeName, cfg.EtcdURL, cfg.DeletionDelaySeconds)
 	if err != nil {
 		slog.Error("Failed to start image controller", "err", err)
 		return
 	}
+	addStopper("image-controller", imgc.Stop)
 
 	// ホストコントローラーの開始
-	_, err = controller.StartHostController(cfg.NodeName, cfg.EtcdURL)
+	hostc, err := controller.StartHostController(cfg.NodeName, cfg.EtcdURL)
 	if err != nil {
 		slog.Error("Failed to start host controller", "err", err)
 		return
 	}
+	addStopper("host-controller", hostc.Stop)
 
 	// スケジューラーコントローラーの開始
-	_, err = controller.StartSchedulerController(cfg.NodeName, cfg.EtcdURL)
+	schedc, err := controller.StartSchedulerController(cfg.NodeName, cfg.EtcdURL)
 	if err != nil {
 		slog.Error("Failed to start scheduler controller", "err", err)
 		return
 	}
+	addStopper("scheduler-controller", schedc.Stop)
 
-	//startDispatcher()
-	// And we serve HTTP(S) until the world ends.
 	slog.Debug("Starting API server", "addr", cfg.APIListenAddr)
 
-	// Use TLS if both cert and key are configured, otherwise use HTTP.
-	if cfg.TLSCertFile != "" && cfg.TLSKeyFile != "" {
-		slog.Debug("Starting API server with TLS", "addr", cfg.APIListenAddr, "cert", cfg.TLSCertFile, "key", cfg.TLSKeyFile)
-		if err := e.StartTLS(cfg.APIListenAddr, cfg.TLSCertFile, cfg.TLSKeyFile); err != nil {
-			slog.Error("API server stopped", "err", err)
-			return
+	serveErr := make(chan error, 1)
+	go func() {
+		// Use TLS if both cert and key are configured, otherwise use HTTP.
+		if cfg.TLSCertFile != "" && cfg.TLSKeyFile != "" {
+			slog.Debug("Starting API server with TLS", "addr", cfg.APIListenAddr, "cert", cfg.TLSCertFile, "key", cfg.TLSKeyFile)
+			serveErr <- e.StartTLS(cfg.APIListenAddr, cfg.TLSCertFile, cfg.TLSKeyFile)
+		} else {
+			slog.Warn("Starting API server without TLS (no cert/key configured)", "addr", cfg.APIListenAddr)
+			serveErr <- e.Start(cfg.APIListenAddr)
 		}
-	} else {
-		slog.Warn("Starting API server without TLS (no cert/key configured)", "addr", cfg.APIListenAddr)
-		if err := e.Start(cfg.APIListenAddr); err != nil {
+	}()
+
+	select {
+	case err := <-serveErr:
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			slog.Error("API server stopped", "err", err)
-			return
 		}
+	case <-ctx.Done():
+		slog.Info("Shutdown signal received")
+	}
+
+	// 1. API の新規受付を止め、処理中のリクエストを待つ
+	shutCtx, cancel := context.WithTimeout(context.Background(), apiShutdownTimeout)
+	defer cancel()
+	if err := e.Shutdown(shutCtx); err != nil {
+		slog.Warn("API server shutdown timed out", "err", err)
+	}
+
+	// 2. コントローラーを起動の逆順で停止する。外部コマンドが長引く場合は待ち切らない
+	stopped := make(chan struct{})
+	go func() {
+		for i := len(stoppers) - 1; i >= 0; i-- {
+			stoppers[i]()
+		}
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+	case <-time.After(controllerStopTimeout):
+		slog.Warn("Controllers did not stop in time; exiting anyway")
+	}
+
+	// 3. 内部 DNS は ctx のキャンセルで停止する
+	stop()
+	time.Sleep(dnsStopGrace)
+
+	// 4. etcd を閉じる。logger と telemetry の flush は defer が行う
+	if err := Server.Ma.Db.Close(); err != nil {
+		slog.Warn("Failed to close etcd client", "err", err)
 	}
 }
