@@ -174,13 +174,13 @@ func (c *vpnController) vpnGatewayControllerLoop() {
 		}
 
 		if item.Status == nil {
-			_ = c.db.UpdateVpnGatewayStatusWithMessage(id, db.VPN_GATEWAY_PENDING, "")
+			_ = c.setStatus(id, db.VPN_GATEWAY_PENDING, "")
 			continue
 		}
 
 		if item.Status.DeletionTimeStamp != nil && time.Since(*item.Status.DeletionTimeStamp) > c.deletionDelay {
 			if item.Status.StatusCode != db.VPN_GATEWAY_DELETING {
-				_ = c.db.UpdateVpnGatewayStatusWithMessage(id, db.VPN_GATEWAY_DELETING, "")
+				_ = c.setStatus(id, db.VPN_GATEWAY_DELETING, "")
 				continue
 			}
 		}
@@ -228,22 +228,28 @@ func (c *vpnController) deleteVpnGatewayForMissingServer(vpnGateway api.VpnGatew
 	slog.Debug("vpn gateway deleted because managed server no longer exists", "id", vpnGatewayID)
 }
 
+// setStatus は VPN Gateway の状態を更新し、失敗を必ずログに記録する。
+func (c *vpnController) setStatus(vpnGatewayID string, status int, message string) error {
+	return logStatusUpdateError("vpn-gateway", vpnGatewayID, status,
+		c.db.UpdateVpnGatewayStatusWithMessage(vpnGatewayID, status, message))
+}
+
 func (c *vpnController) reconcileVpnGatewayPending(vpnGateway api.VpnGateway) {
 	vpnGatewayID := api.VpnGatewayID(vpnGateway)
 
 	if err := validateGatewayInternalNetwork(c.db, vpnGateway.Spec.InternalVirtualNetwork); err != nil {
-		_ = c.db.UpdateVpnGatewayStatusWithMessage(vpnGatewayID, db.VPN_GATEWAY_FAILED, err.Error())
+		_ = c.setStatus(vpnGatewayID, db.VPN_GATEWAY_FAILED, err.Error())
 		return
 	}
 
 	serverID, err := c.ensureVpnGatewayServerEntry(vpnGateway)
 	if err != nil {
-		_ = c.db.UpdateVpnGatewayStatusWithMessage(vpnGatewayID, db.VPN_GATEWAY_FAILED, err.Error())
+		_ = c.setStatus(vpnGatewayID, db.VPN_GATEWAY_FAILED, err.Error())
 		return
 	}
 
 	if err := c.ensureVpnGatewayManagedServerLabel(vpnGatewayID, serverID); err != nil {
-		_ = c.db.UpdateVpnGatewayStatusWithMessage(vpnGatewayID, db.VPN_GATEWAY_FAILED, err.Error())
+		_ = c.setStatus(vpnGatewayID, db.VPN_GATEWAY_FAILED, err.Error())
 		return
 	}
 
@@ -256,17 +262,17 @@ func (c *vpnController) reconcileVpnGatewayProvisioning(vpnGateway api.VpnGatewa
 	vpnGatewayID := api.VpnGatewayID(vpnGateway)
 	serverID := vpnGatewayManagedServerID(vpnGateway)
 	if strings.TrimSpace(serverID) == "" {
-		_ = c.db.UpdateVpnGatewayStatusWithMessage(vpnGatewayID, db.VPN_GATEWAY_PENDING, "vpn gateway server reference is missing")
+		_ = c.setStatus(vpnGatewayID, db.VPN_GATEWAY_PENDING, "vpn gateway server reference is missing")
 		return
 	}
 
 	server, err := c.db.GetServerById(serverID)
 	if err != nil {
 		if errors.Is(err, db.ErrNotFound) {
-			_ = c.db.UpdateVpnGatewayStatusWithMessage(vpnGatewayID, db.VPN_GATEWAY_PENDING, "vpn gateway server not found, recreating")
+			_ = c.setStatus(vpnGatewayID, db.VPN_GATEWAY_PENDING, "vpn gateway server not found, recreating")
 			return
 		}
-		_ = c.db.UpdateVpnGatewayStatusWithMessage(vpnGatewayID, db.VPN_GATEWAY_FAILED, err.Error())
+		_ = c.setStatus(vpnGatewayID, db.VPN_GATEWAY_FAILED, err.Error())
 		return
 	}
 
@@ -276,13 +282,13 @@ func (c *vpnController) reconcileVpnGatewayProvisioning(vpnGateway api.VpnGatewa
 
 	switch server.Status.StatusCode {
 	case db.SERVER_RUNNING:
-		_ = c.db.UpdateVpnGatewayStatusWithMessage(vpnGatewayID, db.VPN_GATEWAY_CONFIGURING, "vpn gateway VM running, applying ansible")
+		_ = c.setStatus(vpnGatewayID, db.VPN_GATEWAY_CONFIGURING, "vpn gateway VM running, applying ansible")
 	case db.SERVER_ERROR:
 		msg := "vpn gateway server entered error state"
 		if server.Status.Message != nil && strings.TrimSpace(*server.Status.Message) != "" {
 			msg = strings.TrimSpace(*server.Status.Message)
 		}
-		_ = c.db.UpdateVpnGatewayStatusWithMessage(vpnGatewayID, db.VPN_GATEWAY_FAILED, msg)
+		_ = c.setStatus(vpnGatewayID, db.VPN_GATEWAY_FAILED, msg)
 	}
 }
 
@@ -290,17 +296,17 @@ func (c *vpnController) reconcileVpnGatewayConfiguring(vpnGateway api.VpnGateway
 	vpnGatewayID := api.VpnGatewayID(vpnGateway)
 	serverID := vpnGatewayManagedServerID(vpnGateway)
 	if strings.TrimSpace(serverID) == "" {
-		_ = c.db.UpdateVpnGatewayStatusWithMessage(vpnGatewayID, db.VPN_GATEWAY_PENDING, "vpn gateway server reference is missing")
+		_ = c.setStatus(vpnGatewayID, db.VPN_GATEWAY_PENDING, "vpn gateway server reference is missing")
 		return
 	}
 
 	server, err := c.db.GetServerById(serverID)
 	if err != nil {
 		if errors.Is(err, db.ErrNotFound) {
-			_ = c.db.UpdateVpnGatewayStatusWithMessage(vpnGatewayID, db.VPN_GATEWAY_PENDING, "vpn gateway server not found, recreating")
+			_ = c.setStatus(vpnGatewayID, db.VPN_GATEWAY_PENDING, "vpn gateway server not found, recreating")
 			return
 		}
-		_ = c.db.UpdateVpnGatewayStatusWithMessage(vpnGatewayID, db.VPN_GATEWAY_FAILED, err.Error())
+		_ = c.setStatus(vpnGatewayID, db.VPN_GATEWAY_FAILED, err.Error())
 		return
 	}
 	if server.Status == nil || server.Status.StatusCode != db.SERVER_RUNNING {
@@ -339,10 +345,10 @@ func (c *vpnController) reconcileVpnGatewayConfiguring(vpnGateway api.VpnGateway
 		db.ClearVpnGatewayConfiguringSince(labels)
 		db.SetVpnGatewayAppliedConfigHash(labels, configHash)
 	}); err != nil {
-		_ = c.db.UpdateVpnGatewayStatusWithMessage(vpnGatewayID, db.VPN_GATEWAY_FAILED, err.Error())
+		_ = c.setStatus(vpnGatewayID, db.VPN_GATEWAY_FAILED, err.Error())
 		return
 	}
-	_ = c.db.UpdateVpnGatewayStatusWithMessage(vpnGatewayID, db.VPN_GATEWAY_ACTIVE, "")
+	_ = c.setStatus(vpnGatewayID, db.VPN_GATEWAY_ACTIVE, "")
 }
 
 // waitForVpnGatewaySSHReadiness はVM起動直後でSSHがまだ開いていない間、ansibleRetriesを消費せずCONFIGURINGのまま待機する。
@@ -353,14 +359,14 @@ func (c *vpnController) waitForVpnGatewaySSHReadiness(vpnGatewayID string, vpnGa
 		if err := c.updateVpnGatewayLabels(vpnGatewayID, func(labels map[string]interface{}) {
 			db.SetVpnGatewayConfiguringSince(labels, time.Now())
 		}); err != nil {
-			_ = c.db.UpdateVpnGatewayStatusWithMessage(vpnGatewayID, db.VPN_GATEWAY_FAILED, err.Error())
+			_ = c.setStatus(vpnGatewayID, db.VPN_GATEWAY_FAILED, err.Error())
 			return
 		}
-		_ = c.db.UpdateVpnGatewayStatusWithMessage(vpnGatewayID, db.VPN_GATEWAY_CONFIGURING, "vpn gateway waiting for SSH to become reachable")
+		_ = c.setStatus(vpnGatewayID, db.VPN_GATEWAY_CONFIGURING, "vpn gateway waiting for SSH to become reachable")
 		return
 	}
 	if time.Since(since) < vpnGatewaySSHReadinessTimeout {
-		_ = c.db.UpdateVpnGatewayStatusWithMessage(vpnGatewayID, db.VPN_GATEWAY_CONFIGURING, "vpn gateway waiting for SSH to become reachable")
+		_ = c.setStatus(vpnGatewayID, db.VPN_GATEWAY_CONFIGURING, "vpn gateway waiting for SSH to become reachable")
 		return
 	}
 	c.handleVpnGatewayConfigFailure(vpnGatewayID, fmt.Errorf("vpn gateway target %s did not become SSH reachable within %s", targetIP, vpnGatewaySSHReadinessTimeout))
@@ -370,17 +376,17 @@ func (c *vpnController) reconcileVpnGatewayActive(vpnGateway api.VpnGateway) {
 	vpnGatewayID := api.VpnGatewayID(vpnGateway)
 	serverID := vpnGatewayManagedServerID(vpnGateway)
 	if strings.TrimSpace(serverID) == "" {
-		_ = c.db.UpdateVpnGatewayStatusWithMessage(vpnGatewayID, db.VPN_GATEWAY_PENDING, "vpn gateway server reference is missing")
+		_ = c.setStatus(vpnGatewayID, db.VPN_GATEWAY_PENDING, "vpn gateway server reference is missing")
 		return
 	}
 
 	server, err := c.db.GetServerById(serverID)
 	if err != nil {
 		if errors.Is(err, db.ErrNotFound) {
-			_ = c.db.UpdateVpnGatewayStatusWithMessage(vpnGatewayID, db.VPN_GATEWAY_PENDING, "vpn gateway server disappeared")
+			_ = c.setStatus(vpnGatewayID, db.VPN_GATEWAY_PENDING, "vpn gateway server disappeared")
 			return
 		}
-		_ = c.db.UpdateVpnGatewayStatusWithMessage(vpnGatewayID, db.VPN_GATEWAY_FAILED, err.Error())
+		_ = c.setStatus(vpnGatewayID, db.VPN_GATEWAY_FAILED, err.Error())
 		return
 	}
 	if server.Status != nil && server.Status.StatusCode == db.SERVER_ERROR {
@@ -388,7 +394,7 @@ func (c *vpnController) reconcileVpnGatewayActive(vpnGateway api.VpnGateway) {
 		if server.Status.Message != nil && strings.TrimSpace(*server.Status.Message) != "" {
 			msg = strings.TrimSpace(*server.Status.Message)
 		}
-		_ = c.db.UpdateVpnGatewayStatusWithMessage(vpnGatewayID, db.VPN_GATEWAY_FAILED, msg)
+		_ = c.setStatus(vpnGatewayID, db.VPN_GATEWAY_FAILED, msg)
 		return
 	}
 
@@ -397,10 +403,10 @@ func (c *vpnController) reconcileVpnGatewayActive(vpnGateway api.VpnGateway) {
 			db.SetVpnGatewayAnsibleRetries(labels, 0)
 			db.ClearVpnGatewayConfiguringSince(labels)
 		}); err != nil {
-			_ = c.db.UpdateVpnGatewayStatusWithMessage(vpnGatewayID, db.VPN_GATEWAY_FAILED, err.Error())
+			_ = c.setStatus(vpnGatewayID, db.VPN_GATEWAY_FAILED, err.Error())
 			return
 		}
-		_ = c.db.UpdateVpnGatewayStatusWithMessage(vpnGatewayID, db.VPN_GATEWAY_CONFIGURING, "vpn gateway configuration drift detected")
+		_ = c.setStatus(vpnGatewayID, db.VPN_GATEWAY_CONFIGURING, "vpn gateway configuration drift detected")
 	}
 }
 
@@ -621,15 +627,15 @@ func (c *vpnController) handleVpnGatewayConfigFailure(vpnGatewayID string, err e
 	}
 	retries, labelErr := c.incrementVpnGatewayConfigRetries(vpnGatewayID)
 	if labelErr != nil {
-		_ = c.db.UpdateVpnGatewayStatusWithMessage(vpnGatewayID, db.VPN_GATEWAY_FAILED, labelErr.Error())
+		_ = c.setStatus(vpnGatewayID, db.VPN_GATEWAY_FAILED, labelErr.Error())
 		return
 	}
 	message := fmt.Sprintf("vpn gateway ansible apply failed (%d/%d): %v", retries, vpnGatewayAnsibleMaxRetryCount, err)
 	if retries >= vpnGatewayAnsibleMaxRetryCount {
-		_ = c.db.UpdateVpnGatewayStatusWithMessage(vpnGatewayID, db.VPN_GATEWAY_FAILED, message)
+		_ = c.setStatus(vpnGatewayID, db.VPN_GATEWAY_FAILED, message)
 		return
 	}
-	_ = c.db.UpdateVpnGatewayStatusWithMessage(vpnGatewayID, db.VPN_GATEWAY_CONFIGURING, message)
+	_ = c.setStatus(vpnGatewayID, db.VPN_GATEWAY_CONFIGURING, message)
 }
 
 func (c *vpnController) incrementVpnGatewayConfigRetries(vpnGatewayID string) (int, error) {
