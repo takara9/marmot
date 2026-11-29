@@ -121,13 +121,13 @@ func (c *albController) applicationLoadBalancerControllerLoop() {
 		}
 
 		if item.Status == nil {
-			_ = c.db.UpdateLoadBalancerStatusWithMessage(id, db.LOAD_BALANCER_PENDING, "")
+			_ = c.setStatus(id, db.LOAD_BALANCER_PENDING, "")
 			continue
 		}
 
 		if item.Status.DeletionTimeStamp != nil && time.Since(*item.Status.DeletionTimeStamp) > c.deletionDelay {
 			if item.Status.StatusCode != db.LOAD_BALANCER_DELETING {
-				_ = c.db.UpdateLoadBalancerStatusWithMessage(id, db.LOAD_BALANCER_DELETING, "")
+				_ = c.setStatus(id, db.LOAD_BALANCER_DELETING, "")
 				continue
 			}
 		}
@@ -176,6 +176,12 @@ func (c *albController) deleteApplicationLoadBalancerForMissingServer(loadBalanc
 	slog.Debug("load balancer deleted because managed server no longer exists", "id", loadBalancerID)
 }
 
+// setStatus は Application Load Balancer の状態を更新し、失敗を必ずログに記録する。
+func (c *albController) setStatus(loadBalancerID string, status int, message string) error {
+	return logStatusUpdateError("application-load-balancer", loadBalancerID, status,
+		c.db.UpdateLoadBalancerStatusWithMessage(loadBalancerID, status, message))
+}
+
 func (c *albController) reconcileApplicationLoadBalancerPending(loadBalancer api.ApplicationLoadBalancer) {
 	loadBalancerID := api.LoadBalancerID(loadBalancer)
 
@@ -183,21 +189,21 @@ func (c *albController) reconcileApplicationLoadBalancerPending(loadBalancer api
 		if isRetryableApplicationLoadBalancerPendingError(err) {
 			slog.Warn("validateGatewayInternalNetwork() failed with retryable error; keep load balancer pending", "id", loadBalancerID, "err", err)
 			retryMsg := fmt.Sprintf("ロードバランサーのプロビジョニング待機中（依存関係の準備待ち）: %v", err)
-			_ = c.db.UpdateLoadBalancerStatusWithMessage(loadBalancerID, db.LOAD_BALANCER_PENDING, retryMsg)
+			_ = c.setStatus(loadBalancerID, db.LOAD_BALANCER_PENDING, retryMsg)
 			return
 		}
-		_ = c.db.UpdateLoadBalancerStatusWithMessage(loadBalancerID, db.LOAD_BALANCER_FAILED, err.Error())
+		_ = c.setStatus(loadBalancerID, db.LOAD_BALANCER_FAILED, err.Error())
 		return
 	}
 
 	serverID, err := c.ensureApplicationLoadBalancerServerEntry(loadBalancer)
 	if err != nil {
-		_ = c.db.UpdateLoadBalancerStatusWithMessage(loadBalancerID, db.LOAD_BALANCER_FAILED, err.Error())
+		_ = c.setStatus(loadBalancerID, db.LOAD_BALANCER_FAILED, err.Error())
 		return
 	}
 
 	if err := c.ensureApplicationLoadBalancerManagedServerLabel(loadBalancerID, serverID); err != nil {
-		_ = c.db.UpdateLoadBalancerStatusWithMessage(loadBalancerID, db.LOAD_BALANCER_FAILED, err.Error())
+		_ = c.setStatus(loadBalancerID, db.LOAD_BALANCER_FAILED, err.Error())
 		return
 	}
 
@@ -210,17 +216,17 @@ func (c *albController) reconcileApplicationLoadBalancerProvisioning(loadBalance
 	loadBalancerID := api.LoadBalancerID(loadBalancer)
 	serverID := applicationLoadBalancerManagedServerID(loadBalancer)
 	if strings.TrimSpace(serverID) == "" {
-		_ = c.db.UpdateLoadBalancerStatusWithMessage(loadBalancerID, db.LOAD_BALANCER_PENDING, "load balancer server reference is missing")
+		_ = c.setStatus(loadBalancerID, db.LOAD_BALANCER_PENDING, "load balancer server reference is missing")
 		return
 	}
 
 	server, err := c.db.GetServerById(serverID)
 	if err != nil {
 		if errors.Is(err, db.ErrNotFound) {
-			_ = c.db.UpdateLoadBalancerStatusWithMessage(loadBalancerID, db.LOAD_BALANCER_PENDING, "load balancer server not found, recreating")
+			_ = c.setStatus(loadBalancerID, db.LOAD_BALANCER_PENDING, "load balancer server not found, recreating")
 			return
 		}
-		_ = c.db.UpdateLoadBalancerStatusWithMessage(loadBalancerID, db.LOAD_BALANCER_FAILED, err.Error())
+		_ = c.setStatus(loadBalancerID, db.LOAD_BALANCER_FAILED, err.Error())
 		return
 	}
 
@@ -230,13 +236,13 @@ func (c *albController) reconcileApplicationLoadBalancerProvisioning(loadBalance
 
 	switch server.Status.StatusCode {
 	case db.SERVER_RUNNING:
-		_ = c.db.UpdateLoadBalancerStatusWithMessage(loadBalancerID, db.LOAD_BALANCER_CONFIGURING, "load balancer VM running, applying ansible")
+		_ = c.setStatus(loadBalancerID, db.LOAD_BALANCER_CONFIGURING, "load balancer VM running, applying ansible")
 	case db.SERVER_ERROR:
 		msg := "load balancer server entered error state"
 		if server.Status.Message != nil && strings.TrimSpace(*server.Status.Message) != "" {
 			msg = strings.TrimSpace(*server.Status.Message)
 		}
-		_ = c.db.UpdateLoadBalancerStatusWithMessage(loadBalancerID, db.LOAD_BALANCER_FAILED, msg)
+		_ = c.setStatus(loadBalancerID, db.LOAD_BALANCER_FAILED, msg)
 	}
 }
 
@@ -244,17 +250,17 @@ func (c *albController) reconcileApplicationLoadBalancerConfiguring(loadBalancer
 	loadBalancerID := api.LoadBalancerID(loadBalancer)
 	serverID := applicationLoadBalancerManagedServerID(loadBalancer)
 	if strings.TrimSpace(serverID) == "" {
-		_ = c.db.UpdateLoadBalancerStatusWithMessage(loadBalancerID, db.LOAD_BALANCER_PENDING, "load balancer server reference is missing")
+		_ = c.setStatus(loadBalancerID, db.LOAD_BALANCER_PENDING, "load balancer server reference is missing")
 		return
 	}
 
 	server, err := c.db.GetServerById(serverID)
 	if err != nil {
 		if errors.Is(err, db.ErrNotFound) {
-			_ = c.db.UpdateLoadBalancerStatusWithMessage(loadBalancerID, db.LOAD_BALANCER_PENDING, "load balancer server not found, recreating")
+			_ = c.setStatus(loadBalancerID, db.LOAD_BALANCER_PENDING, "load balancer server not found, recreating")
 			return
 		}
-		_ = c.db.UpdateLoadBalancerStatusWithMessage(loadBalancerID, db.LOAD_BALANCER_FAILED, err.Error())
+		_ = c.setStatus(loadBalancerID, db.LOAD_BALANCER_FAILED, err.Error())
 		return
 	}
 	if server.Status == nil || server.Status.StatusCode != db.SERVER_RUNNING {
@@ -272,7 +278,7 @@ func (c *albController) reconcileApplicationLoadBalancerConfiguring(loadBalancer
 		return
 	}
 	if msg := applicationLoadBalancerBackendAvailabilityMessage(loadBalancer, listenerBackends); msg != "" {
-		_ = c.db.UpdateLoadBalancerStatusWithMessage(loadBalancerID, db.LOAD_BALANCER_DEGRADED, msg)
+		_ = c.setStatus(loadBalancerID, db.LOAD_BALANCER_DEGRADED, msg)
 		return
 	}
 
@@ -299,7 +305,7 @@ func (c *albController) reconcileApplicationLoadBalancerConfiguring(loadBalancer
 			db.SetLoadBalancerAgentStateReadFailures(labels, 0)
 			db.SetLoadBalancerAgentStateReadSuccesses(labels, 0)
 		}); err != nil {
-			_ = c.db.UpdateLoadBalancerStatusWithMessage(loadBalancerID, db.LOAD_BALANCER_FAILED, err.Error())
+			_ = c.setStatus(loadBalancerID, db.LOAD_BALANCER_FAILED, err.Error())
 			return
 		}
 		refreshed, err := c.db.GetLoadBalancerById(loadBalancerID)
@@ -314,17 +320,17 @@ func (c *albController) reconcileApplicationLoadBalancerActive(loadBalancer api.
 	loadBalancerID := api.LoadBalancerID(loadBalancer)
 	serverID := applicationLoadBalancerManagedServerID(loadBalancer)
 	if strings.TrimSpace(serverID) == "" {
-		_ = c.db.UpdateLoadBalancerStatusWithMessage(loadBalancerID, db.LOAD_BALANCER_PENDING, "load balancer server reference is missing")
+		_ = c.setStatus(loadBalancerID, db.LOAD_BALANCER_PENDING, "load balancer server reference is missing")
 		return
 	}
 
 	server, err := c.db.GetServerById(serverID)
 	if err != nil {
 		if errors.Is(err, db.ErrNotFound) {
-			_ = c.db.UpdateLoadBalancerStatusWithMessage(loadBalancerID, db.LOAD_BALANCER_PENDING, "load balancer server disappeared")
+			_ = c.setStatus(loadBalancerID, db.LOAD_BALANCER_PENDING, "load balancer server disappeared")
 			return
 		}
-		_ = c.db.UpdateLoadBalancerStatusWithMessage(loadBalancerID, db.LOAD_BALANCER_FAILED, err.Error())
+		_ = c.setStatus(loadBalancerID, db.LOAD_BALANCER_FAILED, err.Error())
 		return
 	}
 
@@ -333,23 +339,23 @@ func (c *albController) reconcileApplicationLoadBalancerActive(loadBalancer api.
 		if server.Status.Message != nil && strings.TrimSpace(*server.Status.Message) != "" {
 			msg = strings.TrimSpace(*server.Status.Message)
 		}
-		_ = c.db.UpdateLoadBalancerStatusWithMessage(loadBalancerID, db.LOAD_BALANCER_FAILED, msg)
+		_ = c.setStatus(loadBalancerID, db.LOAD_BALANCER_FAILED, msg)
 		return
 	}
 
 	listenerBackends, err := c.resolveApplicationLoadBalancerListenerBackends(loadBalancer)
 	if err != nil {
-		_ = c.db.UpdateLoadBalancerStatusWithMessage(loadBalancerID, db.LOAD_BALANCER_DEGRADED, err.Error())
+		_ = c.setStatus(loadBalancerID, db.LOAD_BALANCER_DEGRADED, err.Error())
 		return
 	}
 	if msg := applicationLoadBalancerBackendAvailabilityMessage(loadBalancer, listenerBackends); msg != "" {
-		_ = c.db.UpdateLoadBalancerStatusWithMessage(loadBalancerID, db.LOAD_BALANCER_DEGRADED, msg)
+		_ = c.setStatus(loadBalancerID, db.LOAD_BALANCER_DEGRADED, msg)
 		return
 	}
 
 	desiredHash, err := desiredApplicationLoadBalancerConfigHash(loadBalancer, listenerBackends)
 	if err != nil {
-		_ = c.db.UpdateLoadBalancerStatusWithMessage(loadBalancerID, db.LOAD_BALANCER_FAILED, err.Error())
+		_ = c.setStatus(loadBalancerID, db.LOAD_BALANCER_FAILED, err.Error())
 		return
 	}
 
@@ -361,10 +367,10 @@ func (c *albController) reconcileApplicationLoadBalancerActive(loadBalancer api.
 			db.SetLoadBalancerAgentStateReadFailures(labels, 0)
 			db.SetLoadBalancerAgentStateReadSuccesses(labels, 0)
 		}); err != nil {
-			_ = c.db.UpdateLoadBalancerStatusWithMessage(loadBalancerID, db.LOAD_BALANCER_FAILED, err.Error())
+			_ = c.setStatus(loadBalancerID, db.LOAD_BALANCER_FAILED, err.Error())
 			return
 		}
-		_ = c.db.UpdateLoadBalancerStatusWithMessage(loadBalancerID, db.LOAD_BALANCER_CONFIGURING, "load balancer configuration drift detected")
+		_ = c.setStatus(loadBalancerID, db.LOAD_BALANCER_CONFIGURING, "load balancer configuration drift detected")
 		return
 	}
 
@@ -376,7 +382,7 @@ func (c *albController) reconcileApplicationLoadBalancerActive(loadBalancer api.
 	}
 
 	if loadBalancer.Status != nil && loadBalancer.Status.StatusCode == db.LOAD_BALANCER_DEGRADED {
-		_ = c.db.UpdateLoadBalancerStatusWithMessage(loadBalancerID, db.LOAD_BALANCER_ACTIVE, "")
+		_ = c.setStatus(loadBalancerID, db.LOAD_BALANCER_ACTIVE, "")
 	}
 }
 
@@ -741,16 +747,16 @@ func (c *albController) observeApplicationLoadBalancerAgentState(loadBalancer ap
 	if strings.TrimSpace(desiredConfigPath) != "" {
 		localHash, err := fileSHA256Hex(desiredConfigPath)
 		if err != nil {
-			_ = c.db.UpdateLoadBalancerStatusWithMessage(loadBalancerID, db.LOAD_BALANCER_CONFIGURING, fmt.Sprintf("failed to read local desired config hash: %v", err))
+			_ = c.setStatus(loadBalancerID, db.LOAD_BALANCER_CONFIGURING, fmt.Sprintf("failed to read local desired config hash: %v", err))
 			return true
 		}
 		remoteHash, err := readApplicationLoadBalancerDesiredConfigHash(targetIP, applicationLoadBalancerPrivateKeyPath, desiredConfigPath)
 		if err != nil {
-			_ = c.db.UpdateLoadBalancerStatusWithMessage(loadBalancerID, db.LOAD_BALANCER_CONFIGURING, fmt.Sprintf("waiting for desired config hash from load balancer VM: %v", err))
+			_ = c.setStatus(loadBalancerID, db.LOAD_BALANCER_CONFIGURING, fmt.Sprintf("waiting for desired config hash from load balancer VM: %v", err))
 			return true
 		}
 		if strings.TrimSpace(localHash) != strings.TrimSpace(remoteHash) {
-			_ = c.db.UpdateLoadBalancerStatusWithMessage(loadBalancerID, db.LOAD_BALANCER_CONFIGURING, "waiting for desired config sync between marmotd and load balancer VM")
+			_ = c.setStatus(loadBalancerID, db.LOAD_BALANCER_CONFIGURING, "waiting for desired config sync between marmotd and load balancer VM")
 			return true
 		}
 		desiredHash = localHash
@@ -760,35 +766,35 @@ func (c *albController) observeApplicationLoadBalancerAgentState(loadBalancer ap
 	if err != nil {
 		failures, labelErr := c.recordApplicationLoadBalancerAgentStateReadFailure(loadBalancerID)
 		if labelErr != nil {
-			_ = c.db.UpdateLoadBalancerStatusWithMessage(loadBalancerID, db.LOAD_BALANCER_FAILED, labelErr.Error())
+			_ = c.setStatus(loadBalancerID, db.LOAD_BALANCER_FAILED, labelErr.Error())
 			return true
 		}
 		message := fmt.Sprintf("load balancer agent state unavailable (%d/%d): %v", failures, applicationLoadBalancerAgentStateReadMaxFailures, err)
 		if failures >= applicationLoadBalancerAgentStateReadMaxFailures {
-			_ = c.db.UpdateLoadBalancerStatusWithMessage(loadBalancerID, db.LOAD_BALANCER_DEGRADED, message)
+			_ = c.setStatus(loadBalancerID, db.LOAD_BALANCER_DEGRADED, message)
 			return true
 		}
-		_ = c.db.UpdateLoadBalancerStatusWithMessage(loadBalancerID, db.LOAD_BALANCER_CONFIGURING, message)
+		_ = c.setStatus(loadBalancerID, db.LOAD_BALANCER_CONFIGURING, message)
 		return true
 	}
 	successes, err := c.recordApplicationLoadBalancerAgentStateReadSuccess(loadBalancerID)
 	if err != nil {
-		_ = c.db.UpdateLoadBalancerStatusWithMessage(loadBalancerID, db.LOAD_BALANCER_FAILED, err.Error())
+		_ = c.setStatus(loadBalancerID, db.LOAD_BALANCER_FAILED, err.Error())
 		return true
 	}
 	if strings.TrimSpace(state.LastError) != "" {
 		_ = c.resetApplicationLoadBalancerAgentStateReadSuccesses(loadBalancerID)
-		_ = c.db.UpdateLoadBalancerStatusWithMessage(loadBalancerID, db.LOAD_BALANCER_DEGRADED, state.LastError)
+		_ = c.setStatus(loadBalancerID, db.LOAD_BALANCER_DEGRADED, state.LastError)
 		return true
 	}
 	if strings.TrimSpace(state.LastAppliedHash) != strings.TrimSpace(desiredHash) {
 		_ = c.resetApplicationLoadBalancerAgentStateReadSuccesses(loadBalancerID)
-		_ = c.db.UpdateLoadBalancerStatusWithMessage(loadBalancerID, db.LOAD_BALANCER_CONFIGURING, "waiting for load balancer agent to apply desired config")
+		_ = c.setStatus(loadBalancerID, db.LOAD_BALANCER_CONFIGURING, "waiting for load balancer agent to apply desired config")
 		return true
 	}
 	if applicationLoadBalancerAgentApplyResultIsStale(state.LastAppliedAt, stagedAt) {
 		_ = c.resetApplicationLoadBalancerAgentStateReadSuccesses(loadBalancerID)
-		_ = c.db.UpdateLoadBalancerStatusWithMessage(loadBalancerID, db.LOAD_BALANCER_CONFIGURING, "waiting for newer load balancer agent apply result")
+		_ = c.setStatus(loadBalancerID, db.LOAD_BALANCER_CONFIGURING, "waiting for newer load balancer agent apply result")
 		return true
 	}
 	if err := c.updateApplicationLoadBalancerLabels(loadBalancerID, func(labels map[string]interface{}) {
@@ -796,15 +802,15 @@ func (c *albController) observeApplicationLoadBalancerAgentState(loadBalancer ap
 		db.SetLoadBalancerStagedConfigHash(labels, desiredHash)
 		db.SetLoadBalancerStagedConfigAt(labels, stagedAt)
 	}); err != nil {
-		_ = c.db.UpdateLoadBalancerStatusWithMessage(loadBalancerID, db.LOAD_BALANCER_FAILED, err.Error())
+		_ = c.setStatus(loadBalancerID, db.LOAD_BALANCER_FAILED, err.Error())
 		return true
 	}
 	if loadBalancer.Status != nil && loadBalancer.Status.StatusCode == db.LOAD_BALANCER_DEGRADED && successes < applicationLoadBalancerAgentStateRecoverySuccessRequired {
 		msg := fmt.Sprintf("waiting for consecutive successful load balancer agent checks (%d/%d)", successes, applicationLoadBalancerAgentStateRecoverySuccessRequired)
-		_ = c.db.UpdateLoadBalancerStatusWithMessage(loadBalancerID, db.LOAD_BALANCER_DEGRADED, msg)
+		_ = c.setStatus(loadBalancerID, db.LOAD_BALANCER_DEGRADED, msg)
 		return true
 	}
-	_ = c.db.UpdateLoadBalancerStatusWithMessage(loadBalancerID, db.LOAD_BALANCER_ACTIVE, "")
+	_ = c.setStatus(loadBalancerID, db.LOAD_BALANCER_ACTIVE, "")
 	return true
 }
 
@@ -887,15 +893,15 @@ func (c *albController) handleApplicationLoadBalancerConfigFailure(loadBalancerI
 	}
 	retries, labelErr := c.incrementApplicationLoadBalancerConfigRetries(loadBalancerID)
 	if labelErr != nil {
-		_ = c.db.UpdateLoadBalancerStatusWithMessage(loadBalancerID, db.LOAD_BALANCER_FAILED, labelErr.Error())
+		_ = c.setStatus(loadBalancerID, db.LOAD_BALANCER_FAILED, labelErr.Error())
 		return
 	}
 	message := fmt.Sprintf("load balancer ansible apply failed (%d/%d): %v", retries, applicationLoadBalancerAnsibleMaxRetryCount, err)
 	if retries >= applicationLoadBalancerAnsibleMaxRetryCount {
-		_ = c.db.UpdateLoadBalancerStatusWithMessage(loadBalancerID, db.LOAD_BALANCER_FAILED, message)
+		_ = c.setStatus(loadBalancerID, db.LOAD_BALANCER_FAILED, message)
 		return
 	}
-	_ = c.db.UpdateLoadBalancerStatusWithMessage(loadBalancerID, db.LOAD_BALANCER_CONFIGURING, message)
+	_ = c.setStatus(loadBalancerID, db.LOAD_BALANCER_CONFIGURING, message)
 }
 
 func (c *albController) incrementApplicationLoadBalancerConfigRetries(loadBalancerID string) (int, error) {
