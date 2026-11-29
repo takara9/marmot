@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -520,16 +521,13 @@ func buildHeadImageDownloadURL(headIP, imageID string) string {
 		}
 	}
 
-	scheme := "http"
-	if strings.TrimSpace(cfg.TLSCertFile) != "" && strings.TrimSpace(cfg.TLSKeyFile) != "" {
-		scheme = "https"
-	}
-
-	return fmt.Sprintf("%s://%s:%s/api/v1/image/%s/qcow2", scheme, headIP, port, imageID)
+	// head の HTTPS 有無はフォロワー側の設定では決まらないため、まず HTTPS を試行し、
+	// head が HTTP のみの場合は downloadImageFromHeadWithContext が HTTP へフォールバックする。
+	return fmt.Sprintf("https://%s:%s/api/v1/image/%s/qcow2", headIP, port, imageID)
 }
 
-// buildHeadImageDownloadTLSConfig は、HTTPS有効時にこのノードの tls_cert_file を
-// 信頼するルート証明書へ追加したTLS設定を返す。HTTPS無効時は nil を返す。
+// buildHeadImageDownloadTLSConfig は、このノードに tls_cert_file が設定されている場合に
+// それを信頼するルート証明書へ追加したTLS設定を返す。未設定時は nil を返す（システム証明書のみ）。
 func buildHeadImageDownloadTLSConfig() (*tls.Config, error) {
 	cfg := marmotd.CurrentConfig()
 	certFile := strings.TrimSpace(cfg.TLSCertFile)
@@ -551,6 +549,15 @@ func buildHeadImageDownloadTLSConfig() (*tls.Config, error) {
 }
 
 func downloadImageFromHeadWithContext(ctx context.Context, sourceURL, destPath, authToken string) error {
+	err := downloadImageFromHeadOnce(ctx, sourceURL, destPath, authToken)
+	if err != nil && strings.HasPrefix(sourceURL, "https://") && errors.Is(err, http.ErrSchemeMismatch) {
+		// head が HTTP のみで待ち受けている場合（HTTPS 未移行の既存環境）は HTTP で再試行する。
+		return downloadImageFromHeadOnce(ctx, "http://"+strings.TrimPrefix(sourceURL, "https://"), destPath, authToken)
+	}
+	return err
+}
+
+func downloadImageFromHeadOnce(ctx context.Context, sourceURL, destPath, authToken string) error {
 	client := &http.Client{Timeout: marmotd.CurrentConfig().ImageDownloadTimeout()}
 	tlsConfig, err := buildHeadImageDownloadTLSConfig()
 	if err != nil {
