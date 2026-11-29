@@ -133,7 +133,7 @@ func (c *kubernetesEngineController) kubernetesEngineControllerLoop() {
 		if item.Status == nil {
 			// 生成直後で状態未設定のレコードを検知した場合の雛形（通常は Create 時に PENDING が設定される）。
 			slog.Debug("KubernetesEngineの生成を検知しました", "id", id, "name", item.Metadata.Name)
-			_ = c.db.UpdateKubernetesEngineStatusWithMessage(id, db.KUBERNETES_ENGINE_PENDING, "")
+			_ = c.setStatus(id, db.KUBERNETES_ENGINE_PENDING, "")
 			continue
 		}
 
@@ -142,7 +142,7 @@ func (c *kubernetesEngineController) kubernetesEngineControllerLoop() {
 				continue
 			}
 			if item.Status.StatusCode != db.KUBERNETES_ENGINE_DELETING {
-				_ = c.db.UpdateKubernetesEngineStatusWithMessage(id, db.KUBERNETES_ENGINE_DELETING, "")
+				_ = c.setStatus(id, db.KUBERNETES_ENGINE_DELETING, "")
 				continue
 			}
 		}
@@ -162,6 +162,12 @@ func (c *kubernetesEngineController) kubernetesEngineControllerLoop() {
 			slog.Warn("不明なKubernetesEngine状態", "id", id, "statusCode", item.Status.StatusCode)
 		}
 	}
+}
+
+// setStatus は KubernetesEngine の状態を更新し、失敗を必ずログに記録する。
+func (c *kubernetesEngineController) setStatus(id string, status int, message string) error {
+	return logStatusUpdateError("kubernetes-engine", id, status,
+		c.db.UpdateKubernetesEngineStatusWithMessage(id, status, message))
 }
 
 // reconcileKubernetesEnginePending はクラスタ専用ネットワークを作成した上で PROVISIONING に進める。
@@ -225,7 +231,7 @@ func (c *kubernetesEngineController) reconcileKubernetesEngineProvisioning(ke ap
 	}
 	if err := provisionKubernetesEngineControlPlane(c.db, c.mkeConf, c.etcdURL, current); err != nil {
 		message := fmt.Sprintf("control plane provisioning failed: %v", err)
-		_ = c.db.UpdateKubernetesEngineStatusWithMessage(id, db.KUBERNETES_ENGINE_PROVISIONING, message)
+		_ = c.setStatus(id, db.KUBERNETES_ENGINE_PROVISIONING, message)
 		return
 	}
 
@@ -239,23 +245,23 @@ func (c *kubernetesEngineController) reconcileKubernetesEngineProvisioning(ke ap
 	loadBalancerReady, err := provisionKubernetesEngineLoadBalancer(c.db, c.mkeConf, current)
 	if err != nil {
 		message := fmt.Sprintf("load balancer provisioning failed: %v", err)
-		_ = c.db.UpdateKubernetesEngineStatusWithMessage(id, db.KUBERNETES_ENGINE_PROVISIONING, message)
+		_ = c.setStatus(id, db.KUBERNETES_ENGINE_PROVISIONING, message)
 		return
 	}
 
 	nodesReady, err := provisionKubernetesEngineNodes(c.db, c.mkeConf, current)
 	if err != nil {
 		message := fmt.Sprintf("node provisioning failed: %v", err)
-		_ = c.db.UpdateKubernetesEngineStatusWithMessage(id, db.KUBERNETES_ENGINE_PROVISIONING, message)
+		_ = c.setStatus(id, db.KUBERNETES_ENGINE_PROVISIONING, message)
 		return
 	}
 
 	if !loadBalancerReady {
-		_ = c.db.UpdateKubernetesEngineStatusWithMessage(id, db.KUBERNETES_ENGINE_PROVISIONING, "waiting for load balancer server to become ready")
+		_ = c.setStatus(id, db.KUBERNETES_ENGINE_PROVISIONING, "waiting for load balancer server to become ready")
 		return
 	}
 	if !nodesReady {
-		_ = c.db.UpdateKubernetesEngineStatusWithMessage(id, db.KUBERNETES_ENGINE_PROVISIONING, "waiting for Kubernetes nodes to become Ready")
+		_ = c.setStatus(id, db.KUBERNETES_ENGINE_PROVISIONING, "waiting for Kubernetes nodes to become Ready")
 		return
 	}
 
@@ -346,17 +352,17 @@ func (c *kubernetesEngineController) reconcileKubernetesEngineRunning(ke api.Kub
 		slog.Warn("コントロールプレーンのネットワークネームスペースが失われています。復旧を試みます", "id", id, "namespace", namespace)
 		if err := provisionKubernetesEngineControlPlane(c.db, c.mkeConf, c.etcdURL, ke); err != nil {
 			message := fmt.Sprintf("control plane network recovery failed: %v", err)
-			_ = c.db.UpdateKubernetesEngineStatusWithMessage(id, db.KUBERNETES_ENGINE_RUNNING, message)
+			_ = c.setStatus(id, db.KUBERNETES_ENGINE_RUNNING, message)
 			slog.Warn("reconcileKubernetesEngineRunning: control plane recovery failed", "id", id, "err", err)
 			return
 		}
-		_ = c.db.UpdateKubernetesEngineStatusWithMessage(id, db.KUBERNETES_ENGINE_RUNNING, "")
+		_ = c.setStatus(id, db.KUBERNETES_ENGINE_RUNNING, "")
 		slog.Debug("コントロールプレーンのネットワークネームスペースを復旧しました", "id", id, "namespace", namespace)
 	}
 
 	if err := reconcileKubernetesEngineRunningRoutes(c.db, ke); err != nil {
 		message := fmt.Sprintf("pod network route reconciliation failed: %v", err)
-		_ = c.db.UpdateKubernetesEngineStatusWithMessage(id, db.KUBERNETES_ENGINE_RUNNING, message)
+		_ = c.setStatus(id, db.KUBERNETES_ENGINE_RUNNING, message)
 		slog.Warn("reconcileKubernetesEngineRunning: node route reconciliation failed", "id", id, "err", err)
 	}
 }
@@ -371,32 +377,32 @@ func (c *kubernetesEngineController) reconcileKubernetesEngineUpgrading(id strin
 	needsControlPlaneUpgrade, err := kubernetesEngineNeedsUpgrade(ke)
 	if err != nil {
 		message := fmt.Sprintf("upgrade failed: %v", err)
-		_ = c.db.UpdateKubernetesEngineStatusWithMessage(id, db.KUBERNETES_ENGINE_UPGRADING, message)
+		_ = c.setStatus(id, db.KUBERNETES_ENGINE_UPGRADING, message)
 		slog.Warn("reconcileKubernetesEngineUpgrading: failed to determine control plane upgrade need", "id", id, "err", err)
 		return
 	}
 	if needsControlPlaneUpgrade {
 		if err := upgradeKubernetesEngineControlPlane(c.db, c.mkeConf, c.etcdURL, ke); err != nil {
 			message := fmt.Sprintf("control plane upgrade failed: %v", err)
-			_ = c.db.UpdateKubernetesEngineStatusWithMessage(id, db.KUBERNETES_ENGINE_UPGRADING, message)
+			_ = c.setStatus(id, db.KUBERNETES_ENGINE_UPGRADING, message)
 			slog.Warn("reconcileKubernetesEngineUpgrading: control plane upgrade failed", "id", id, "err", err)
 			return
 		}
-		_ = c.db.UpdateKubernetesEngineStatusWithMessage(id, db.KUBERNETES_ENGINE_UPGRADING, "control plane upgraded, upgrading nodes")
+		_ = c.setStatus(id, db.KUBERNETES_ENGINE_UPGRADING, "control plane upgraded, upgrading nodes")
 		return
 	}
 
 	target, err := selectKubernetesEngineNodeForUpgrade(c.db, ke)
 	if err != nil {
 		message := fmt.Sprintf("upgrade failed: %v", err)
-		_ = c.db.UpdateKubernetesEngineStatusWithMessage(id, db.KUBERNETES_ENGINE_UPGRADING, message)
+		_ = c.setStatus(id, db.KUBERNETES_ENGINE_UPGRADING, message)
 		slog.Warn("reconcileKubernetesEngineUpgrading: node selection failed", "id", id, "err", err)
 		return
 	}
 	if target != nil {
 		if err := upgradeKubernetesEngineNode(c.db, c.mkeConf, ke, *target); err != nil {
 			message := fmt.Sprintf("node upgrade failed: %v", err)
-			_ = c.db.UpdateKubernetesEngineStatusWithMessage(id, db.KUBERNETES_ENGINE_UPGRADING, message)
+			_ = c.setStatus(id, db.KUBERNETES_ENGINE_UPGRADING, message)
 			slog.Warn("reconcileKubernetesEngineUpgrading: node upgrade failed", "id", id, "node", target.Metadata.Name, "err", err)
 			return
 		}
@@ -414,7 +420,7 @@ func (c *kubernetesEngineController) reconcileKubernetesEngineScaleOut(id string
 	ready, err := provisionKubernetesEngineNodes(c.db, c.mkeConf, ke)
 	if err != nil {
 		message := fmt.Sprintf("scale-out failed: %v", err)
-		_ = c.db.UpdateKubernetesEngineStatusWithMessage(id, db.KUBERNETES_ENGINE_SCALING_OUT, message)
+		_ = c.setStatus(id, db.KUBERNETES_ENGINE_SCALING_OUT, message)
 		slog.Warn("reconcileKubernetesEngineScaleOut: node provisioning failed", "id", id, "err", err)
 		return
 	}
@@ -434,14 +440,14 @@ func (c *kubernetesEngineController) reconcileKubernetesEngineScaleIn(id string,
 	target, err := selectKubernetesEngineNodeForScaleIn(c.db, ke)
 	if err != nil {
 		message := fmt.Sprintf("scale-in failed: %v", err)
-		_ = c.db.UpdateKubernetesEngineStatusWithMessage(id, db.KUBERNETES_ENGINE_SCALING_IN, message)
+		_ = c.setStatus(id, db.KUBERNETES_ENGINE_SCALING_IN, message)
 		slog.Warn("reconcileKubernetesEngineScaleIn: node selection failed", "id", id, "err", err)
 		return
 	}
 	if target != nil {
 		if err := drainAndDeleteKubernetesEngineNode(ke, target.Metadata.Name); err != nil {
 			message := fmt.Sprintf("scale-in failed: %v", err)
-			_ = c.db.UpdateKubernetesEngineStatusWithMessage(id, db.KUBERNETES_ENGINE_SCALING_IN, message)
+			_ = c.setStatus(id, db.KUBERNETES_ENGINE_SCALING_IN, message)
 			slog.Warn("reconcileKubernetesEngineScaleIn: drain/delete node failed", "id", id, "node", target.Metadata.Name, "err", err)
 			return
 		}

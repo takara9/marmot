@@ -173,13 +173,13 @@ func (c *nlbController) networkLoadBalancerControllerLoop() {
 		}
 
 		if item.Status == nil {
-			_ = c.db.UpdateNetworkLoadBalancerStatusWithMessage(id, db.NETWORK_LOAD_BALANCER_PENDING, "")
+			_ = c.setStatus(id, db.NETWORK_LOAD_BALANCER_PENDING, "")
 			continue
 		}
 
 		if item.Status.DeletionTimeStamp != nil && time.Since(*item.Status.DeletionTimeStamp) > c.deletionDelay {
 			if item.Status.StatusCode != db.NETWORK_LOAD_BALANCER_DELETING {
-				_ = c.db.UpdateNetworkLoadBalancerStatusWithMessage(id, db.NETWORK_LOAD_BALANCER_DELETING, "")
+				_ = c.setStatus(id, db.NETWORK_LOAD_BALANCER_DELETING, "")
 				continue
 			}
 		}
@@ -227,6 +227,12 @@ func (c *nlbController) deleteNetworkLoadBalancerForMissingServer(loadBalancer a
 	slog.Debug("network load balancer deleted because managed server no longer exists", "id", loadBalancerID)
 }
 
+// setStatus は Network Load Balancer の状態を更新し、失敗を必ずログに記録する。
+func (c *nlbController) setStatus(loadBalancerID string, status int, message string) error {
+	return logStatusUpdateError("network-load-balancer", loadBalancerID, status,
+		c.db.UpdateNetworkLoadBalancerStatusWithMessage(loadBalancerID, status, message))
+}
+
 func (c *nlbController) reconcileNetworkLoadBalancerPending(loadBalancer api.NetworkLoadBalancer) {
 	loadBalancerID := api.NetworkLoadBalancerID(loadBalancer)
 
@@ -234,20 +240,20 @@ func (c *nlbController) reconcileNetworkLoadBalancerPending(loadBalancer api.Net
 		if isRetryableNetworkLoadBalancerPendingError(err) {
 			slog.Warn("validateGatewayInternalNetwork() failed with retryable error; keep network load balancer pending", "id", loadBalancerID, "err", err)
 			retryMsg := fmt.Sprintf("ネットワークロードバランサーのプロビジョニング待機中（依存関係の準備待ち）: %v", err)
-			_ = c.db.UpdateNetworkLoadBalancerStatusWithMessage(loadBalancerID, db.NETWORK_LOAD_BALANCER_PENDING, retryMsg)
+			_ = c.setStatus(loadBalancerID, db.NETWORK_LOAD_BALANCER_PENDING, retryMsg)
 			return
 		}
-		_ = c.db.UpdateNetworkLoadBalancerStatusWithMessage(loadBalancerID, db.NETWORK_LOAD_BALANCER_FAILED, err.Error())
+		_ = c.setStatus(loadBalancerID, db.NETWORK_LOAD_BALANCER_FAILED, err.Error())
 		return
 	}
 
 	serverID, err := c.ensureNetworkLoadBalancerServerEntry(loadBalancer)
 	if err != nil {
-		_ = c.db.UpdateNetworkLoadBalancerStatusWithMessage(loadBalancerID, db.NETWORK_LOAD_BALANCER_FAILED, err.Error())
+		_ = c.setStatus(loadBalancerID, db.NETWORK_LOAD_BALANCER_FAILED, err.Error())
 		return
 	}
 	if err := c.ensureNetworkLoadBalancerManagedServerLabel(loadBalancerID, serverID); err != nil {
-		_ = c.db.UpdateNetworkLoadBalancerStatusWithMessage(loadBalancerID, db.NETWORK_LOAD_BALANCER_FAILED, err.Error())
+		_ = c.setStatus(loadBalancerID, db.NETWORK_LOAD_BALANCER_FAILED, err.Error())
 		return
 	}
 	if err := c.db.UpdateNetworkLoadBalancerStatusWithMessage(loadBalancerID, db.NETWORK_LOAD_BALANCER_PROVISIONING, "network load balancer VM provisioning started"); err != nil {
@@ -259,17 +265,17 @@ func (c *nlbController) reconcileNetworkLoadBalancerProvisioning(loadBalancer ap
 	loadBalancerID := api.NetworkLoadBalancerID(loadBalancer)
 	serverID := networkLoadBalancerManagedServerID(loadBalancer)
 	if strings.TrimSpace(serverID) == "" {
-		_ = c.db.UpdateNetworkLoadBalancerStatusWithMessage(loadBalancerID, db.NETWORK_LOAD_BALANCER_PENDING, "network load balancer server reference is missing")
+		_ = c.setStatus(loadBalancerID, db.NETWORK_LOAD_BALANCER_PENDING, "network load balancer server reference is missing")
 		return
 	}
 
 	server, err := c.db.GetServerById(serverID)
 	if err != nil {
 		if errors.Is(err, db.ErrNotFound) {
-			_ = c.db.UpdateNetworkLoadBalancerStatusWithMessage(loadBalancerID, db.NETWORK_LOAD_BALANCER_PENDING, "network load balancer server not found, recreating")
+			_ = c.setStatus(loadBalancerID, db.NETWORK_LOAD_BALANCER_PENDING, "network load balancer server not found, recreating")
 			return
 		}
-		_ = c.db.UpdateNetworkLoadBalancerStatusWithMessage(loadBalancerID, db.NETWORK_LOAD_BALANCER_FAILED, err.Error())
+		_ = c.setStatus(loadBalancerID, db.NETWORK_LOAD_BALANCER_FAILED, err.Error())
 		return
 	}
 	if server.Status == nil {
@@ -278,13 +284,13 @@ func (c *nlbController) reconcileNetworkLoadBalancerProvisioning(loadBalancer ap
 
 	switch server.Status.StatusCode {
 	case db.SERVER_RUNNING:
-		_ = c.db.UpdateNetworkLoadBalancerStatusWithMessage(loadBalancerID, db.NETWORK_LOAD_BALANCER_CONFIGURING, "network load balancer VM running, applying ansible")
+		_ = c.setStatus(loadBalancerID, db.NETWORK_LOAD_BALANCER_CONFIGURING, "network load balancer VM running, applying ansible")
 	case db.SERVER_ERROR:
 		msg := "network load balancer server entered error state"
 		if server.Status.Message != nil && strings.TrimSpace(*server.Status.Message) != "" {
 			msg = strings.TrimSpace(*server.Status.Message)
 		}
-		_ = c.db.UpdateNetworkLoadBalancerStatusWithMessage(loadBalancerID, db.NETWORK_LOAD_BALANCER_FAILED, msg)
+		_ = c.setStatus(loadBalancerID, db.NETWORK_LOAD_BALANCER_FAILED, msg)
 	}
 }
 
@@ -292,17 +298,17 @@ func (c *nlbController) reconcileNetworkLoadBalancerConfiguring(loadBalancer api
 	loadBalancerID := api.NetworkLoadBalancerID(loadBalancer)
 	serverID := networkLoadBalancerManagedServerID(loadBalancer)
 	if strings.TrimSpace(serverID) == "" {
-		_ = c.db.UpdateNetworkLoadBalancerStatusWithMessage(loadBalancerID, db.NETWORK_LOAD_BALANCER_PENDING, "network load balancer server reference is missing")
+		_ = c.setStatus(loadBalancerID, db.NETWORK_LOAD_BALANCER_PENDING, "network load balancer server reference is missing")
 		return
 	}
 
 	server, err := c.db.GetServerById(serverID)
 	if err != nil {
 		if errors.Is(err, db.ErrNotFound) {
-			_ = c.db.UpdateNetworkLoadBalancerStatusWithMessage(loadBalancerID, db.NETWORK_LOAD_BALANCER_PENDING, "network load balancer server not found, recreating")
+			_ = c.setStatus(loadBalancerID, db.NETWORK_LOAD_BALANCER_PENDING, "network load balancer server not found, recreating")
 			return
 		}
-		_ = c.db.UpdateNetworkLoadBalancerStatusWithMessage(loadBalancerID, db.NETWORK_LOAD_BALANCER_FAILED, err.Error())
+		_ = c.setStatus(loadBalancerID, db.NETWORK_LOAD_BALANCER_FAILED, err.Error())
 		return
 	}
 	if server.Status == nil || server.Status.StatusCode != db.SERVER_RUNNING {
@@ -324,7 +330,7 @@ func (c *nlbController) reconcileNetworkLoadBalancerConfiguring(loadBalancer api
 		return
 	}
 	if msg := networkLoadBalancerBackendAvailabilityMessage(loadBalancer, listenerBackends); msg != "" {
-		_ = c.db.UpdateNetworkLoadBalancerStatusWithMessage(loadBalancerID, db.NETWORK_LOAD_BALANCER_DEGRADED, msg)
+		_ = c.setStatus(loadBalancerID, db.NETWORK_LOAD_BALANCER_DEGRADED, msg)
 		return
 	}
 
@@ -340,7 +346,7 @@ func (c *nlbController) reconcileNetworkLoadBalancerConfiguring(loadBalancer api
 		return
 	}
 	if networkLoadBalancerStagedConfigHash(loadBalancer) == configHash && networkLoadBalancerAppliedConfigHash(loadBalancer) == configHash {
-		_ = c.db.UpdateNetworkLoadBalancerStatusWithMessage(loadBalancerID, db.NETWORK_LOAD_BALANCER_ACTIVE, "")
+		_ = c.setStatus(loadBalancerID, db.NETWORK_LOAD_BALANCER_ACTIVE, "")
 		return
 	}
 
@@ -360,27 +366,27 @@ func (c *nlbController) reconcileNetworkLoadBalancerConfiguring(loadBalancer api
 		db.SetNetworkLoadBalancerAgentStateReadFailures(labels, 0)
 		db.SetNetworkLoadBalancerAgentStateReadSuccesses(labels, 0)
 	}); err != nil {
-		_ = c.db.UpdateNetworkLoadBalancerStatusWithMessage(loadBalancerID, db.NETWORK_LOAD_BALANCER_FAILED, err.Error())
+		_ = c.setStatus(loadBalancerID, db.NETWORK_LOAD_BALANCER_FAILED, err.Error())
 		return
 	}
-	_ = c.db.UpdateNetworkLoadBalancerStatusWithMessage(loadBalancerID, db.NETWORK_LOAD_BALANCER_ACTIVE, "")
+	_ = c.setStatus(loadBalancerID, db.NETWORK_LOAD_BALANCER_ACTIVE, "")
 }
 
 func (c *nlbController) reconcileNetworkLoadBalancerActive(loadBalancer api.NetworkLoadBalancer) {
 	loadBalancerID := api.NetworkLoadBalancerID(loadBalancer)
 	serverID := networkLoadBalancerManagedServerID(loadBalancer)
 	if strings.TrimSpace(serverID) == "" {
-		_ = c.db.UpdateNetworkLoadBalancerStatusWithMessage(loadBalancerID, db.NETWORK_LOAD_BALANCER_PENDING, "network load balancer server reference is missing")
+		_ = c.setStatus(loadBalancerID, db.NETWORK_LOAD_BALANCER_PENDING, "network load balancer server reference is missing")
 		return
 	}
 
 	server, err := c.db.GetServerById(serverID)
 	if err != nil {
 		if errors.Is(err, db.ErrNotFound) {
-			_ = c.db.UpdateNetworkLoadBalancerStatusWithMessage(loadBalancerID, db.NETWORK_LOAD_BALANCER_PENDING, "network load balancer server disappeared")
+			_ = c.setStatus(loadBalancerID, db.NETWORK_LOAD_BALANCER_PENDING, "network load balancer server disappeared")
 			return
 		}
-		_ = c.db.UpdateNetworkLoadBalancerStatusWithMessage(loadBalancerID, db.NETWORK_LOAD_BALANCER_FAILED, err.Error())
+		_ = c.setStatus(loadBalancerID, db.NETWORK_LOAD_BALANCER_FAILED, err.Error())
 		return
 	}
 	if server.Status != nil && server.Status.StatusCode == db.SERVER_ERROR {
@@ -388,23 +394,23 @@ func (c *nlbController) reconcileNetworkLoadBalancerActive(loadBalancer api.Netw
 		if server.Status.Message != nil && strings.TrimSpace(*server.Status.Message) != "" {
 			msg = strings.TrimSpace(*server.Status.Message)
 		}
-		_ = c.db.UpdateNetworkLoadBalancerStatusWithMessage(loadBalancerID, db.NETWORK_LOAD_BALANCER_FAILED, msg)
+		_ = c.setStatus(loadBalancerID, db.NETWORK_LOAD_BALANCER_FAILED, msg)
 		return
 	}
 
 	listenerBackends, err := c.resolveNetworkLoadBalancerListenerBackends(loadBalancer)
 	if err != nil {
-		_ = c.db.UpdateNetworkLoadBalancerStatusWithMessage(loadBalancerID, db.NETWORK_LOAD_BALANCER_DEGRADED, err.Error())
+		_ = c.setStatus(loadBalancerID, db.NETWORK_LOAD_BALANCER_DEGRADED, err.Error())
 		return
 	}
 	if msg := networkLoadBalancerBackendAvailabilityMessage(loadBalancer, listenerBackends); msg != "" {
-		_ = c.db.UpdateNetworkLoadBalancerStatusWithMessage(loadBalancerID, db.NETWORK_LOAD_BALANCER_DEGRADED, msg)
+		_ = c.setStatus(loadBalancerID, db.NETWORK_LOAD_BALANCER_DEGRADED, msg)
 		return
 	}
 
 	desiredHash, err := desiredNetworkLoadBalancerConfigHash(loadBalancer, listenerBackends)
 	if err != nil {
-		_ = c.db.UpdateNetworkLoadBalancerStatusWithMessage(loadBalancerID, db.NETWORK_LOAD_BALANCER_FAILED, err.Error())
+		_ = c.setStatus(loadBalancerID, db.NETWORK_LOAD_BALANCER_FAILED, err.Error())
 		return
 	}
 
@@ -414,14 +420,14 @@ func (c *nlbController) reconcileNetworkLoadBalancerActive(loadBalancer api.Netw
 			db.SetNetworkLoadBalancerStagedConfigHash(labels, desiredHash)
 			db.SetNetworkLoadBalancerStagedConfigAt(labels, time.Now().UTC())
 		}); err != nil {
-			_ = c.db.UpdateNetworkLoadBalancerStatusWithMessage(loadBalancerID, db.NETWORK_LOAD_BALANCER_FAILED, err.Error())
+			_ = c.setStatus(loadBalancerID, db.NETWORK_LOAD_BALANCER_FAILED, err.Error())
 			return
 		}
-		_ = c.db.UpdateNetworkLoadBalancerStatusWithMessage(loadBalancerID, db.NETWORK_LOAD_BALANCER_CONFIGURING, "network load balancer configuration drift detected")
+		_ = c.setStatus(loadBalancerID, db.NETWORK_LOAD_BALANCER_CONFIGURING, "network load balancer configuration drift detected")
 		return
 	}
 
-	_ = c.db.UpdateNetworkLoadBalancerStatusWithMessage(loadBalancerID, db.NETWORK_LOAD_BALANCER_ACTIVE, "")
+	_ = c.setStatus(loadBalancerID, db.NETWORK_LOAD_BALANCER_ACTIVE, "")
 }
 
 func (c *nlbController) reconcileNetworkLoadBalancerDeleting(loadBalancer api.NetworkLoadBalancer) {
@@ -629,7 +635,7 @@ func (c *nlbController) handleNetworkLoadBalancerConfigFailure(loadBalancerID st
 	}
 	retries, labelErr := c.incrementNetworkLoadBalancerConfigRetries(loadBalancerID)
 	if labelErr != nil {
-		_ = c.db.UpdateNetworkLoadBalancerStatusWithMessage(loadBalancerID, db.NETWORK_LOAD_BALANCER_FAILED, labelErr.Error())
+		_ = c.setStatus(loadBalancerID, db.NETWORK_LOAD_BALANCER_FAILED, labelErr.Error())
 		return
 	}
 	if desiredHash != "" {
@@ -640,10 +646,10 @@ func (c *nlbController) handleNetworkLoadBalancerConfigFailure(loadBalancerID st
 	}
 	message := fmt.Sprintf("network load balancer ansible apply failed (%d/%d): %v", retries, networkLoadBalancerApplyRetryMax, err)
 	if retries >= networkLoadBalancerApplyRetryMax {
-		_ = c.db.UpdateNetworkLoadBalancerStatusWithMessage(loadBalancerID, db.NETWORK_LOAD_BALANCER_FAILED, message)
+		_ = c.setStatus(loadBalancerID, db.NETWORK_LOAD_BALANCER_FAILED, message)
 		return
 	}
-	_ = c.db.UpdateNetworkLoadBalancerStatusWithMessage(loadBalancerID, db.NETWORK_LOAD_BALANCER_CONFIGURING, message)
+	_ = c.setStatus(loadBalancerID, db.NETWORK_LOAD_BALANCER_CONFIGURING, message)
 }
 
 func (c *nlbController) incrementNetworkLoadBalancerConfigRetries(loadBalancerID string) (int, error) {
