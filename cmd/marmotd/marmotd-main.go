@@ -24,7 +24,7 @@ var controllerCounter uint64 = 0
 const (
 	apiShutdownTimeout    = 30 * time.Second
 	controllerStopTimeout = 60 * time.Second
-	dnsStopGrace          = 200 * time.Millisecond
+	dnsStopTimeout        = 6 * time.Second
 )
 
 // 定期的に実行したい関数
@@ -217,7 +217,10 @@ func main() {
 	addStopper("kubernetes-engine-controller", mkec.Stop)
 
 	// DNSサーバーコントローラー
-	_, err = internaldns.StartInternalDNSServer(ctx, cfg.NodeName, cfg.EtcdURL, cfg) // DNSサーバーコントローラーの開始
+	// シグナル用 ctx とは独立させ、API とコントローラーの停止後に DNS を止める
+	dnsCtx, dnsCancel := context.WithCancel(context.Background())
+	defer dnsCancel()
+	dnsServer, err := internaldns.StartInternalDNSServer(dnsCtx, cfg.NodeName, cfg.EtcdURL, cfg) // DNSサーバーコントローラーの開始
 	if err != nil {
 		slog.Error("Failed to start DNS server", "err", err)
 		return
@@ -304,9 +307,13 @@ func main() {
 		slog.Warn("Controllers did not stop in time; exiting anyway")
 	}
 
-	// 3. 内部 DNS は ctx のキャンセルで停止する
-	stop()
-	time.Sleep(dnsStopGrace)
+	// 3. 内部 DNS を停止し、期限付きで完了を待つ
+	dnsCancel()
+	select {
+	case <-dnsServer.Done():
+	case <-time.After(dnsStopTimeout):
+		slog.Warn("Internal DNS server did not stop in time; exiting anyway")
+	}
 
 	// 4. etcd を閉じる。logger と telemetry の flush は defer が行う
 	if err := Server.Ma.Db.Close(); err != nil {
