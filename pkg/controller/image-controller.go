@@ -35,11 +35,12 @@ type imageController struct {
 	stopChan          chan struct{}
 	doneChan          chan struct{}
 	stopOnce          sync.Once
-	imageSyncAuthMu   sync.Mutex // imageSyncAPIToken の保護
+	workers           sync.WaitGroup // イメージ作成・同期の goroutine
+	imageSyncAuthMu   sync.Mutex     // imageSyncAPIToken の保護
 	imageSyncAPIToken string
 }
 
-// Stop はコントローラーの定期処理を停止し、終了を待機する。
+// Stop はコントローラーの定期処理を停止し、進行中のイメージ作成・同期の完了を待機する。
 func (c *imageController) Stop() {
 	if c == nil {
 		return
@@ -52,6 +53,7 @@ func (c *imageController) Stop() {
 	if c.doneChan != nil {
 		<-c.doneChan
 	}
+	c.workers.Wait()
 }
 
 // イメージコントローラーの開始
@@ -160,7 +162,9 @@ func (c *imageController) imageControllerLoop() {
 				if source == "bootVolume" {
 					slog.Debug("実行中VMからイメージの作成", "image", image.Metadata.Name, "source", "bootVolume")
 					serverId := db.GetImageServerID(*image.Metadata.Labels)
+					c.workers.Add(1)
 					go func(image api.Image, serverId string) {
+						defer c.workers.Done()
 						timeout := marmotd.CurrentConfig().ImageCreateFromVMTimeout()
 						ctx, cancel := context.WithTimeout(context.Background(), timeout)
 						defer cancel()
@@ -170,7 +174,9 @@ func (c *imageController) imageControllerLoop() {
 					}(image, serverId)
 				} else {
 					slog.Debug("ダウンロードしてイメージの作成", "image", image.Metadata.Name, "source", "url")
+					c.workers.Add(1)
 					go func(image api.Image) {
+						defer c.workers.Done()
 						timeout := marmotd.CurrentConfig().ImageCreateFromURLTimeout()
 						ctx, cancel := context.WithTimeout(context.Background(), timeout)
 						defer cancel()
@@ -181,7 +187,9 @@ func (c *imageController) imageControllerLoop() {
 				}
 			} else {
 				slog.Debug("ダウンロードしてイメージの作成", "image", image.Metadata.Name, "source", "url")
+				c.workers.Add(1)
 				go func(image api.Image) {
+					defer c.workers.Done()
 					timeout := marmotd.CurrentConfig().ImageCreateFromURLTimeout()
 					ctx, cancel := context.WithTimeout(context.Background(), timeout)
 					defer cancel()
@@ -290,7 +298,9 @@ func (c *imageController) startFollowerSync(waitingImage api.Image) error {
 		if dbErr := c.marmot.Db.UpdateImageStatusMessage(waitingImage.Metadata.Id, db.IMAGE_CREATING, "ヘッドノードからQCOW2イメージを取得中"); dbErr != nil {
 			slog.Error("UpdateImageStatusMessage() failed", "imageId", waitingImage.Metadata.Id, "err", dbErr)
 		}
+		c.workers.Add(1)
 		go func(image api.Image, head api.Image) {
+			defer c.workers.Done()
 			if err := c.syncFollowerImageFromHead(image, head); err != nil {
 				slog.Error("フォロワーイメージ同期に失敗", "imageId", image.Metadata.Id, "headImageId", head.Metadata.Id, "err", err)
 				if dbErr := c.marmot.Db.UpdateImageStatusMessage(image.Metadata.Id, db.IMAGE_CREATION_FAILED, err.Error()); dbErr != nil {
