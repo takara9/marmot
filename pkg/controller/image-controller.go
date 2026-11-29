@@ -2,6 +2,8 @@ package controller
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"fmt"
 	"io"
 	"log/slog"
@@ -526,8 +528,37 @@ func buildHeadImageDownloadURL(headIP, imageID string) string {
 	return fmt.Sprintf("%s://%s:%s/api/v1/image/%s/qcow2", scheme, headIP, port, imageID)
 }
 
+// buildHeadImageDownloadTLSConfig は、HTTPS有効時にこのノードの tls_cert_file を
+// 信頼するルート証明書へ追加したTLS設定を返す。HTTPS無効時は nil を返す。
+func buildHeadImageDownloadTLSConfig() (*tls.Config, error) {
+	cfg := marmotd.CurrentConfig()
+	certFile := strings.TrimSpace(cfg.TLSCertFile)
+	if certFile == "" || strings.TrimSpace(cfg.TLSKeyFile) == "" {
+		return nil, nil
+	}
+	certData, err := os.ReadFile(certFile)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read marmotd TLS certificate %q: %w", certFile, err)
+	}
+	pool, err := x509.SystemCertPool()
+	if err != nil || pool == nil {
+		pool = x509.NewCertPool()
+	}
+	if !pool.AppendCertsFromPEM(certData) {
+		return nil, fmt.Errorf("failed to parse marmotd TLS certificate %q", certFile)
+	}
+	return &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}, nil
+}
+
 func downloadImageFromHeadWithContext(ctx context.Context, sourceURL, destPath, authToken string) error {
 	client := &http.Client{Timeout: marmotd.CurrentConfig().ImageDownloadTimeout()}
+	tlsConfig, err := buildHeadImageDownloadTLSConfig()
+	if err != nil {
+		return err
+	}
+	if tlsConfig != nil {
+		client.Transport = &http.Transport{Proxy: http.ProxyFromEnvironment, TLSClientConfig: tlsConfig}
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, sourceURL, nil)
 	if err != nil {
 		return fmt.Errorf("create request failed: %w", err)
