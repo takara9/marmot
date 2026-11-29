@@ -62,6 +62,13 @@ if [ ! -f "${TLS_CERT_FILE}" ] || [ ! -f "${TLS_KEY_FILE}" ] || [ "${TLS_REGENER
 	if [ -n "${CERT_HOST_IP}" ]; then
 		TLS_SAN="${TLS_SAN},IP:${CERT_HOST_IP}"
 	fi
+	# underlay に使う NIC がデフォルトルートの NIC と異なる場合に備え、ホストの全グローバル IPv4 アドレスを SAN に含める
+	for HOST_ADDR in $(ip -4 -o addr show scope global 2>/dev/null | awk '{split($4, a, "/"); print a[1]}'); do
+		case ",${TLS_SAN}," in
+			*",IP:${HOST_ADDR},"*) ;;
+			*) TLS_SAN="${TLS_SAN},IP:${HOST_ADDR}" ;;
+		esac
+	done
 
 	openssl req -x509 -newkey rsa:2048 -nodes -keyout "${TLS_KEY_FILE}" -out "${TLS_CERT_FILE}" \
 		-days 3650 -subj "/CN=${HOSTNAME}/O=Marmot/C=JP" \
