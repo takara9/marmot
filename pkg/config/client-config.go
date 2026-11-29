@@ -48,7 +48,7 @@ func GetClientConfig2(apiConfigFilename string) (*client.MarmotEndpoint, error) 
 	}
 
 	if len(rawURL) == 0 {
-		rawURL = "http://localhost:8750"
+		rawURL = "https://localhost:8750"
 	}
 
 	u, err := url.Parse(rawURL)

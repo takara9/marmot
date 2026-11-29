@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -24,6 +25,10 @@ const (
 	BootstrapAdminRoleName = "Administrator"
 	BootstrapAdminComment  = "bootstrap administrator"
 )
+
+// BootstrapAdminPasswordFile は、インストーラーが生成した admin の初期パスワードの保存先。
+// admin 作成時に読み込み、使用後に削除する。無い場合は BootstrapAdminPassword を使う。
+var BootstrapAdminPasswordFile = "/etc/marmot/initial-admin-password"
 
 const (
 	AuthUserPrefix                = "/marmot/user"
@@ -332,6 +337,33 @@ func (d *Database) CreateUser(input api.User) (api.User, error) {
 	return user, nil
 }
 
+// bootstrapAdminPassword returns the installer-generated initial password if the
+// password file holds a valid one (8+ alphanumeric characters), otherwise the default.
+func bootstrapAdminPassword() string {
+	data, err := os.ReadFile(BootstrapAdminPasswordFile)
+	if err != nil {
+		return BootstrapAdminPassword
+	}
+	p := strings.TrimSpace(string(data))
+	valid := len(p) >= 8
+	for _, ch := range p {
+		if !((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')) {
+			valid = false
+		}
+	}
+	if !valid {
+		slog.Warn("initial admin password file is invalid; using the default password", "path", BootstrapAdminPasswordFile)
+		return BootstrapAdminPassword
+	}
+	return p
+}
+
+func removeBootstrapAdminPasswordFile() {
+	if err := os.Remove(BootstrapAdminPasswordFile); err != nil && !errors.Is(err, os.ErrNotExist) {
+		slog.Warn("failed to remove initial admin password file", "path", BootstrapAdminPasswordFile, "err", err)
+	}
+}
+
 // EnsureBootstrapAdmin seeds the default admin user when the auth store is empty.
 // Existing users are never modified.
 func (d *Database) EnsureBootstrapAdmin() error {
@@ -340,10 +372,11 @@ func (d *Database) EnsureBootstrapAdmin() error {
 		return err
 	}
 	if len(users) > 0 {
+		removeBootstrapAdminPasswordFile()
 		return nil
 	}
 
-	hash, err := bcrypt.GenerateFromPassword([]byte(BootstrapAdminPassword), bcrypt.DefaultCost)
+	hash, err := bcrypt.GenerateFromPassword([]byte(bootstrapAdminPassword()), bcrypt.DefaultCost)
 	if err != nil {
 		return fmt.Errorf("failed to generate bootstrap admin password hash: %w", err)
 	}
@@ -366,6 +399,7 @@ func (d *Database) EnsureBootstrapAdmin() error {
 	if err != nil {
 		return err
 	}
+	removeBootstrapAdminPasswordFile()
 	return nil
 }
 

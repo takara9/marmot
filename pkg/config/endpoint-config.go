@@ -9,11 +9,12 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// defaultMarmotConfig は ~/.marmot が存在しない場合に書き込むデフォルト設定内容
+// defaultMarmotConfig は ~/.marmot が存在しない場合に書き込むデフォルト設定内容。
+// marmotd は自己署名証明書で HTTPS 待ち受けするため、サーバー証明書の検証はスキップする。
 const defaultMarmotConfig = `current: 0
 endpoints:
-  - http://localhost:8750
-insecure-skip-tls-verify: false
+  - https://localhost:8750
+insecure-skip-tls-verify: true
 `
 
 // EnsureMarmotConfig は $HOME/.marmot が存在しない場合、

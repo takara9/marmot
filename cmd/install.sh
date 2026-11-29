@@ -33,23 +33,53 @@ TLS_KEY_FILE="${CERT_DIR}/server.key"
 mkdir -p "${CERT_DIR}"
 chmod 700 "${CERT_DIR}"
 
-# 証明書とキーが存在しない場合、自己署名証明書を生成
+# 証明書とキーが存在しない場合のみ、自己署名証明書を生成する(再インストール時は既存の証明書を再利用)
 if [ ! -f "${TLS_CERT_FILE}" ] || [ ! -f "${TLS_KEY_FILE}" ]; then
 	rm -f "${TLS_CERT_FILE}" "${TLS_KEY_FILE}"
-	
-	# ホスト名を取得
-	HOSTNAME=$(hostname)
-	
-	# 秘密鍵を生成
-	openssl genrsa -out "${TLS_KEY_FILE}" 2048 >/dev/null 2>&1
-	
-	# 自己署名証明書を生成（365日有効）
-	openssl req -new -x509 -key "${TLS_KEY_FILE}" -out "${TLS_CERT_FILE}" \
-		-days 365 -subj "/CN=${HOSTNAME}/O=Marmot/C=JP" >/dev/null 2>&1
+
+	HOSTNAME="$(hostname)"
+	CERT_HOST_IP="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i = 1; i <= NF; i++) if ($i == "src") print $(i + 1)}' | head -n1)"
+	# 検証ありで接続するクライアントのため、ホスト名とIPアドレスを SAN に含める
+	TLS_SAN="DNS:${HOSTNAME},DNS:localhost,IP:127.0.0.1"
+	if [ -n "${CERT_HOST_IP}" ]; then
+		TLS_SAN="${TLS_SAN},IP:${CERT_HOST_IP}"
+	fi
+
+	openssl req -x509 -newkey rsa:2048 -nodes -keyout "${TLS_KEY_FILE}" -out "${TLS_CERT_FILE}" \
+		-days 3650 -subj "/CN=${HOSTNAME}/O=Marmot/C=JP" \
+		-addext "subjectAltName=${TLS_SAN}" >/dev/null 2>&1
 fi
 
 chmod 600 "${TLS_KEY_FILE}"
 chmod 644 "${TLS_CERT_FILE}"
+
+# marmotd.json の証明書パスが未設定の場合のみ設定し、API を HTTPS で待ち受ける。利用者が設定した値は上書きしない。
+if [ -f /etc/marmot/marmotd.json ]; then
+	sed -i -E "s#(\"tls_cert_file\": *)\"\"#\1\"${TLS_CERT_FILE}\"#" /etc/marmot/marmotd.json
+	sed -i -E "s#(\"tls_key_file\": *)\"\"#\1\"${TLS_KEY_FILE}\"#" /etc/marmot/marmotd.json
+fi
+
+# admin の初期パスワードを、初回インストール時のみランダムな8文字で設定する。
+# admin ユーザーは marmotd の初回起動時に作成されるため、パスワードをファイルで引き渡し、marmotd が使用後に削除する。
+# etcd に既存ユーザーがある場合は admin が作成済みのため生成しない(etcdctl で確認できない場合は生成する)。
+INITIAL_ADMIN_PASSWORD_FILE="/etc/marmot/initial-admin-password"
+INITIAL_ADMIN_PASSWORD=""
+ETCD_URL="$(sed -n -E 's/.*"etcd_url": *"([^"]*)".*/\1/p' "/etc/marmot/marmotd.json" 2>/dev/null | head -n1)"
+ETCD_URL="${ETCD_URL:-http://127.0.0.1:2379}"
+EXISTING_USERS=""
+if command -v etcdctl >/dev/null 2>&1; then
+	EXISTING_USERS="$(ETCDCTL_API=3 etcdctl --endpoints="${ETCD_URL}" --command-timeout=5s get --prefix /marmot/user/ --keys-only 2>/dev/null | grep '^/marmot/user/' || true)"
+fi
+if [ -z "${EXISTING_USERS}" ]; then
+	# 読み間違えやすい文字(0,1,I,O,l)は除く
+	INITIAL_ADMIN_PASSWORD="$(LC_ALL=C tr -dc 'A-HJ-NP-Za-km-z2-9' </dev/urandom | head -c 8 || true)"
+	if [ "${#INITIAL_ADMIN_PASSWORD}" -eq 8 ]; then
+		(umask 077; printf '%s\n' "${INITIAL_ADMIN_PASSWORD}" > "${INITIAL_ADMIN_PASSWORD_FILE}")
+	else
+		INITIAL_ADMIN_PASSWORD=""
+		echo "warning: failed to generate the initial admin password; the default password will be used" >&2
+	fi
+fi
 
 # OVN/OVS サービスを有効化して起動する（存在するユニットのみ対象）
 enable_and_start_if_exists() {
@@ -74,3 +104,11 @@ enable_and_start_if_exists ovn-host
 systemctl daemon-reload
 systemctl enable marmot
 systemctl start marmot
+
+if [ -n "${INITIAL_ADMIN_PASSWORD}" ]; then
+	echo "============================================================"
+	echo " 管理者ユーザー admin の初期パスワード: ${INITIAL_ADMIN_PASSWORD}"
+	echo " このパスワードは再表示されません。必ず控えてください。"
+	echo " 初回ログイン時にパスワードの変更が必要です。"
+	echo "============================================================"
+fi
