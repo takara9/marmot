@@ -23,7 +23,24 @@ var _ = Describe("downloadImageFromHeadWithContext", func() {
 		Expect(buildHeadImageDownloadURL("10.0.0.2", "image-123")).To(Equal("https://10.0.0.2:9443/api/v1/image/image-123/qcow2"))
 	})
 
-	It("falls back to HTTP when the head node only serves HTTP", func() {
+	It("does not fall back to HTTP when the head node is not explicitly allowed", func() {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer server.Close()
+
+		destPath := filepath.Join(GinkgoT().TempDir(), "image.qcow2")
+		httpsURL := "https://" + strings.TrimPrefix(server.URL, "http://")
+		Expect(downloadImageFromHeadWithContext(context.Background(), httpsURL, destPath, "test-token")).NotTo(Succeed())
+		_, err := os.Stat(destPath)
+		Expect(os.IsNotExist(err)).To(BeTrue())
+	})
+
+	It("falls back to HTTP when the head node only serves HTTP and is explicitly allowed", func() {
+		orig := marmotd.CurrentConfig()
+		marmotd.SetRuntimeConfig(&marmotd.MarmotdConfig{ImageSyncHTTPAllowedHeads: []string{"127.0.0.1"}})
+		defer marmotd.SetRuntimeConfig(orig)
+
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte("qcow2-bytes"))

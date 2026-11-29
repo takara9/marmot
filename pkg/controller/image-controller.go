@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -522,7 +523,8 @@ func buildHeadImageDownloadURL(headIP, imageID string) string {
 	}
 
 	// head の HTTPS 有無はフォロワー側の設定では決まらないため、まず HTTPS を試行し、
-	// head が HTTP のみの場合は downloadImageFromHeadWithContext が HTTP へフォールバックする。
+	// head が HTTP のみで image_sync_http_allowed_heads に明示された場合だけ
+	// downloadImageFromHeadWithContext が HTTP へフォールバックする。
 	return fmt.Sprintf("https://%s:%s/api/v1/image/%s/qcow2", headIP, port, imageID)
 }
 
@@ -550,11 +552,26 @@ func buildHeadImageDownloadTLSConfig() (*tls.Config, error) {
 
 func downloadImageFromHeadWithContext(ctx context.Context, sourceURL, destPath, authToken string) error {
 	err := downloadImageFromHeadOnce(ctx, sourceURL, destPath, authToken)
-	if err != nil && strings.HasPrefix(sourceURL, "https://") && errors.Is(err, http.ErrSchemeMismatch) {
-		// head が HTTP のみで待ち受けている場合（HTTPS 未移行の既存環境）は HTTP で再試行する。
+	if err != nil && strings.HasPrefix(sourceURL, "https://") && errors.Is(err, http.ErrSchemeMismatch) && isHTTPAllowedHead(sourceURL) {
+		// 設定で明示的に許可された head が HTTP のみで待ち受けている場合（HTTPS 未移行の既存環境）だけ
+		// HTTP で再試行する。それ以外は経路上の攻撃者による降格を避けるため再試行しない。
 		return downloadImageFromHeadOnce(ctx, "http://"+strings.TrimPrefix(sourceURL, "https://"), destPath, authToken)
 	}
 	return err
+}
+
+func isHTTPAllowedHead(sourceURL string) bool {
+	u, err := url.Parse(sourceURL)
+	if err != nil {
+		return false
+	}
+	host := u.Hostname()
+	for _, allowed := range marmotd.CurrentConfig().ImageSyncHTTPAllowedHeads {
+		if strings.TrimSpace(allowed) == host {
+			return true
+		}
+	}
+	return false
 }
 
 func downloadImageFromHeadOnce(ctx context.Context, sourceURL, destPath, authToken string) error {
