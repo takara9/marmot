@@ -10,7 +10,7 @@ ADMIN_CMD=maadm
 
 # 既存インストールの有無(後続の HTTPS 自動有効化の判定に使う)
 EXISTING_INSTALL=0
-if [ -f /etc/systemd/system/marmot.service ]; then
+if [ -f /etc/systemd/system/marmot.service ] || [ -f /lib/systemd/system/marmot.service ] || [ -f /usr/lib/systemd/system/marmot.service ]; then
 	EXISTING_INSTALL=1
 fi
 
