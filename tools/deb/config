@@ -1,0 +1,197 @@
+#!/bin/sh
+set -e
+
+# marmot の debconf 設定スクリプト。
+# host-bridge の IP アドレス範囲の候補を検出し、運用者に確認する。
+# 回答は postinst が /etc/marmot/marmotd.json へ反映する。
+. /usr/share/debconf/confmodule
+db_version 2.0
+
+# アップグレードでは質問しない。dpkg-reconfigure のときは再度質問する。
+if [ -n "${2:-}" ] && [ "${1:-}" != "reconfigure" ] && [ -z "${DEBCONF_RECONFIGURE:-}" ]; then
+    exit 0
+fi
+
+HAVE_PYTHON=0
+if command -v python3 >/dev/null 2>&1; then
+    HAVE_PYTHON=1
+fi
+
+# デフォルトルートの NIC から、ネットワークと払い出し範囲の候補を検出する。
+# 検出できない場合は、すべて空で出力する。
+detect_candidates() {
+    python3 - <<'PY' 2>/dev/null || printf 'network=\nstart=\nend=\nhost=\ngateway=\n'
+import ipaddress
+import subprocess
+
+
+def run(*args):
+    return subprocess.run(args, capture_output=True, text=True, check=True).stdout
+
+
+result = {"network": "", "start": "", "end": "", "host": "", "gateway": ""}
+try:
+    route = run("ip", "-4", "route", "get", "1.1.1.1").split()
+    values = {k: route[i + 1] for i, k in enumerate(route[:-1]) if k in ("via", "dev", "src")}
+    dev, src = values["dev"], values["src"]
+    for line in run("ip", "-4", "-o", "addr", "show", "dev", dev).splitlines():
+        fields = line.split()
+        candidate = ipaddress.ip_interface(fields[fields.index("inet") + 1])
+        if str(candidate.ip) != src:
+            continue
+        network = candidate.network
+        octets = str(network.network_address).split(".")
+        start = ipaddress.ip_address(".".join(octets[:3] + ["200"]))
+        end = ipaddress.ip_address(".".join(octets[:3] + ["230"]))
+        result["network"] = str(network)
+        result["host"] = src
+        # デフォルトGWは、検出したネットワーク内にある場合だけ候補にする
+        via = values.get("via", "")
+        if via and ipaddress.ip_address(via) in network:
+            result["gateway"] = via
+        if start in network and end in network and network.prefixlen < 31:
+            result["start"], result["end"] = str(start), str(end)
+        break
+except Exception:
+    pass
+
+for key in ("network", "start", "end", "host", "gateway"):
+    print("%s=%s" % (key, result[key]))
+PY
+}
+
+# 引数: network start end host gateway
+# gateway は運用者が回答したデフォルトGW(空なら default ルートを設定しない)。
+# 不正な場合は理由を標準出力へ出して 1 を返す。network/start/end がすべて空なら有効(設定を変更しない)。
+validate_range() {
+    python3 - "$@" <<'PY'
+import ipaddress
+import sys
+
+network, start, end, host, gateway = (a.strip() for a in sys.argv[1:6])
+
+
+def fail(message):
+    print(message)
+    sys.exit(1)
+
+
+if not (network or start or end):
+    sys.exit(0)
+if not (network and start and end):
+    fail("ネットワーク、開始アドレス、終了アドレスは、すべて指定してください。")
+try:
+    net = ipaddress.IPv4Network(network, strict=True)
+except ValueError:
+    fail("ネットワークは 192.168.1.0/24 のような、ネットワークアドレスの IPv4 CIDR で指定してください。")
+try:
+    first = ipaddress.IPv4Address(start)
+    last = ipaddress.IPv4Address(end)
+except ValueError:
+    fail("開始アドレスと終了アドレスは IPv4 アドレスで指定してください。")
+if first not in net or last not in net:
+    fail("開始アドレスと終了アドレスは、ネットワーク %s の範囲内で指定してください。" % net)
+if first > last:
+    fail("開始アドレスは終了アドレス以下にしてください。")
+if net.prefixlen < 31 and (first == net.network_address or last == net.broadcast_address):
+    fail("ネットワークアドレスとブロードキャストアドレスは範囲に含められません。")
+if gateway:
+    try:
+        router = ipaddress.IPv4Address(gateway)
+    except ValueError:
+        fail("デフォルトゲートウェイは IPv4 アドレスで指定してください。")
+    if router not in net:
+        fail("デフォルトゲートウェイ %s は、ネットワーク %s の範囲内で指定してください。" % (router, net))
+    if net.prefixlen < 31 and (router == net.network_address or router == net.broadcast_address):
+        fail("ネットワークアドレスとブロードキャストアドレスはゲートウェイにできません。")
+for label, value in (("このホスト", host), ("ゲートウェイ", gateway)):
+    try:
+        address = ipaddress.IPv4Address(value)
+    except ValueError:
+        continue
+    if first <= address <= last:
+        fail("%sのアドレス %s が範囲に含まれています。" % (label, address))
+PY
+}
+
+D_NETWORK=""
+D_START=""
+D_END=""
+D_HOST=""
+D_GATEWAY=""
+if [ "${HAVE_PYTHON}" = "1" ]; then
+    while IFS='=' read -r key value; do
+        case "${key}" in
+            network) D_NETWORK="${value}" ;;
+            start) D_START="${value}" ;;
+            end) D_END="${value}" ;;
+            host) D_HOST="${value}" ;;
+            gateway) D_GATEWAY="${value}" ;;
+        esac
+    done <<EOF
+$(detect_candidates)
+EOF
+fi
+
+# 回答済み(事前設定を含む)の値は、空欄の回答も含めて変更しない。未回答のときだけ検出値を既定値にする。
+set_default() {
+    db_get "$1"
+    if [ -z "${RET}" ]; then
+        db_set "$1" "$2"
+    fi
+}
+db_fget marmot/host_bridge_network seen || RET=""
+if [ "${RET}" != "true" ]; then
+    set_default marmot/host_bridge_network "${D_NETWORK}"
+    set_default marmot/host_bridge_start "${D_START}"
+    set_default marmot/host_bridge_end "${D_END}"
+    set_default marmot/host_bridge_gateway "${D_GATEWAY}"
+fi
+db_subst marmot/host_bridge_network HOST_ADDRESS "${D_HOST:-不明}"
+
+ATTEMPT=0
+while :; do
+    db_input high marmot/host_bridge_network || true
+    db_input high marmot/host_bridge_start || true
+    db_input high marmot/host_bridge_end || true
+    db_input high marmot/host_bridge_gateway || true
+    db_go || true
+
+    db_get marmot/host_bridge_network
+    A_NETWORK="${RET}"
+    db_get marmot/host_bridge_start
+    A_START="${RET}"
+    db_get marmot/host_bridge_end
+    A_END="${RET}"
+    db_get marmot/host_bridge_gateway
+    A_GATEWAY="${RET}"
+
+    if [ "${HAVE_PYTHON}" != "1" ]; then
+        break
+    fi
+    if MESSAGE="$(validate_range "${A_NETWORK}" "${A_START}" "${A_END}" "${D_HOST}" "${A_GATEWAY}")"; then
+        break
+    fi
+
+    ATTEMPT=$((ATTEMPT + 1))
+    echo "marmot: host-bridge の IP アドレス範囲が不正です: ${MESSAGE}" >&2
+    db_get debconf/frontend || RET=""
+    if [ "${RET}" = "noninteractive" ] || [ "${ATTEMPT}" -ge 3 ]; then
+        # 無効な値は採用せず、marmotd.json の設定を変更しない。
+        echo "marmot: host-bridge-ip-* は変更しません。インストール後に marmotd.json を編集してください。" >&2
+        db_set marmot/host_bridge_network ""
+        db_set marmot/host_bridge_start ""
+        db_set marmot/host_bridge_end ""
+        db_set marmot/host_bridge_gateway ""
+        db_fset marmot/host_bridge_network seen true
+        break
+    fi
+    db_subst marmot/host_bridge_range_invalid ERROR "${MESSAGE}"
+    db_input critical marmot/host_bridge_range_invalid || true
+    db_fset marmot/host_bridge_network seen false
+    db_fset marmot/host_bridge_start seen false
+    db_fset marmot/host_bridge_end seen false
+    db_fset marmot/host_bridge_gateway seen false
+done
+
+exit 0
