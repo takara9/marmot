@@ -3,10 +3,12 @@ package db
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math/big"
 	"net/netip"
+	"reflect"
 	"strings"
 	"time"
 
@@ -42,6 +44,16 @@ IPアドレス管理（IPAM）パッケージは、仮想ネットワーク内�
 // IPネットワークアドレス、サブネットマスク、ゲートウェイなどを作成して、etcdに永続化する
 // 戻り値は、ネットワークIDなどの識別子、エラー時でもIDを返す
 func (d *Database) CreateIpNetwork(vnetid string, spec *api.IPNetwork) (string, error) {
+	for attempt := 0; attempt < 10; attempt++ {
+		id, err := d.createIpNetwork(vnetid, spec)
+		if !errors.Is(err, ErrUpdateConflict) {
+			return id, err
+		}
+	}
+	return "", fmt.Errorf("create IP network: %w", ErrUpdateConflict)
+}
+
+func (d *Database) createIpNetwork(vnetid string, spec *api.IPNetwork) (string, error) {
 	slog.Debug("CreateIpNetwork()", "spec", spec)
 	if spec.AddressMaskLen == nil {
 		slog.Error("CreateIpNetwork()", "err", "AddressMaskLen is required", "spec", spec)
@@ -66,8 +78,14 @@ func (d *Database) CreateIpNetwork(vnetid string, spec *api.IPNetwork) (string, 
 	}
 	defer d.UnlockKey(mutex)
 
-	// 既存のネットワークアドレスのリストを取得
-	// IDは返す
+	poolPrefix := NetworkPrefix + "/" + vnetid + "/ip_network/"
+	ctx, cancel := context.WithTimeout(d.Ctx, 5*time.Second)
+	snapshot, err := d.Cli.Get(ctx, poolPrefix, etcd.WithPrefix(), etcd.WithLimit(1))
+	cancel()
+	if err != nil {
+		return "", fmt.Errorf("read IP network revision: %w", err)
+	}
+
 	networks, err := d.GetIpNetworks(vnetid)
 	if err != nil {
 		slog.Error("CreateIpNetwork()", "err", err)
@@ -112,11 +130,36 @@ func (d *Database) CreateIpNetwork(vnetid string, spec *api.IPNetwork) (string, 
 		}
 	}
 
-	// IPネットワークの情報をコピーして、開始アドレスと終了アドレスを設定する
+	net, err := prepareIPNetwork(spec, prefix)
+	if err != nil {
+		return "", err
+	}
+
+	net.Id = id
+	data, err := json.Marshal(net)
+	if err != nil {
+		return "", err
+	}
+	ctx, cancel = context.WithTimeout(d.Ctx, 5*time.Second)
+	result, err := d.Cli.Txn(ctx).If(
+		etcd.Compare(etcd.ModRevision(poolPrefix).WithPrefix(), "<", snapshot.Header.Revision+1),
+		etcd.Compare(etcd.Version(key), "=", 0),
+	).Then(etcd.OpPut(key, string(data))).Commit()
+	cancel()
+	if err != nil {
+		return "", fmt.Errorf("create IP network: %w", err)
+	}
+	if !result.Succeeded {
+		return "", fmt.Errorf("create IP network: %w", ErrUpdateConflict)
+	}
+
+	return id, nil
+}
+
+func prepareIPNetwork(spec *api.IPNetwork, prefix netip.Prefix) (*api.IPNetwork, error) {
 	net, err := util.DeepCopy(spec)
 	if err != nil {
-		slog.Error("CreateIpNetwork()", "err", err)
-		return "", err
+		return nil, err
 	}
 	net.AddressMaskLen = util.StringPtr(prefix.String())
 
@@ -128,7 +171,7 @@ func (d *Database) CreateIpNetwork(vnetid string, spec *api.IPNetwork) (string, 
 	hostBits := prefix.Addr().BitLen() - prefix.Bits()
 	if hostBits < 2 {
 		slog.Error("CreateIpNetwork()", "err", "prefix is too small for gateway and usable host", "addressMaskLen", prefix.String())
-		return "", fmt.Errorf("prefix is too small for gateway and usable host")
+		return nil, fmt.Errorf("prefix is too small for gateway and usable host")
 	}
 	// 開始アドレス(.2)とブロードキャストアドレスを考慮して -4 する。
 	endDelta := new(big.Int).Lsh(big.NewInt(1), uint(hostBits))
@@ -136,7 +179,7 @@ func (d *Database) CreateIpNetwork(vnetid string, spec *api.IPNetwork) (string, 
 	defaultEndAddr, err := addIPBig(addr, endDelta)
 	if err != nil {
 		slog.Error("CreateIpNetwork()", "err", err, "addressMaskLen", prefix.String())
-		return "", err
+		return nil, err
 	}
 
 	startAddr := defaultStartAddr
@@ -144,7 +187,7 @@ func (d *Database) CreateIpNetwork(vnetid string, spec *api.IPNetwork) (string, 
 		startAddr, err = parseAndValidateRangeAddress(*net.StartAddress, prefix, "startAddress")
 		if err != nil {
 			slog.Error("CreateIpNetwork()", "err", err, "addressMaskLen", prefix.String())
-			return "", err
+			return nil, err
 		}
 	}
 
@@ -153,14 +196,14 @@ func (d *Database) CreateIpNetwork(vnetid string, spec *api.IPNetwork) (string, 
 		endAddr, err = parseAndValidateRangeAddress(*net.EndAddress, prefix, "endAddress")
 		if err != nil {
 			slog.Error("CreateIpNetwork()", "err", err, "addressMaskLen", prefix.String())
-			return "", err
+			return nil, err
 		}
 	}
 
 	if !addrLessOrEqual(startAddr, endAddr) {
 		err := fmt.Errorf("startAddress must be less than or equal to endAddress")
 		slog.Error("CreateIpNetwork()", "err", err, "startAddress", startAddr.String(), "endAddress", endAddr.String(), "addressMaskLen", prefix.String())
-		return "", err
+		return nil, err
 	}
 
 	net.StartAddress = util.StringPtr(startAddr.String())
@@ -170,19 +213,209 @@ func (d *Database) CreateIpNetwork(vnetid string, spec *api.IPNetwork) (string, 
 	netmask, err := PrefixLenToMask(prefix.Bits(), prefix.Addr().Is6())
 	if err != nil {
 		slog.Error("CreateIpNetwork()", "err", err)
-		return "", err
+		return nil, err
 	}
 	net.Netmask = util.StringPtr(netmask)
 
-	// etcdに永続化する
-	net.Id = id
-	err = d.PutJSON(key, net)
+	return net, nil
+}
+
+// IPNetworkInUseError reports allocations that prevent a pool change.
+type IPNetworkInUseError struct {
+	Allocations []api.IPAddress
+}
+
+func (e *IPNetworkInUseError) Error() string {
+	return fmt.Sprintf("host-bridge IPAM configuration changed, but %d IP address(es) are still allocated; release them before changing the pool", len(e.Allocations))
+}
+
+// InitializeHostBridgeIPNetwork atomically binds an existing or newly created pool.
+func (d *Database) InitializeHostBridgeIPNetwork(vnetID string, spec *api.IPNetwork) (string, error) {
+	if spec == nil || spec.AddressMaskLen == nil {
+		return "", fmt.Errorf("host-bridge addressMaskLen is required")
+	}
+	prefix, err := netip.ParsePrefix(strings.TrimSpace(*spec.AddressMaskLen))
 	if err != nil {
-		slog.Error("CreateIpNetwork()", "err", err)
+		return "", fmt.Errorf("invalid host-bridge addressMaskLen: %w", err)
+	}
+	prefix = prefix.Masked()
+	desired, err := prepareIPNetwork(spec, prefix)
+	if err != nil {
 		return "", err
 	}
+	vnetKey := NetworkPrefix + "/" + vnetID
+	poolPrefix := vnetKey + "/ip_network/"
+	for attempt := 0; attempt < 10; attempt++ {
+		var vnet api.VirtualNetwork
+		resp, err := d.GetJSON(vnetKey, &vnet)
+		if err != nil {
+			return "", err
+		}
+		if id := strings.TrimSpace(util.OrDefault(vnet.Spec.IpNetworkId, "")); id != "" {
+			return id, nil
+		}
+		ctx, cancel := context.WithTimeout(d.Ctx, 5*time.Second)
+		snapshot, err := d.Cli.Get(ctx, poolPrefix, etcd.WithPrefix(), etcd.WithLimit(1))
+		cancel()
+		if err != nil {
+			return "", fmt.Errorf("read IP network revision: %w", err)
+		}
+		networks, err := d.GetIpNetworks(vnetID)
+		if err != nil {
+			return "", err
+		}
+		var id string
+		for _, other := range networks {
+			if other.AddressMaskLen == nil {
+				return "", fmt.Errorf("IP network %s has no addressMaskLen", other.Id)
+			}
+			otherPrefix, parseErr := netip.ParsePrefix(*other.AddressMaskLen)
+			if parseErr != nil {
+				return "", fmt.Errorf("invalid IP network %s: %w", other.Id, parseErr)
+			}
+			if otherPrefix.Masked() == prefix {
+				id = other.Id
+			} else if prefix.Overlaps(otherPrefix.Masked()) {
+				return "", fmt.Errorf("host-bridge configuration %s overlaps IP network %s", prefix, other.Id)
+			}
+		}
+		creating := id == ""
+		if creating {
+			id = uuid.New().String()[:5]
+		}
+		vnet.Spec.IpNetworkId = util.StringPtr(id)
+		vnetData, err := json.Marshal(vnet)
+		if err != nil {
+			return "", err
+		}
+		comparisons := []etcd.Cmp{
+			etcd.Compare(etcd.ModRevision(vnetKey), "=", resp.Kvs[0].ModRevision),
+			etcd.Compare(etcd.ModRevision(poolPrefix).WithPrefix(), "<", snapshot.Header.Revision+1),
+		}
+		ops := []etcd.Op{etcd.OpPut(vnetKey, string(vnetData))}
+		if creating {
+			key := poolPrefix + id
+			desired.Id = id
+			data, marshalErr := json.Marshal(desired)
+			if marshalErr != nil {
+				return "", marshalErr
+			}
+			comparisons = append(comparisons, etcd.Compare(etcd.Version(key), "=", 0))
+			ops = append(ops, etcd.OpPut(key, string(data)))
+		}
+		ctx, cancel = context.WithTimeout(d.Ctx, 5*time.Second)
+		result, err := d.Cli.Txn(ctx).If(comparisons...).Then(ops...).Commit()
+		cancel()
+		if err != nil {
+			return "", fmt.Errorf("initialize host-bridge IP network: %w", err)
+		}
+		if result.Succeeded {
+			return id, nil
+		}
+	}
+	return "", fmt.Errorf("initialize host-bridge IP network: %w", ErrUpdateConflict)
+}
 
-	return id, nil
+// ReconcileHostBridgeIPNetwork replaces an unused pool in place, preserving its ID.
+func (d *Database) ReconcileHostBridgeIPNetwork(vnetID, ipnetID string, spec *api.IPNetwork) (*api.IPNetwork, error) {
+	if spec == nil || spec.AddressMaskLen == nil {
+		return nil, fmt.Errorf("host-bridge addressMaskLen is required")
+	}
+	prefix, err := netip.ParsePrefix(strings.TrimSpace(*spec.AddressMaskLen))
+	if err != nil {
+		return nil, fmt.Errorf("invalid host-bridge addressMaskLen: %w", err)
+	}
+	desired, err := prepareIPNetwork(spec, prefix.Masked())
+	if err != nil {
+		return nil, err
+	}
+	desired.Id = ipnetID
+	netKey := NetworkPrefix + "/" + vnetID + "/ip_network/" + ipnetID
+	poolPrefix := NetworkPrefix + "/" + vnetID + "/ip_network/"
+	allocPrefix := netKey + "/ip_address/"
+
+	for attempt := 0; attempt < 10; attempt++ {
+		var current api.IPNetwork
+		resp, err := d.GetJSON(netKey, &current)
+		if err != nil {
+			return nil, err
+		}
+		desired.VirtualNetworkId = current.VirtualNetworkId
+		if reflect.DeepEqual(&current, desired) {
+			return &current, nil
+		}
+
+		poolChanged := !sameIPNetworkPool(&current, desired)
+		if poolChanged {
+			inUse, err := d.CheckIPnetInUse(vnetID, ipnetID)
+			if err != nil {
+				return nil, err
+			}
+			if inUse {
+				allocations, err := d.GetAllocatedIPs(vnetID, ipnetID)
+				if err != nil {
+					return nil, err
+				}
+				return nil, &IPNetworkInUseError{Allocations: allocations}
+			}
+		}
+
+		// Record a revision before scanning for overlapping networks; the transaction
+		// rejects any network or allocation written after this snapshot.
+		ctx, cancel := context.WithTimeout(d.Ctx, 5*time.Second)
+		snapshot, err := d.Cli.Get(ctx, poolPrefix, etcd.WithPrefix(), etcd.WithLimit(1))
+		cancel()
+		if err != nil {
+			return nil, fmt.Errorf("read IP network revision: %w", err)
+		}
+		networks, err := d.GetIpNetworks(vnetID)
+		if err != nil {
+			return nil, err
+		}
+		for _, other := range networks {
+			if other.Id == ipnetID {
+				continue
+			}
+			if other.AddressMaskLen == nil {
+				return nil, fmt.Errorf("IP network %s has no addressMaskLen", other.Id)
+			}
+			otherPrefix, parseErr := netip.ParsePrefix(*other.AddressMaskLen)
+			if parseErr != nil {
+				return nil, fmt.Errorf("invalid existing IP network %s: %w", other.Id, parseErr)
+			}
+			if prefix.Overlaps(otherPrefix.Masked()) {
+				return nil, fmt.Errorf("host-bridge configuration %s overlaps IP network %s", prefix.Masked(), other.Id)
+			}
+		}
+
+		data, err := json.Marshal(desired)
+		if err != nil {
+			return nil, err
+		}
+		comparisons := []etcd.Cmp{
+			etcd.Compare(etcd.ModRevision(netKey), "=", resp.Kvs[0].ModRevision),
+			etcd.Compare(etcd.ModRevision(poolPrefix).WithPrefix(), "<", snapshot.Header.Revision+1),
+		}
+		if poolChanged {
+			comparisons = append(comparisons, etcd.Compare(etcd.Version(allocPrefix).WithPrefix(), "=", 0))
+		}
+		ctx, cancel = context.WithTimeout(d.Ctx, 5*time.Second)
+		result, err := d.Cli.Txn(ctx).If(comparisons...).Then(etcd.OpPut(netKey, string(data))).Commit()
+		cancel()
+		if err != nil {
+			return nil, fmt.Errorf("update host-bridge IP network: %w", err)
+		}
+		if result.Succeeded {
+			return desired, nil
+		}
+	}
+	return nil, fmt.Errorf("update host-bridge IP network: %w", ErrUpdateConflict)
+}
+
+func sameIPNetworkPool(a, b *api.IPNetwork) bool {
+	return reflect.DeepEqual(a.AddressMaskLen, b.AddressMaskLen) &&
+		reflect.DeepEqual(a.StartAddress, b.StartAddress) &&
+		reflect.DeepEqual(a.EndAddress, b.EndAddress)
 }
 
 // IPネットワークアドレスを無指定で、自動生成して永続化する
@@ -330,10 +563,23 @@ func (d *Database) DeleteIpNetworkById(vnetId, ipnetId string) error {
 // 取得したIPアドレスは、仮想マシンやコンテナのネットワーク設定に使用される。
 // 渡したホストIDは、このホストによって使用中であることを示すために使用される。
 func (d *Database) AllocateIP(vnetId, ipnetId, hostId string) (string, int, error) {
-	net, err := d.GetIpNetworkById(vnetId, ipnetId)
+	return d.allocateIP(vnetId, ipnetId, hostId, nil)
+}
+
+func (d *Database) AllocateIPOnNetwork(vnetId, ipnetId, hostId string, expected *api.IPNetwork) (string, int, error) {
+	return d.allocateIP(vnetId, ipnetId, hostId, expected)
+}
+
+func (d *Database) allocateIP(vnetId, ipnetId, hostId string, expected *api.IPNetwork) (string, int, error) {
+	var net api.IPNetwork
+	netKey := NetworkPrefix + "/" + vnetId + "/ip_network/" + ipnetId
+	netResp, err := d.GetJSON(netKey, &net)
 	if err != nil {
 		slog.Error("AllocateIP()", "err", err, "vnetId", vnetId, "ipnetId", ipnetId)
 		return "", 0, err
+	}
+	if expected != nil && !reflect.DeepEqual(&net, expected) {
+		return "", 0, fmt.Errorf("IP network changed before allocation: %w", ErrUpdateConflict)
 	}
 	if net.AddressMaskLen == nil || strings.TrimSpace(*net.AddressMaskLen) == "" {
 		err := fmt.Errorf("ip network AddressMaskLen is empty")
@@ -348,19 +594,21 @@ func (d *Database) AllocateIP(vnetId, ipnetId, hostId string) (string, int, erro
 	}
 	prefix = prefix.Masked()
 
-	startAddr, endAddr, err := allocationRange(prefix, net)
+	startAddr, endAddr, err := allocationRange(prefix, &net)
 	if err != nil {
 		slog.Error("AllocateIP()", "err", err, "vnetId", vnetId, "ipnetId", ipnetId)
 		return "", 0, err
 	}
 
-	lockKey := NetworkPrefix + "/" + vnetId + "/ip_network/" + ipnetId + "/ipam_lock"
-	mutex, err := d.LockKey(lockKey)
-	if err != nil {
-		slog.Error("AllocateIP()", "err", err, "vnetId", vnetId, "ipnetId", ipnetId, "lockKey", lockKey)
-		return "", 0, err
+	if expected == nil {
+		lockKey := NetworkPrefix + "/" + vnetId + "/ip_network/" + ipnetId + "/ipam_lock"
+		mutex, err := d.LockKey(lockKey)
+		if err != nil {
+			slog.Error("AllocateIP()", "err", err, "vnetId", vnetId, "ipnetId", ipnetId, "lockKey", lockKey)
+			return "", 0, err
+		}
+		defer d.UnlockKey(mutex)
 	}
-	defer d.UnlockKey(mutex)
 
 	addr := startAddr
 
@@ -390,7 +638,17 @@ func (d *Database) AllocateIP(vnetId, ipnetId, hostId string) (string, int, erro
 		}
 		if !found {
 			slog.Debug("割り当てられたIPアドレス", "IP\t", addr.String())
-			if err := d.SetIPaddrInUse(vnetId, ipnetId, addr.String(), hostId); err != nil {
+			if err := d.setIPaddrInUse(vnetId, ipnetId, addr.String(), hostId, &net, netResp.Kvs[0].ModRevision, true); err != nil {
+				if err == ErrUpdateConflict {
+					var current api.IPNetwork
+					currentResp, readErr := d.GetJSON(netKey, &current)
+					if readErr != nil {
+						return "", 0, readErr
+					}
+					if currentResp.Kvs[0].ModRevision == netResp.Kvs[0].ModRevision {
+						continue
+					}
+				}
 				slog.Error("AllocateIP()", "err", err, "vnetId", vnetId, "ipnetId", ipnetId, "candidateIP", addr.String(), "hostId", hostId)
 				return "", 0, err
 			}
@@ -603,19 +861,54 @@ func (d *Database) CheckIPnetInUse(vnetId, ipnetId string) (bool, error) {
 
 // ネットワークIDをセットして、そのネットワークから割り当てられたIPアドレスを使用中としてマークする
 func (d *Database) SetIPaddrInUse(vnetId, ipnetId, ip, hostId string) error {
+	return d.setIPaddrInUseOnNetwork(vnetId, ipnetId, ip, hostId, nil)
+}
+
+func (d *Database) SetIPaddrInUseOnNetwork(vnetId, ipnetId, ip, hostId string, expected *api.IPNetwork) error {
+	return d.setIPaddrInUseOnNetwork(vnetId, ipnetId, ip, hostId, expected)
+}
+
+func (d *Database) setIPaddrInUseOnNetwork(vnetId, ipnetId, ip, hostId string, expected *api.IPNetwork) error {
+	key := NetworkPrefix + "/" + vnetId + "/ip_network/" + ipnetId
+	var net api.IPNetwork
+	resp, err := d.GetJSON(key, &net)
+	if err != nil {
+		return err
+	}
+	if expected != nil && !reflect.DeepEqual(&net, expected) {
+		return fmt.Errorf("IP network changed before allocation: %w", ErrUpdateConflict)
+	}
+	return d.setIPaddrInUse(vnetId, ipnetId, ip, hostId, &net, resp.Kvs[0].ModRevision, false)
+}
+
+func (d *Database) setIPaddrInUse(vnetId, ipnetId, ip, hostId string, net *api.IPNetwork, netRev int64, onlyIfFree bool) error {
 	var rec api.IPAddress
 	rec.HostId = util.StringPtr(hostId)
 	rec.IpAddress = ip
 	rec.NetworkId = util.StringPtr(ipnetId)
-
-	net, err := d.GetIpNetworkById(vnetId, ipnetId)
+	if net.AddressMaskLen == nil {
+		return fmt.Errorf("ip network AddressMaskLen is empty")
+	}
+	netKey := NetworkPrefix + "/" + vnetId + "/ip_network/" + ipnetId
+	key := netKey + "/ip_address/" + *net.AddressMaskLen + "/" + ip
+	data, err := json.Marshal(rec)
 	if err != nil {
-		slog.Error("GetIpNetworkById()", "err", err, "vnetId", vnetId, "ipnetId", ipnetId)
 		return err
 	}
-	key := NetworkPrefix + "/" + vnetId + "/ip_network/" + ipnetId + "/ip_address/" + *net.AddressMaskLen + "/" + ip
-
-	return d.PutJSON(key, rec)
+	comparisons := []etcd.Cmp{etcd.Compare(etcd.ModRevision(netKey), "=", netRev)}
+	if onlyIfFree {
+		comparisons = append(comparisons, etcd.Compare(etcd.Version(key), "=", 0))
+	}
+	ctx, cancel := context.WithTimeout(d.Ctx, 5*time.Second)
+	defer cancel()
+	result, err := d.Cli.Txn(ctx).If(comparisons...).Then(etcd.OpPut(key, string(data))).Commit()
+	if err != nil {
+		return fmt.Errorf("allocate IP: %w", err)
+	}
+	if !result.Succeeded {
+		return ErrUpdateConflict
+	}
+	return nil
 }
 
 func (d *Database) GetAllocatedIPs(vnetId, ipnetId string) ([]api.IPAddress, error) {
@@ -623,6 +916,9 @@ func (d *Database) GetAllocatedIPs(vnetId, ipnetId string) ([]api.IPAddress, err
 	if err != nil {
 		slog.Error("GetIpNetworkById()", "err", err, "vnetId", vnetId, "ipnetId", ipnetId)
 		return nil, err
+	}
+	if net.AddressMaskLen == nil || strings.TrimSpace(*net.AddressMaskLen) == "" {
+		return nil, fmt.Errorf("ip network AddressMaskLen is empty: vnetId=%s ipnetId=%s", vnetId, ipnetId)
 	}
 
 	keyPrefix := NetworkPrefix + "/" + vnetId + "/ip_network/" + ipnetId + "/ip_address/" + *net.AddressMaskLen + "/"
@@ -640,7 +936,7 @@ func (d *Database) GetAllocatedIPs(vnetId, ipnetId string) ([]api.IPAddress, err
 		err := json.Unmarshal(ev.Value, &rec)
 		if err != nil {
 			slog.Error("failed to unmarshal IP address data", "err", err, "key", string(ev.Key))
-			continue
+			return nil, fmt.Errorf("invalid IP allocation %s: %w", string(ev.Key), err)
 		}
 		//if rec.NetworkId != nil && *rec.NetworkId == netId {
 		allocatedIPs = append(allocatedIPs, rec)
