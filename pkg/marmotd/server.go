@@ -13,7 +13,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/takara9/marmot/api"
@@ -421,6 +420,13 @@ func (m *Marmot) CreateServerManage(id string) (string, error) {
 		slog.Error("GetServerById()", "err", err)
 		return "", err
 	}
+	if serverConfig.Status == nil {
+		return "", fmt.Errorf("server %s has no status", id)
+	}
+	provisioningStatus := serverConfig.Status.StatusCode
+	if provisioningStatus != db.SERVER_PENDING && provisioningStatus != db.SERVER_PROVISIONING {
+		return "", fmt.Errorf("server %s is no longer pending or provisioning", id)
+	}
 	normalizeServerImageDefault(&serverConfig)
 	if err := validateServerAuthSpec(serverConfig.Spec.Auth); err != nil {
 		return "", err
@@ -628,7 +634,13 @@ func (m *Marmot) CreateServerManage(id string) (string, error) {
 				}
 				if !found {
 					slog.Debug("セットさられたIPアドレス", "IP	", ipaddr)
-					if err := m.Db.SetIPaddrInUse(api.VirtualNetworkID(vnet), ipNetId, ipaddr, serverConfig.Metadata.Name); err != nil {
+					var err error
+					if isHostBridgeNetwork(reqNic.Networkname) {
+						err = m.Db.SetIPaddrInUseOnNetwork(api.VirtualNetworkID(vnet), ipNetId, ipaddr, serverConfig.Metadata.Name, ipnet)
+					} else {
+						err = m.Db.SetIPaddrInUse(api.VirtualNetworkID(vnet), ipNetId, ipaddr, serverConfig.Metadata.Name)
+					}
+					if err != nil {
 						slog.Error("SetIPaddrInUse()", "err", err)
 						return "", err
 					}
@@ -647,7 +659,11 @@ func (m *Marmot) CreateServerManage(id string) (string, error) {
 				// IPアドレスの指定が無いので、IPアドレスを割り当て
 				slog.Debug("IPアドレスの割り当て", "network id", api.VirtualNetworkID(vnet), "network name", vnet.Metadata.Name)
 				if vnet.Spec.IpNetworkId != nil {
-					ipaddr, bitmask, err = m.Db.AllocateIP(api.VirtualNetworkID(vnet), *vnet.Spec.IpNetworkId, serverConfig.Metadata.Name)
+					if isHostBridgeNetwork(reqNic.Networkname) {
+						ipaddr, bitmask, err = m.Db.AllocateIPOnNetwork(api.VirtualNetworkID(vnet), *vnet.Spec.IpNetworkId, serverConfig.Metadata.Name, ipnet)
+					} else {
+						ipaddr, bitmask, err = m.Db.AllocateIP(api.VirtualNetworkID(vnet), *vnet.Spec.IpNetworkId, serverConfig.Metadata.Name)
+					}
 					if err != nil {
 						slog.Error("AllocateIP()", "err", err)
 						return "", err
@@ -804,7 +820,9 @@ func (m *Marmot) CreateServerManage(id string) (string, error) {
 	}
 
 	// サーバーのネットワーク情報を更新
-	err = m.Db.UpdateServer(api.ServerID(serverConfig), serverConfig)
+	serverPatch := serverConfig
+	serverPatch.Status = nil
+	err = m.Db.UpdateServer(api.ServerID(serverConfig), serverPatch)
 	if err != nil {
 		slog.Error("UpdateServer()", "err", err)
 		return "", err
@@ -819,7 +837,9 @@ func (m *Marmot) CreateServerManage(id string) (string, error) {
 
 	slog.Debug("ブートボリュームのIDをサーバーの構成データに設定", "temp var volume id", api.VolumeID(bootVolDefined))
 	serverConfig.Spec.BootVolume = &bootVolDefined
-	err = m.Db.UpdateServer(api.ServerID(serverConfig), serverConfig)
+	serverPatch = serverConfig
+	serverPatch.Status = nil
+	err = m.Db.UpdateServer(api.ServerID(serverConfig), serverPatch)
 	if err != nil {
 		slog.Error("UpdateServer()", "err", err)
 		return "", err
@@ -893,7 +913,9 @@ func (m *Marmot) CreateServerManage(id string) (string, error) {
 	}
 
 	// データボリュームのIDをサーバーに設定
-	err = m.Db.UpdateServer(api.ServerID(serverConfig), serverConfig)
+	serverPatch = serverConfig
+	serverPatch.Status = nil
+	err = m.Db.UpdateServer(api.ServerID(serverConfig), serverPatch)
 	if err != nil {
 		slog.Error("UpdateServer()", "err", err)
 		return "", err
@@ -1187,15 +1209,19 @@ func (m *Marmot) CreateServerManage(id string) (string, error) {
 
 	keepCloudInitISO = true
 
-	// ステータスを利用可能に更新、更新日時もセット
-	serverConfig.Status.StatusCode = db.SERVER_RUNNING
-	serverConfig.Status.Status = util.StringPtr(db.ServerStatus[serverConfig.Status.StatusCode])
-	serverConfig.Status.Console = util.StringPtr(consolePath)
-	serverConfig.Status.LastUpdateTimeStamp = util.TimePtr(time.Now())
-	err = m.Db.UpdateServer(api.ServerID(serverConfig), serverConfig)
+	serverPatch = serverConfig
+	serverPatch.Status = &api.Status{Console: util.StringPtr(consolePath)}
+	err = m.Db.UpdateServer(api.ServerID(serverConfig), serverPatch)
 	if err != nil {
 		slog.Error("UpdateServer()", "err", err)
 		return "", err
+	}
+	applied, err := m.Db.UpdateServerStatusIfCodeWithConsole(id, provisioningStatus, db.SERVER_RUNNING, "", consolePath)
+	if err != nil {
+		return "", fmt.Errorf("complete server provisioning status: %w", err)
+	}
+	if !applied {
+		return "", fmt.Errorf("server %s status changed during provisioning", id)
 	}
 
 	return id, nil
@@ -1471,19 +1497,8 @@ func (m *Marmot) ensureHostBridgeIPNetwork(vnet *api.VirtualNetwork) (*api.IPNet
 	}
 
 	vnetID := api.VirtualNetworkID(*vnet)
-	if vnet.Spec.IpNetworkId != nil && strings.TrimSpace(*vnet.Spec.IpNetworkId) != "" {
-		ipnet, err := m.Db.GetIpNetworkById(vnetID, strings.TrimSpace(*vnet.Spec.IpNetworkId))
-		if err != nil {
-			return nil, fmt.Errorf("failed to get host-bridge ip network: %w", err)
-		}
-		return ipnet, nil
-	}
-
 	cfg := CurrentConfig()
-	if strings.TrimSpace(cfg.HostBridgeIPNetAddr) == "" || strings.TrimSpace(cfg.HostBridgeIPAddrStart) == "" || strings.TrimSpace(cfg.HostBridgeIPAddrEnd) == "" {
-		return nil, fmt.Errorf("host-bridge IPAM config is incomplete in marmotd.json")
-	}
-
+	configComplete := strings.TrimSpace(cfg.HostBridgeIPNetAddr) != "" && strings.TrimSpace(cfg.HostBridgeIPAddrStart) != "" && strings.TrimSpace(cfg.HostBridgeIPAddrEnd) != ""
 	ipNetSpec := &api.IPNetwork{
 		AddressMaskLen: util.StringPtr(cfg.HostBridgeIPNetAddr),
 		StartAddress:   util.StringPtr(cfg.HostBridgeIPAddrStart),
@@ -1491,26 +1506,102 @@ func (m *Marmot) ensureHostBridgeIPNetwork(vnet *api.VirtualNetwork) (*api.IPNet
 		Nameservers:    hostBridgeNameserversFromConfig(),
 		Routes:         hostBridgeRoutesFromConfig(),
 	}
-
-	ipNetID, err := m.Db.CreateIpNetwork(vnetID, ipNetSpec)
-	if err != nil && err.Error() != db.ErrAlreadyExists && err.Error() != db.ErrOverlapsExistingNetwork {
-		return nil, fmt.Errorf("failed to create host-bridge ip network: %w", err)
+	if vnet.Spec.IpNetworkId != nil && strings.TrimSpace(*vnet.Spec.IpNetworkId) != "" {
+		ipnetID := strings.TrimSpace(*vnet.Spec.IpNetworkId)
+		if !configComplete {
+			return m.Db.GetIpNetworkById(vnetID, ipnetID)
+		}
+		ipnet, err := m.Db.ReconcileHostBridgeIPNetwork(vnetID, ipnetID, ipNetSpec)
+		if err != nil {
+			var inUse *db.IPNetworkInUseError
+			if errors.As(err, &inUse) {
+				if statusErr := m.markHostBridgeAllocationErrors(vnetID, ipnetID, inUse); statusErr != nil {
+					slog.Error("failed to report host-bridge allocation owners", "networkId", vnetID, "ipNetworkId", ipnetID, "err", statusErr)
+					return nil, errors.Join(err, statusErr)
+				}
+			}
+			slog.Error("host-bridge IPAM reconciliation failed", "networkId", vnetID, "ipNetworkId", ipnetID, "err", err)
+			return nil, fmt.Errorf("failed to reconcile host-bridge ip network: %w", err)
+		}
+		return ipnet, nil
 	}
-	if strings.TrimSpace(ipNetID) == "" {
-		return nil, fmt.Errorf("failed to resolve host-bridge ip network id")
+
+	if !configComplete {
+		return nil, fmt.Errorf("host-bridge IPAM config is incomplete in marmotd.json")
 	}
 
-	ipnet, err := m.Db.GetIpNetworkById(vnetID, ipNetID)
+	ipNetID, err := m.Db.InitializeHostBridgeIPNetwork(vnetID, ipNetSpec)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get host-bridge ip network: %w", err)
+		return nil, fmt.Errorf("failed to initialize host-bridge ip network: %w", err)
 	}
-
 	vnet.Spec.IpNetworkId = util.StringPtr(ipNetID)
-	if updateErr := m.Db.UpdateVirtualNetworkById(vnetID, *vnet); updateErr != nil {
-		return nil, fmt.Errorf("failed to update host-bridge virtual network: %w", updateErr)
-	}
+	return m.ensureHostBridgeIPNetwork(vnet)
+}
 
-	return ipnet, nil
+func (m *Marmot) markHostBridgeAllocationErrors(vnetID, ipnetID string, inUse *db.IPNetworkInUseError) error {
+	servers, err := m.Db.GetServers()
+	if err != nil {
+		return fmt.Errorf("list servers for host-bridge allocation errors: %w", err)
+	}
+	var updateErrors []error
+	reported := make(map[string]bool)
+	for _, allocation := range inUse.Allocations {
+		owner := strings.TrimSpace(util.OrDefault(allocation.HostId, ""))
+		matched := false
+		for _, server := range servers {
+			if owner == "" || server.Metadata.Name != owner || server.Spec.NetworkInterface == nil {
+				continue
+			}
+			for _, nic := range *server.Spec.NetworkInterface {
+				address := strings.TrimSpace(util.OrDefault(nic.Address, ""))
+				if !isHostBridgeNetwork(nic.Networkname) ||
+					(nic.Networkid != "" && nic.Networkid != vnetID) ||
+					(nic.IpNetworkId != nil && *nic.IpNetworkId != ipnetID) ||
+					(address != "" && address != strings.TrimSpace(allocation.IpAddress)) {
+					continue
+				}
+				matched = true
+				id := api.ServerID(server)
+				if reported[id] {
+					break
+				}
+				reported[id] = true
+				message := fmt.Sprintf("host-bridge IPAM configuration changed; IP %s remains allocated to this server; release existing allocations before changing the pool", allocation.IpAddress)
+				for attempt := 0; attempt < 5; attempt++ {
+					if server.Status == nil || server.Status.StatusCode == db.SERVER_DELETING {
+						updateErrors = append(updateErrors, fmt.Errorf("cannot mark server %s as error in its current state", id))
+						break
+					}
+					applied, updateErr := m.Db.UpdateServerStatusIfCode(id, server.Status.StatusCode, db.SERVER_ERROR, message)
+					if updateErr != nil {
+						updateErrors = append(updateErrors, fmt.Errorf("mark server %s as error: %w", id, updateErr))
+						break
+					}
+					if applied {
+						slog.Error("host-bridge IPAM configuration conflicts with allocated server IP", "serverId", id, "server", owner, "ip", allocation.IpAddress, "networkId", vnetID, "ipNetworkId", ipnetID)
+						break
+					}
+					server, updateErr = m.Db.GetServerById(id)
+					if updateErr != nil {
+						updateErrors = append(updateErrors, fmt.Errorf("reload server %s: %w", id, updateErr))
+						break
+					}
+					if server.Metadata.Name != owner {
+						updateErrors = append(updateErrors, fmt.Errorf("server %s changed ownership while marking allocation error", id))
+						break
+					}
+					if attempt == 4 {
+						updateErrors = append(updateErrors, fmt.Errorf("server %s changed while marking host-bridge allocation error", id))
+					}
+				}
+				break
+			}
+		}
+		if !matched {
+			slog.Error("host-bridge IPAM configuration conflicts with non-server or unidentified allocation", "owner", owner, "ip", allocation.IpAddress, "networkId", vnetID, "ipNetworkId", ipnetID)
+		}
+	}
+	return errors.Join(updateErrors...)
 }
 
 func (m *Marmot) lookupIPAllocationOwner(vnetID, ipNetID, ip string) (string, error) {
@@ -1689,6 +1780,10 @@ func (m *Marmot) StopServerManage(id string) error {
 	if sv.Metadata.InstanceName == nil {
 		return fmt.Errorf("server %s has no instance name, cannot stop", id)
 	}
+	if sv.Status == nil || sv.Status.StatusCode == db.SERVER_ERROR || sv.Status.StatusCode == db.SERVER_DELETING {
+		return fmt.Errorf("server %s cannot be stopped in its current state", id)
+	}
+	observedStatus := sv.Status.StatusCode
 
 	l, err := virt.NewLibVirtEp("qemu:///system")
 	if err != nil {
@@ -1702,13 +1797,13 @@ func (m *Marmot) StopServerManage(id string) error {
 		return err
 	}
 
-	sv.Status.StatusCode = db.SERVER_STOPPED
-	sv.Status.Status = util.StringPtr(db.ServerStatus[sv.Status.StatusCode])
-	sv.Status.Console = util.StringPtr("")
-	sv.Status.LastUpdateTimeStamp = util.TimePtr(time.Now())
-	if err = m.Db.UpdateServer(api.ServerID(sv), sv); err != nil {
-		slog.Error("UpdateServer()", "err", err)
+	applied, err := m.Db.UpdateServerStatusIfCodeWithConsole(id, observedStatus, db.SERVER_STOPPED, "", "")
+	if err != nil {
+		slog.Error("UpdateServerStatusIfCodeWithConsole()", "err", err)
 		return err
+	}
+	if !applied {
+		return fmt.Errorf("server %s status changed while stopping", id)
 	}
 
 	return nil
@@ -1726,6 +1821,10 @@ func (m *Marmot) StartServerManage(id string) error {
 	if sv.Metadata.InstanceName == nil {
 		return fmt.Errorf("server %s has no instance name, cannot start", id)
 	}
+	if sv.Status == nil || sv.Status.StatusCode == db.SERVER_ERROR || sv.Status.StatusCode == db.SERVER_DELETING {
+		return fmt.Errorf("server %s cannot be started in its current state", id)
+	}
+	observedStatus := sv.Status.StatusCode
 
 	l, err := virt.NewLibVirtEp("qemu:///system")
 	if err != nil {
@@ -1754,13 +1853,13 @@ func (m *Marmot) StartServerManage(id string) error {
 		return err
 	}
 
-	sv.Status.StatusCode = db.SERVER_RUNNING
-	sv.Status.Status = util.StringPtr(db.ServerStatus[sv.Status.StatusCode])
-	sv.Status.Console = util.StringPtr(consolePath)
-	sv.Status.LastUpdateTimeStamp = util.TimePtr(time.Now())
-	if err = m.Db.UpdateServer(api.ServerID(sv), sv); err != nil {
-		slog.Error("UpdateServer()", "err", err)
+	applied, err := m.Db.UpdateServerStatusIfCodeWithConsole(id, observedStatus, db.SERVER_RUNNING, "", consolePath)
+	if err != nil {
+		slog.Error("UpdateServerStatusIfCodeWithConsole()", "err", err)
 		return err
+	}
+	if !applied {
+		return fmt.Errorf("server %s status changed while starting", id)
 	}
 
 	return nil

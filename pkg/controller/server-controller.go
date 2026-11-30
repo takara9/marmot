@@ -205,7 +205,7 @@ func (c *serverController) serverControllerLoop() {
 			if assignErr != nil {
 				slog.Error("ResolveAndAssignServerNodeByStorage()", "serverId", api.ServerID(spec), "err", assignErr)
 				msg := fmt.Sprintf("サーバーのノード割当解決に失敗した。原因エラー: %v", assignErr)
-				if dbErr := c.marmot.Db.UpdateServerStatus(api.ServerID(spec), db.SERVER_ERROR, msg); dbErr != nil {
+				if _, dbErr := c.marmot.Db.UpdateServerStatusIfCode(api.ServerID(spec), db.SERVER_PENDING, db.SERVER_ERROR, msg); dbErr != nil {
 					slog.Error("UpdateServerStatus() failed", "serverId", api.ServerID(spec), "err", dbErr)
 				}
 				continue
@@ -260,8 +260,12 @@ func (c *serverController) serverControllerLoop() {
 		switch spec.Status.StatusCode {
 		case db.SERVER_PENDING:
 			slog.Debug("生成待ち状態のサーバー検出", "SERVER", api.ServerID(spec))
-			if dbErr := c.marmot.Db.UpdateServerStatus(api.ServerID(spec), db.SERVER_PROVISIONING, ""); dbErr != nil {
+			claimed, dbErr := c.marmot.Db.UpdateServerStatusIfCode(api.ServerID(spec), db.SERVER_PENDING, db.SERVER_PROVISIONING, "")
+			if dbErr != nil {
 				slog.Error("UpdateServerStatus() failed", "serverId", api.ServerID(spec), "err", dbErr)
+				continue
+			}
+			if !claimed {
 				continue
 			}
 			if _, err := c.marmot.CreateServerManage(api.ServerID(spec)); err != nil {
@@ -270,17 +274,17 @@ func (c *serverController) serverControllerLoop() {
 				if isRetryableServerProvisionError(err) {
 					retryMsg := fmt.Sprintf("サーバーのプロビジョニング待機中（依存関係の準備待ち）: %v", err)
 					slog.Warn("CreateServerManage() failed with retryable error; keep server pending", "server", api.ServerID(spec), "err", err)
-					if dbErr := c.marmot.Db.UpdateServerStatus(api.ServerID(spec), db.SERVER_PENDING, retryMsg); dbErr != nil {
+					if _, dbErr := c.marmot.Db.UpdateServerStatusIfCode(api.ServerID(spec), db.SERVER_PROVISIONING, db.SERVER_PENDING, retryMsg); dbErr != nil {
 						slog.Error("UpdateServerStatus() failed", "serverId", api.ServerID(spec), "err", dbErr)
 					}
 					continue
 				}
-				if dbErr := c.marmot.Db.UpdateServerStatus(api.ServerID(spec), db.SERVER_ERROR, msg); dbErr != nil {
+				if _, dbErr := c.marmot.Db.UpdateServerStatusIfCode(api.ServerID(spec), db.SERVER_PROVISIONING, db.SERVER_ERROR, msg); dbErr != nil {
 					slog.Error("UpdateServerStatus() failed", "serverId", api.ServerID(spec), "err", dbErr)
 				}
 				continue
 			}
-			if dbErr := c.marmot.Db.UpdateServerStatus(api.ServerID(spec), db.SERVER_RUNNING, ""); dbErr != nil {
+			if _, dbErr := c.marmot.Db.UpdateServerStatusIfCode(api.ServerID(spec), db.SERVER_PROVISIONING, db.SERVER_RUNNING, ""); dbErr != nil {
 				slog.Error("UpdateServerStatus() failed", "serverId", api.ServerID(spec), "err", dbErr)
 			}
 		case db.SERVER_RUNNING:
@@ -288,7 +292,7 @@ func (c *serverController) serverControllerLoop() {
 			if err := c.marmot.SyncServerResourcesManage(api.ServerID(spec)); err != nil {
 				slog.Error("SyncServerResourcesManage()", "serverId", api.ServerID(spec), "err", err)
 				msg := fmt.Sprintf("サーバー設定(CPU/Memory)の反映に失敗: %v", err)
-				if dbErr := c.marmot.Db.UpdateServerStatus(api.ServerID(spec), db.SERVER_ERROR, msg); dbErr != nil {
+				if _, dbErr := c.marmot.Db.UpdateServerStatusIfCode(api.ServerID(spec), db.SERVER_RUNNING, db.SERVER_ERROR, msg); dbErr != nil {
 					slog.Error("UpdateServerStatus() failed", "serverId", api.ServerID(spec), "err", dbErr)
 				}
 			}
@@ -297,7 +301,7 @@ func (c *serverController) serverControllerLoop() {
 			if err := c.marmot.StopServerManage(api.ServerID(spec)); err != nil {
 				slog.Error("StopServerManage()", "err", err)
 				msg := fmt.Sprintf("サーバーの停止に失敗: %v", err)
-				if dbErr := c.marmot.Db.UpdateServerStatus(api.ServerID(spec), db.SERVER_ERROR, msg); dbErr != nil {
+				if _, dbErr := c.marmot.Db.UpdateServerStatusIfCode(api.ServerID(spec), db.SERVER_STOPPING, db.SERVER_ERROR, msg); dbErr != nil {
 					slog.Error("UpdateServerStatus() failed", "serverId", api.ServerID(spec), "err", dbErr)
 				}
 			}
@@ -311,7 +315,7 @@ func (c *serverController) serverControllerLoop() {
 			if err := c.marmot.StartServerManage(api.ServerID(spec)); err != nil {
 				slog.Error("StartServerManage()", "err", err)
 				msg := fmt.Sprintf("サーバーの起動に失敗: %v", err)
-				if dbErr := c.marmot.Db.UpdateServerStatus(api.ServerID(spec), db.SERVER_ERROR, msg); dbErr != nil {
+				if _, dbErr := c.marmot.Db.UpdateServerStatusIfCode(api.ServerID(spec), db.SERVER_STARTING, db.SERVER_ERROR, msg); dbErr != nil {
 					slog.Error("UpdateServerStatus() failed", "serverId", api.ServerID(spec), "err", dbErr)
 				}
 			}

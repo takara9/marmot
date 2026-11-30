@@ -65,7 +65,7 @@ func (s *Server) ApiCreateKubernetesEngineLoadBalancerVip(ctx echo.Context, id s
 	}
 
 	vnetID := api.VirtualNetworkID(vnet)
-	vip, _, err := s.Ma.Db.AllocateIP(vnetID, ipnet.Id, fqdn)
+	vip, _, err := s.Ma.Db.AllocateIPOnNetwork(vnetID, ipnet.Id, fqdn, ipnet)
 	if err != nil {
 		return ctx.JSON(http.StatusInternalServerError, api.Error{Code: 1, Message: err.Error()})
 	}
