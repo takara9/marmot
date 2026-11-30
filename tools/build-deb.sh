@@ -152,6 +152,9 @@ cat > "${PKG_DIR}/DEBIAN/conffiles" <<'CONFFILES'
 /etc/marmot/marmotd.json
 CONFFILES
 
+echo "DEBIAN/preinst を生成中..."
+install -m 0755 "${ROOT_DIR}/tools/deb/preinst" "${PKG_DIR}/DEBIAN/preinst"
+
 echo "DEBIAN/postinst を生成中..."
 install -m 0755 "${ROOT_DIR}/tools/deb/postinst" "${PKG_DIR}/DEBIAN/postinst"
 
