@@ -164,6 +164,17 @@ octets = str(host.network.network_address).split(".")
 start = ".".join(octets[:3] + [RANGE_START_OCTET])
 end = ".".join(octets[:3] + [RANGE_END_OCTET])
 range_ok = ipaddress.ip_address(start) in host.network and ipaddress.ip_address(end) in host.network
+reserved_addresses = {a.ip for a in addresses}
+if gateway:
+    try:
+        reserved_addresses.add(ipaddress.IPv4Address(gateway))
+    except ipaddress.AddressValueError:
+        pass
+conflicts = sorted(str(a) for a in reserved_addresses
+                   if ipaddress.ip_address(start) <= a <= ipaddress.ip_address(end))
+if range_ok and conflicts:
+    # 終了コード 4 は下のシェル分岐でインストールを中断する。
+    fail(4, "marmot のインストールを中断しました: host-bridge の払い出し範囲 %s〜%s がホストの固定IPまたはゲートウェイ(%s)と重複するため、自動設定できません" % (start, end, ", ".join(conflicts)))
 
 json.dump({
     "device": dev,
@@ -181,6 +192,10 @@ PY
 
 case "${RC}" in
     0) ;;
+    4)
+        rm -f "${RESULT_FILE}"
+        exit 1
+        ;;
     2)
         rm -f "${RESULT_FILE}"
         echo "============================================================" >&2
