@@ -31,8 +31,7 @@ apt purge -y etcd
 apt autoremove -y
 
 ## 残っているものがあれば削除
-cd /var/lib/marmot
-rm -fr *
+rm -rf -- /var/lib/marmot/*
 
 ## 存在しないことを確かめる
 cd /etc/marmot
