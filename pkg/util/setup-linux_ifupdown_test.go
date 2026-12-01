@@ -201,6 +201,80 @@ func TestCreateIfupdownInterfacesMultipleInterfaces(t *testing.T) {
 	}
 }
 
+// resolvconf は全NICのDNSを単一の resolv.conf に統合するため、mgmt のDNSがある場合は
+// host-bridge 側の公開DNSを出力しない(内部名がNXDOMAINで解決できなくなるのを防ぐ)。
+func TestCreateIfupdownInterfacesMgmtDNSOnlyWhenMgmtHasDNS(t *testing.T) {
+	mountPoint := t.TempDir()
+
+	requestConfig := []api.NetworkInterface{
+		{
+			Networkname: "host-bridge",
+			Address:     StringPtr("192.168.1.176"),
+			Netmasklen:  IntPtrInt(24),
+			Nameservers: &api.Nameservers{
+				Addresses: &[]string{"8.8.8.8"},
+				Search:    &[]string{"labo.local"},
+			},
+		},
+		{
+			Networkname: "mgmt",
+			Address:     StringPtr("10.245.0.10"),
+			Netmasklen:  IntPtrInt(24),
+			Nameservers: &api.Nameservers{
+				Addresses: &[]string{"10.245.0.1"},
+				Search:    &[]string{"mgmt.local"},
+			},
+		},
+	}
+
+	if err := CreateIfupdownInterfaces(requestConfig, mountPoint); err != nil {
+		t.Fatalf("CreateIfupdownInterfaces() unexpected error = %v", err)
+	}
+
+	hostBridge, err := os.ReadFile(ifupdownFilePath(mountPoint, "enp1s0"))
+	if err != nil {
+		t.Fatalf("ReadFile() unexpected error = %v", err)
+	}
+	if strings.Contains(string(hostBridge), "dns-") {
+		t.Fatalf("host-bridge config must not contain dns-* when mgmt has DNS, got:\n%s", string(hostBridge))
+	}
+
+	mgmt, err := os.ReadFile(ifupdownFilePath(mountPoint, "enp2s0"))
+	if err != nil {
+		t.Fatalf("ReadFile() unexpected error = %v", err)
+	}
+	if !strings.Contains(string(mgmt), "dns-nameservers 10.245.0.1") || !strings.Contains(string(mgmt), "dns-search mgmt.local") {
+		t.Fatalf("mgmt config missing DNS settings, got:\n%s", string(mgmt))
+	}
+}
+
+// mgmt にDNSが無い場合は、従来どおり各NICのDNSを出力する。
+func TestCreateIfupdownInterfacesKeepsDNSWhenMgmtHasNoDNS(t *testing.T) {
+	mountPoint := t.TempDir()
+
+	requestConfig := []api.NetworkInterface{
+		{
+			Networkname: "host-bridge",
+			Address:     StringPtr("192.168.1.176"),
+			Netmasklen:  IntPtrInt(24),
+			Nameservers: &api.Nameservers{Addresses: &[]string{"8.8.8.8"}},
+		},
+		{Networkname: "mgmt", Dhcp4: BoolPtr(true), Dhcp6: BoolPtr(false)},
+	}
+
+	if err := CreateIfupdownInterfaces(requestConfig, mountPoint); err != nil {
+		t.Fatalf("CreateIfupdownInterfaces() unexpected error = %v", err)
+	}
+
+	hostBridge, err := os.ReadFile(ifupdownFilePath(mountPoint, "enp1s0"))
+	if err != nil {
+		t.Fatalf("ReadFile() unexpected error = %v", err)
+	}
+	if !strings.Contains(string(hostBridge), "dns-nameservers 8.8.8.8") {
+		t.Fatalf("host-bridge DNS must be kept when mgmt has no DNS, got:\n%s", string(hostBridge))
+	}
+}
+
 // ifupdown の source-directory は、ファイル名が英数字・アンダースコア・ハイフンのみで
 // 構成されるものに限り読み込み、ドットを含むファイル名(例: "enp1s0.cfg")は無視して
 // 設定を適用しない。この回帰を防ぐため、生成されるファイル名にドットが含まれないことを
