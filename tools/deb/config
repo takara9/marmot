@@ -60,7 +60,8 @@ for key in ("network", "start", "end", "host", "gateway"):
 PY
 }
 
-# 引数: network start end host gateway
+# 引数: network start end host gateway detected_gateway
+# detected_gateway は検出した実ゲートウェイ(回答とは別に払い出し範囲から除外する)。
 # gateway は運用者が回答したデフォルトGW(空なら default ルートを設定しない)。
 # 不正な場合は理由を標準出力へ出して 1 を返す。network/start/end がすべて空なら有効(設定を変更しない)。
 validate_range() {
@@ -68,7 +69,7 @@ validate_range() {
 import ipaddress
 import sys
 
-network, start, end, host, gateway = (a.strip() for a in sys.argv[1:6])
+network, start, end, host, gateway, detected_gateway = (a.strip() for a in sys.argv[1:7])
 
 
 def fail(message):
@@ -114,7 +115,7 @@ try:
 except (OSError, subprocess.SubprocessError, ValueError, IndexError):
     fail("このホストの IPv4 アドレスを取得できないため、範囲を検証できません。")
 
-for label, value in [("このホスト", address) for address in local_addresses] + [("このホスト", host), ("ゲートウェイ", gateway)]:
+for label, value in [("このホスト", address) for address in local_addresses] + [("このホスト", host), ("ゲートウェイ", gateway), ("ゲートウェイ", detected_gateway)]:
     try:
         address = ipaddress.IPv4Address(value)
     except ValueError:
@@ -182,7 +183,7 @@ while :; do
     if [ "${HAVE_PYTHON}" != "1" ]; then
         break
     fi
-    if MESSAGE="$(validate_range "${A_NETWORK}" "${A_START}" "${A_END}" "${D_HOST}" "${A_GATEWAY}")"; then
+    if MESSAGE="$(validate_range "${A_NETWORK}" "${A_START}" "${A_END}" "${D_HOST}" "${A_GATEWAY}" "${D_GATEWAY}")"; then
         break
     fi
 
