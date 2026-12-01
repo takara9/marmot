@@ -97,6 +97,15 @@ func main() {
 		}
 	}()
 
+	// VMを起動できない環境では、起動を継続せず停止する
+	if err := marmotd.CheckKVMSupport(); err != nil {
+		slog.Error("KVM virtualization check failed; marmotd cannot start", "err", err)
+		flushCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		_ = logShutdown(flushCtx)
+		cancel()
+		os.Exit(1)
+	}
+
 	if err := marmotd.EnsureGatewayRuntimeAssets(); err != nil {
 		slog.Error("Failed to initialize gateway runtime assets", "err", err)
 		return
