@@ -819,8 +819,7 @@ func CreateIfupdownInterfaces(requestConfig []api.NetworkInterface, mountPoint s
 	mgmtHasDNS := false
 	for _, nic := range requestConfig {
 		if strings.TrimSpace(nic.Networkname) == "mgmt" && nic.Nameservers != nil &&
-			((nic.Nameservers.Addresses != nil && len(*nic.Nameservers.Addresses) > 0) ||
-				(nic.Nameservers.Search != nil && len(*nic.Nameservers.Search) > 0)) {
+			nic.Nameservers.Addresses != nil && len(*nic.Nameservers.Addresses) > 0 {
 			mgmtHasDNS = true
 			break
 		}
