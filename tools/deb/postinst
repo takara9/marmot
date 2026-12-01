@@ -1,6 +1,19 @@
 #!/bin/bash
 set -e
 
+# debconf の回答(host-bridge の IP アドレス範囲)を取得する。config スクリプトが事前に質問する。
+# confmodule は標準出力を標準エラーへ向ける。常駐プロセスが debconf の接続を引き継がないよう、取得後に db_stop する。
+. /usr/share/debconf/confmodule
+db_get marmot/host_bridge_network || true
+HB_NETWORK="${RET:-}"
+db_get marmot/host_bridge_start || true
+HB_START="${RET:-}"
+db_get marmot/host_bridge_end || true
+HB_END="${RET:-}"
+db_get marmot/host_bridge_gateway || true
+HB_GATEWAY="${RET:-}"
+db_stop
+
 CONFIG_FILE="/etc/marmot/marmotd.json"
 LEGACY_CONFIG_FILE="/etc/marmot.json"
 KEY_DIR="/etc/marmot/keys"
@@ -96,6 +109,60 @@ PY
     sed -i -E "s#(\"host-bridge-ip-net-addr\": *)\"192\.168\.1\.0/16\"#\1\"192.168.1.0/24\"#" "${CONFIG_FILE}"
     sed -i -E "s#(\"host-bridge-ip-addr-start\": *)\"192\.168\.1\.220\"#\1\"192.168.1.200\"#" "${CONFIG_FILE}"
     sed -i -E "s#(\"host-bridge-ip-addr-end\": *)\"192\.168\.1\.254\"#\1\"192.168.1.250\"#" "${CONFIG_FILE}"
+
+    # 運用者が debconf で承認した host-bridge の IP アドレス範囲とデフォルトGWを反映する。
+    # 新規インストールと dpkg-reconfigure のときだけ反映し、アップグレード時は利用者の設定を上書きしない。
+    # 3項目が揃っていない場合(空欄、非対話での不正値)は変更しない。
+    if { [ -z "${2:-}" ] || [ -n "${DEBCONF_RECONFIGURE:-}" ]; } \
+        && [ -n "${HB_NETWORK}" ] && [ -n "${HB_START}" ] && [ -n "${HB_END}" ]; then
+        python3 - "${CONFIG_FILE}" "${HB_NETWORK}" "${HB_START}" "${HB_END}" "${HB_GATEWAY}" <<'PY' || echo "warning: host-bridge-ip-* を marmotd.json へ反映できませんでした" >&2
+import ipaddress
+import json
+import os
+import stat
+import sys
+import tempfile
+
+config_path, network, start, end, gateway = sys.argv[1:6]
+net = ipaddress.IPv4Network(network, strict=True)
+first = ipaddress.IPv4Address(start)
+last = ipaddress.IPv4Address(end)
+if first not in net or last not in net or first > last:
+    raise ValueError("invalid host-bridge range: %s %s-%s" % (network, start, end))
+router = ipaddress.IPv4Address(gateway) if gateway else None
+if router is not None and router not in net:
+    raise ValueError("gateway %s is not in %s" % (router, net))
+
+with open(config_path, encoding="utf-8") as f:
+    config = json.load(f)
+config["host-bridge-ip-net-addr"] = str(net)
+config["host-bridge-ip-addr-start"] = str(first)
+config["host-bridge-ip-addr-end"] = str(last)
+
+# default ルーターは、host-bridge-ip-net-addr のデフォルトGWとする(空なら default ルートを設定しない)
+default = config.get("host-bridge-default")
+if not isinstance(default, dict):
+    default = {}
+default["netmasklen"] = net.prefixlen
+default["routes"] = [{"to": "default", "via": str(router)}] if router else []
+config["host-bridge-default"] = default
+
+mode = stat.S_IMODE(os.stat(config_path).st_mode)
+temp_path = None
+try:
+    with tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=os.path.dirname(config_path), delete=False
+    ) as temp_file:
+        temp_path = temp_file.name
+        json.dump(config, temp_file, indent=2)
+        temp_file.write("\n")
+    os.chmod(temp_path, mode)
+    os.replace(temp_path, config_path)
+finally:
+    if temp_path and os.path.exists(temp_path):
+        os.unlink(temp_path)
+PY
+    fi
 fi
 
 # /etc/hostid が無いと、hostid コマンドは全ノードで同じ値(007f0101)を返し、クラスタ参加時に

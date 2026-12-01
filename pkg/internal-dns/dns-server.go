@@ -106,6 +106,11 @@ func parseDNSUpstreamAllowCIDRs(cfg *marmotd.MarmotdConfig) ([]netip.Prefix, err
 	cidrs := append([]string(nil), cfg.DNSUpstreamAllowCIDRs...)
 	if isWildcardDNSListenAddr(cfg.DNSListenAddr) {
 		cidrs = append(cidrs, marmotd.ManagementNetworkCIDR)
+	} else if host, _, err := net.SplitHostPort(cfg.DNSListenAddr); err == nil {
+		// mgmt DNSフォワーダーは dns_listen_addr のホストIPから上位へ転送するため、その/32を許可する
+		if ip, err := netip.ParseAddr(host); err == nil {
+			cidrs = append(cidrs, netip.PrefixFrom(ip, ip.BitLen()).String())
+		}
 	}
 	return parseAllowedUpstreamCIDRs(cidrs)
 }

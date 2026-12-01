@@ -1,0 +1,40 @@
+Template: marmot/host_bridge_network
+Type: string
+Default:
+Description: host-bridge の IP ネットワーク (CIDR 形式):
+ host-bridge に接続する仮想サーバーへ払い出す IP アドレスのネットワークを指定します。
+ .
+ このホストのアドレス: ${HOST_ADDRESS}
+ .
+ 空欄のままにすると、/etc/marmot/marmotd.json の設定を変更しません。
+
+Template: marmot/host_bridge_start
+Type: string
+Default:
+Description: host-bridge の払い出し開始アドレス:
+ 払い出し範囲の先頭の IP アドレスを指定します。
+ .
+ この範囲は、ルーターの DHCP 払い出し範囲、およびホストや機器の固定 IP アドレスと
+ 重複しないように予約してください。表示されている値は候補であり、
+ DHCP の設定と照合したうえで承認または変更してください。
+
+Template: marmot/host_bridge_end
+Type: string
+Default:
+Description: host-bridge の払い出し終了アドレス:
+ 払い出し範囲の末尾の IP アドレスを指定します。
+ 仮想サーバーと MKE の LoadBalancer VIP に必要な数と、今後の増加分を見込んで指定してください。
+
+Template: marmot/host_bridge_gateway
+Type: string
+Default:
+Description: host-bridge のデフォルトゲートウェイ:
+ host-bridge に接続する仮想サーバーの default ルートの転送先 (ルーター) を指定します。
+ 指定したネットワーク内のアドレスでなければなりません。
+ .
+ 空欄にすると、default ルートを設定しません。
+
+Template: marmot/host_bridge_range_invalid
+Type: error
+Description: host-bridge の IP アドレス範囲が不正です
+ ${ERROR}

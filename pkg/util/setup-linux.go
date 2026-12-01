@@ -279,6 +279,8 @@ func CreateAlpineInterfaces(requestConfig []api.NetworkInterface, mountPoint str
 
 	resolvLines := make([]string, 0)
 	searchDomains := make([]string, 0)
+	mgmtResolvLines := make([]string, 0)
+	mgmtSearchDomains := make([]string, 0)
 
 	if len(requestConfig) == 0 {
 		builder.WriteString("auto eth0\n")
@@ -309,11 +311,15 @@ func CreateAlpineInterfaces(requestConfig []api.NetworkInterface, mountPoint str
 			builder.WriteString("\n")
 
 			if nic.Nameservers != nil {
+				isMgmt := strings.TrimSpace(nic.Networkname) == "mgmt"
 				if nic.Nameservers.Addresses != nil {
 					for _, addr := range *nic.Nameservers.Addresses {
 						addr = strings.TrimSpace(addr)
 						if addr != "" {
 							resolvLines = append(resolvLines, "nameserver "+addr)
+							if isMgmt {
+								mgmtResolvLines = append(mgmtResolvLines, "nameserver "+addr)
+							}
 						}
 					}
 				}
@@ -322,11 +328,20 @@ func CreateAlpineInterfaces(requestConfig []api.NetworkInterface, mountPoint str
 						search = strings.TrimSpace(search)
 						if search != "" {
 							searchDomains = append(searchDomains, search)
+							if isMgmt {
+								mgmtSearchDomains = append(mgmtSearchDomains, search)
+							}
 						}
 					}
 				}
 			}
 		}
+	}
+
+	// resolv.conf はNIC単位で振り分けられないため、mgmt の DNS がある場合は内部 DNS のみを出力する
+	if len(mgmtResolvLines) > 0 {
+		resolvLines = mgmtResolvLines
+		searchDomains = mgmtSearchDomains
 	}
 
 	interfacesPath := filepath.Join(mountPoint, "etc", "network", "interfaces")
@@ -799,6 +814,17 @@ func CreateIfupdownInterfaces(requestConfig []api.NetworkInterface, mountPoint s
 		return writeIfupdownInterfaceFile(interfacesDir, nicName[0], ifupdownInterfaceConfig{dhcp4: true, dhcp6: true})
 	}
 
+	// resolvconf は全NICのDNSを単一の /etc/resolv.conf に統合するため、公開DNSが先に使われると
+	// 内部名のNXDOMAINでmgmt DNSへフォールバックしない。mgmt のDNSがある場合は、他NICのDNSを出力しない。
+	mgmtHasDNS := false
+	for _, nic := range requestConfig {
+		if strings.TrimSpace(nic.Networkname) == "mgmt" && nic.Nameservers != nil &&
+			nic.Nameservers.Addresses != nil && len(*nic.Nameservers.Addresses) > 0 {
+			mgmtHasDNS = true
+			break
+		}
+	}
+
 	for idx, nic := range requestConfig {
 		ifaceName := nicName[idx]
 		cfg := ifupdownInterfaceConfig{}
@@ -825,7 +851,7 @@ func CreateIfupdownInterfaces(requestConfig []api.NetworkInterface, mountPoint s
 			}
 		}
 
-		if nic.Nameservers != nil {
+		if nic.Nameservers != nil && (!mgmtHasDNS || strings.TrimSpace(nic.Networkname) == "mgmt") {
 			if nic.Nameservers.Addresses != nil {
 				cfg.dnsAddresses = append(cfg.dnsAddresses, (*nic.Nameservers.Addresses)...)
 			}

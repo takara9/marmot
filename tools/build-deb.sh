@@ -115,7 +115,8 @@ Version: ${TAG}
 Architecture: ${ARCH}
 Maintainer: Marmot Team
 Installed-Size: ${INSTALLED_SIZE}
-Depends: libvirt-daemon-system,
+Depends: debconf (>= 0.5) | debconf-2.0,
+ libvirt-daemon-system,
  libvirt-daemon,
  libvirt-clients,
  libvirt-daemon-driver-lxc,
@@ -151,6 +152,10 @@ echo "DEBIAN/conffiles を生成中..."
 cat > "${PKG_DIR}/DEBIAN/conffiles" <<'CONFFILES'
 /etc/marmot/marmotd.json
 CONFFILES
+
+echo "DEBIAN/config と templates (debconf) を生成中..."
+install -m 0755 "${ROOT_DIR}/tools/deb/config" "${PKG_DIR}/DEBIAN/config"
+install -m 0644 "${ROOT_DIR}/tools/deb/templates" "${PKG_DIR}/DEBIAN/templates"
 
 echo "DEBIAN/postinst を生成中..."
 install -m 0755 "${ROOT_DIR}/tools/deb/postinst" "${PKG_DIR}/DEBIAN/postinst"
