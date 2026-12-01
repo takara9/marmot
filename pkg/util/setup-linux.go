@@ -279,6 +279,8 @@ func CreateAlpineInterfaces(requestConfig []api.NetworkInterface, mountPoint str
 
 	resolvLines := make([]string, 0)
 	searchDomains := make([]string, 0)
+	mgmtResolvLines := make([]string, 0)
+	mgmtSearchDomains := make([]string, 0)
 
 	if len(requestConfig) == 0 {
 		builder.WriteString("auto eth0\n")
@@ -309,11 +311,15 @@ func CreateAlpineInterfaces(requestConfig []api.NetworkInterface, mountPoint str
 			builder.WriteString("\n")
 
 			if nic.Nameservers != nil {
+				isMgmt := strings.TrimSpace(nic.Networkname) == "mgmt"
 				if nic.Nameservers.Addresses != nil {
 					for _, addr := range *nic.Nameservers.Addresses {
 						addr = strings.TrimSpace(addr)
 						if addr != "" {
 							resolvLines = append(resolvLines, "nameserver "+addr)
+							if isMgmt {
+								mgmtResolvLines = append(mgmtResolvLines, "nameserver "+addr)
+							}
 						}
 					}
 				}
@@ -322,11 +328,20 @@ func CreateAlpineInterfaces(requestConfig []api.NetworkInterface, mountPoint str
 						search = strings.TrimSpace(search)
 						if search != "" {
 							searchDomains = append(searchDomains, search)
+							if isMgmt {
+								mgmtSearchDomains = append(mgmtSearchDomains, search)
+							}
 						}
 					}
 				}
 			}
 		}
+	}
+
+	// resolv.conf はNIC単位で振り分けられないため、mgmt の DNS がある場合は内部 DNS のみを出力する
+	if len(mgmtResolvLines) > 0 {
+		resolvLines = mgmtResolvLines
+		searchDomains = mgmtSearchDomains
 	}
 
 	interfacesPath := filepath.Join(mountPoint, "etc", "network", "interfaces")
