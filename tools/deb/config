@@ -104,7 +104,17 @@ if gateway:
         fail("デフォルトゲートウェイ %s は、ネットワーク %s の範囲内で指定してください。" % (router, net))
     if net.prefixlen < 31 and (router == net.network_address or router == net.broadcast_address):
         fail("ネットワークアドレスとブロードキャストアドレスはゲートウェイにできません。")
-for label, value in (("このホスト", host), ("ゲートウェイ", gateway)):
+import subprocess
+
+try:
+    local_addresses = []
+    for line in subprocess.check_output(["ip", "-4", "-o", "addr", "show"], text=True).splitlines():
+        fields = line.split()
+        local_addresses.append(str(ipaddress.IPv4Interface(fields[fields.index("inet") + 1]).ip))
+except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+    fail("このホストの IPv4 アドレスを取得できないため、範囲を検証できません。")
+
+for label, value in [("このホスト", address) for address in local_addresses] + [("このホスト", host), ("ゲートウェイ", gateway)]:
     try:
         address = ipaddress.IPv4Address(value)
     except ValueError:
