@@ -145,12 +145,6 @@ if not isinstance(default, dict):
     default = {}
 default["netmasklen"] = net.prefixlen
 default["routes"] = [{"to": "default", "via": str(router)}] if router else []
-# 仮想サーバーの DNS は mgmt ネットワークの内部DNSを向ける。search は変更しない。
-nameservers = default.get("nameservers")
-if not isinstance(nameservers, dict):
-    nameservers = {}
-nameservers["addresses"] = ["10.245.0.1"]
-default["nameservers"] = nameservers
 config["host-bridge-default"] = default
 
 mode = stat.S_IMODE(os.stat(config_path).st_mode)

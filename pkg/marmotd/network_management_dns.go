@@ -107,7 +107,11 @@ func managementNetworkNameserversFromConfig() *api.Nameservers {
 		return nil
 	}
 	addrs := []string{prefix.Addr().String()}
-	return &api.Nameservers{Addresses: &addrs}
+	ns := &api.Nameservers{Addresses: &addrs}
+	if domain := strings.TrimSpace(CurrentConfig().Domain); domain != "" {
+		ns.Search = &[]string{domain}
+	}
+	return ns
 }
 
 // startUDPDNSForwarder は listenAddr で待ち受け、受信したDNSクエリをそのまま upstreamAddr へ

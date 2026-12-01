@@ -39,11 +39,9 @@
       "netmasklen": 24,
       "nameservers": {
         "addresses": [
-          "10.245.0.1"
+          "8.8.8.8"
         ],
-        "search": [
-          "labo.local"
-        ]
+        "search": []
       },
       "routes": [
         {
