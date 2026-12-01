@@ -39,7 +39,7 @@
       "netmasklen": 24,
       "nameservers": {
         "addresses": [
-          "8.8.8.8"
+          "10.245.0.1"
         ],
         "search": []
       },
