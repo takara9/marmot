@@ -145,9 +145,12 @@ fi
 
 # 回答済み(事前設定を含む)の値は、空欄の回答も含めて変更しない。未回答のときだけ検出値を既定値にする。
 set_default() {
-    db_get "$1"
-    if [ -z "${RET}" ]; then
-        db_set "$1" "$2"
+    db_fget "$1" seen || RET=""
+    if [ "${RET}" != "true" ]; then
+        db_get "$1"
+        if [ -z "${RET}" ]; then
+            db_set "$1" "$2"
+        fi
     fi
 }
 db_fget marmot/host_bridge_network seen || RET=""
