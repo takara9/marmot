@@ -77,7 +77,7 @@ func FormatVersion(version string, b *api.BuildInfo) string {
 func VersionLines(v api.Version) []string {
 	var lines []string
 	if v.ServerVersion != nil {
-		lines = append(lines, "Server version  = "+FormatVersion(strings.TrimSpace(*v.ServerVersion), v.ServerBuild))
+		lines = append(lines, "Server version = "+FormatVersion(strings.TrimSpace(*v.ServerVersion), v.ServerBuild))
 		for _, item := range []struct {
 			label string
 			value *string
@@ -89,11 +89,11 @@ func VersionLines(v api.Version) []string {
 			{"OVN version", v.OvnVersion},
 		} {
 			if val := deref(item.value); val != "" {
-				lines = append(lines, fmt.Sprintf("%-15s = %s", item.label, val))
+				lines = append(lines, fmt.Sprintf("%s = %s", item.label, val))
 			}
 		}
 	}
-	lines = append(lines, "Client version  = "+FormatVersion(strings.TrimSpace(v.ClientVersion), v.ClientBuild))
+	lines = append(lines, "Client version = "+FormatVersion(strings.TrimSpace(v.ClientVersion), v.ClientBuild))
 	return lines
 }
 

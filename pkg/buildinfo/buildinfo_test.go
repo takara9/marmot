@@ -50,12 +50,12 @@ func TestVersionLines(t *testing.T) {
 		OvnVersion:    ptr("24.03.2"),
 	}
 	want := []string{
-		"Server version  = 0.40.0 (build 8)",
-		"API version     = 0.1.0",
-		"etcd version    = 3.6.8",
-		"OVS version     = 3.3.0",
-		"OVN version     = 24.03.2",
-		"Client version  = 0.40.0 (build 7)",
+		"Server version = 0.40.0 (build 8)",
+		"API version = 0.1.0",
+		"etcd version = 3.6.8",
+		"OVS version = 3.3.0",
+		"OVN version = 24.03.2",
+		"Client version = 0.40.0 (build 7)",
 	}
 	got := VersionLines(v)
 	if len(got) != len(want) {
@@ -69,7 +69,7 @@ func TestVersionLines(t *testing.T) {
 
 	// サーバー情報が取得できない場合はクライアントのみ
 	got = VersionLines(api.Version{ClientVersion: "0.40.0"})
-	if len(got) != 1 || got[0] != "Client version  = 0.40.0" {
+	if len(got) != 1 || got[0] != "Client version = 0.40.0" {
 		t.Errorf("client only: %q", got)
 	}
 }
