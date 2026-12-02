@@ -20,10 +20,26 @@ var getServerShowAll bool
 var getResourceDownload bool
 var getManifestFile string
 
+// get all の実行中のみ true。空の種別を省略し、表示した種別の間に空行を挟む。
+var getAllMode bool
+var getAllPrinted bool
+
+var getAllResourceNames = []string{
+	"server",
+	"network",
+	"volume",
+	"image",
+	"gateway",
+	"vpngateway",
+	"applicationloadbalancer",
+	"networkloadbalancer",
+	"kubernetesengine",
+}
+
 var getCmd = &cobra.Command{
 	Use:   "get [RESOURCE [NAME]]",
 	Short: "Get resource(s) of a specific type",
-	Long:  `Get resource(s) (server/srv, image/img, volume/vol, network/net, gateway/gw, vpngateway/vpngw, applicationloadbalancer/alb, networkloadbalancer/nlb, kubernetesengine/mke). If NAME is provided, show only that resource. Otherwise, list all resources. RESOURCE supports comma-separated values such as "srv,net". With -f, process manifest(s) and query by metadata.name for each document.`,
+	Long:  `Get resource(s) (server/srv, image/img, volume/vol, network/net, gateway/gw, vpngateway/vpngw, applicationloadbalancer/alb, networkloadbalancer/nlb, kubernetesengine/mke, all). If NAME is provided, show only that resource. Otherwise, list all resources. RESOURCE supports comma-separated values such as "srv,net". "all" lists every resource type (text output only) and can be narrowed with -l key=value. With -f, process manifest(s) and query by metadata.name for each document.`,
 	Args:  cobra.ArbitraryArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if strings.TrimSpace(getManifestFile) != "" {
@@ -64,6 +80,16 @@ var getCmd = &cobra.Command{
 			return err
 		}
 
+		if len(resourceNames) == 1 && resourceNames[0] == "all" {
+			return getAllResources(args[1:])
+		}
+
+		for _, resourceName := range resourceNames {
+			if resourceName == "all" {
+				return fmt.Errorf("\"all\" cannot be combined with other resources")
+			}
+		}
+
 		// NAME 指定は単一リソース時のみ許可
 		if len(resourceNames) > 1 && len(args) > 1 {
 			return fmt.Errorf("NAME is not supported when multiple resources are specified")
@@ -101,6 +127,51 @@ func parseGetResourceNames(resourceArg string) ([]string, error) {
 	}
 
 	return resourceNames, nil
+}
+
+func getAllResources(extraArgs []string) error {
+	if len(extraArgs) > 0 {
+		return fmt.Errorf("NAME is not supported with \"all\"")
+	}
+	if outputStyle != "text" {
+		return fmt.Errorf("\"all\" supports text output only")
+	}
+	if watchMode {
+		return fmt.Errorf("--watch is not supported with \"all\"")
+	}
+	if getResourceDownload {
+		return fmt.Errorf("--download is not supported with \"all\"")
+	}
+
+	getAllMode = true
+	getAllPrinted = false
+	defer func() { getAllMode = false }()
+
+	for _, resourceName := range getAllResourceNames {
+		if err := getResourceByTypeAndName(resourceName, ""); err != nil {
+			return fmt.Errorf("resource %q: %w", resourceName, err)
+		}
+	}
+
+	if !getAllPrinted {
+		fmt.Println("No resources found")
+	}
+	return nil
+}
+
+// skipEmptyAllSection は get all で件数 0 の種別を省略するか判定し、表示する種別の前に空行を出力する。
+func skipEmptyAllSection(count int) bool {
+	if !getAllMode {
+		return false
+	}
+	if count == 0 {
+		return true
+	}
+	if getAllPrinted {
+		fmt.Println()
+	}
+	getAllPrinted = true
+	return false
 }
 
 func getResourceByTypeAndName(resourceName string, resourceSpec string) error {
@@ -158,6 +229,13 @@ func getLoadBalancerResources(name string) error {
 				fmt.Printf("no application load balancer found with name %q\n", name)
 				return nil
 			}
+		}
+
+		if labelSelector != "" {
+			items = filterByLabel(items, func(item api.ApplicationLoadBalancer) *map[string]interface{} { return item.Metadata.Labels })
+		}
+		if skipEmptyAllSection(len(items)) {
+			return nil
 		}
 
 		sort.SliceStable(items, func(i, j int) bool {
@@ -232,6 +310,13 @@ func getNetworkLoadBalancerResources(name string) error {
 				fmt.Printf("no network load balancer found with name %q\n", name)
 				return nil
 			}
+		}
+
+		if labelSelector != "" {
+			items = filterByLabel(items, func(item api.NetworkLoadBalancer) *map[string]interface{} { return item.Metadata.Labels })
+		}
+		if skipEmptyAllSection(len(items)) {
+			return nil
 		}
 
 		sort.SliceStable(items, func(i, j int) bool {
@@ -312,6 +397,13 @@ func getKubernetesEngineResources(name string) error {
 			}
 		}
 
+		if labelSelector != "" {
+			items = filterByLabel(items, func(item api.KubernetesEngine) *map[string]interface{} { return item.Metadata.Labels })
+		}
+		if skipEmptyAllSection(len(items)) {
+			return nil
+		}
+
 		sort.SliceStable(items, func(i, j int) bool {
 			return creationTime(items[i].Status).Before(creationTime(items[j].Status))
 		})
@@ -381,6 +473,9 @@ func getServerResources(name string) error {
 		}
 
 		// 出力
+		if skipEmptyAllSection(len(servers)) {
+			return nil
+		}
 		return outputServers(servers)
 	}
 
@@ -452,6 +547,9 @@ func getImageResources(name string) error {
 		}
 
 		// 出力
+		if skipEmptyAllSection(len(images)) {
+			return nil
+		}
 		return outputImages(images, clusterNodeCount)
 	}
 
@@ -493,6 +591,9 @@ func getVolumeResources(name string) error {
 		}
 
 		// 出力
+		if skipEmptyAllSection(len(volumes)) {
+			return nil
+		}
 		return outputVolumes(volumes)
 	}
 
@@ -531,6 +632,9 @@ func getNetworkResources(name string) error {
 		}
 
 		// 出力
+		if skipEmptyAllSection(len(networks)) {
+			return nil
+		}
 		return outputNetworks(networks)
 	}
 
@@ -566,6 +670,9 @@ func getGatewayResources(name string) error {
 			gateways = filterGatewaysByLabel(gateways, labelSelector)
 		}
 
+		if skipEmptyAllSection(len(gateways)) {
+			return nil
+		}
 		return outputGateways(gateways)
 	}
 
@@ -605,6 +712,13 @@ func getVpnGatewayResources(name string) error {
 				fmt.Printf("no vpn gateway found with name %q\n", name)
 				return nil
 			}
+		}
+
+		if labelSelector != "" {
+			items = filterByLabel(items, func(item api.VpnGateway) *map[string]interface{} { return item.Metadata.Labels })
+		}
+		if skipEmptyAllSection(len(items)) {
+			return nil
 		}
 
 		sort.SliceStable(items, func(i, j int) bool {
@@ -879,6 +993,16 @@ func filterGatewaysByLabel(gateways []api.Gateway, labelFilter string) []api.Gat
 }
 
 // ヘルパー関数
+func filterByLabel[T any](items []T, labels func(T) *map[string]interface{}) []T {
+	result := make([]T, 0, len(items))
+	for _, item := range items {
+		if MatchesLabel(convertLabels(labels(item)), labelSelector) {
+			result = append(result, item)
+		}
+	}
+	return result
+}
+
 func convertLabels(labels *map[string]interface{}) map[string]interface{} {
 	if labels == nil {
 		return make(map[string]interface{})
