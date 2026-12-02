@@ -10,6 +10,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/takara9/marmot/api"
+	"github.com/takara9/marmot/pkg/buildinfo"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -28,7 +29,8 @@ var versionCmd = &cobra.Command{
 		}
 
 		cv := strings.TrimSpace(version)
-		ver := api.Version{ClientVersion: cv}
+		clientBuild := buildinfo.Get()
+		ver := api.Version{ClientVersion: cv, ClientBuild: &clientBuild}
 
 		JsonVersion, err := m.GetVersion()
 		if err != nil {
@@ -36,15 +38,22 @@ var versionCmd = &cobra.Command{
 		} else if JsonVersion != nil && JsonVersion.ServerVersion != nil {
 			sv := strings.TrimSpace(*JsonVersion.ServerVersion)
 			ver.ServerVersion = &sv
+			ver.ServerBuild = JsonVersion.ServerBuild
+			ver.ApiVersion = JsonVersion.ApiVersion
+			ver.EtcdVersion = JsonVersion.EtcdVersion
+			ver.LibvirtVersion = JsonVersion.LibvirtVersion
+			ver.OvsVersion = JsonVersion.OvsVersion
+			ver.OvnVersion = JsonVersion.OvnVersion
 		}
 
 		switch outputStyle {
 		case "text":
 			if ver.ServerVersion != nil {
 				fmt.Println("Getting server Information...")
-				fmt.Println("Server version =", *ver.ServerVersion)
 			}
-			fmt.Println("Client version =", cv)
+			for _, line := range buildinfo.VersionLines(ver) {
+				fmt.Println(line)
+			}
 			return nil
 		case "json":
 			textJson, err := json.MarshalIndent(ver, "", "    ")
