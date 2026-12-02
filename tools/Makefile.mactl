@@ -9,9 +9,11 @@ MARCH := $(shell uname -m | tr [:upper:] [:lower:])
 BINDIR = ../../mactl-v$(TAG).$(OSNAME)-$(MARCH)
 TESTBINDIR = bin
 
+include ../../buildinfo.mk
+
 $(PROGRAM): $(%.go)
 	echo $(BINDIR)
-	$(GO) build -o $(BINDIR)/$@ $^
+	$(GO) build -ldflags "$(BUILD_LDFLAGS)" -o $(BINDIR)/$@ $^
 
 .PHONY:	clean
 clean:

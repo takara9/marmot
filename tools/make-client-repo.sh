@@ -18,6 +18,7 @@ fi
 mkdir -p "${TARGET_ROOT}" \
          "${TARGET_ROOT}/api" \
          "${TARGET_ROOT}/cmd/mactl" \
+         "${TARGET_ROOT}/pkg/buildinfo" \
          "${TARGET_ROOT}/pkg/client" \
          "${TARGET_ROOT}/pkg/config" \
          "${TARGET_ROOT}/pkg/db" \
@@ -26,6 +27,7 @@ mkdir -p "${TARGET_ROOT}" \
 
 # Root files for standalone client repo.
 cp "${REPO_ROOT}/TAG" "${TARGET_ROOT}/TAG"
+cp "${REPO_ROOT}/buildinfo.mk" "${TARGET_ROOT}/buildinfo.mk"
 cp "${SCRIPT_DIR}/go.mod.root" "${TARGET_ROOT}/go.mod"
 cp "${SCRIPT_DIR}/Makefile.root" "${TARGET_ROOT}/Makefile"
 cp "${SCRIPT_DIR}/Makefile.windows.root" "${TARGET_ROOT}/Makefile.windows"
@@ -40,6 +42,7 @@ cp "${SCRIPT_DIR}/Makefile.windows.mactl" "${TARGET_ROOT}/cmd/mactl/Makefile.win
 
 # Sync source trees to follow the latest upstream layout.
 rsync -a --delete --exclude='go.mod' "${REPO_ROOT}/api/" "${TARGET_ROOT}/api/"
+rsync -a --delete "${REPO_ROOT}/pkg/buildinfo/" "${TARGET_ROOT}/pkg/buildinfo/"
 rsync -a --delete --exclude='go.mod' "${REPO_ROOT}/pkg/client/" "${TARGET_ROOT}/pkg/client/"
 rsync -a --delete --exclude='go.mod' "${REPO_ROOT}/pkg/config/" "${TARGET_ROOT}/pkg/config/"
 rsync -a --delete "${REPO_ROOT}/pkg/db/" "${TARGET_ROOT}/pkg/db/"

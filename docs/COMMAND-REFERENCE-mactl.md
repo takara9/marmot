@@ -113,6 +113,7 @@ API キー:
 ## 汎用操作
 
 - mactl get [RESOURCE [NAME]]
+  - `mactl get all [-l key=value]` で server / network / volume / image / gateway / vpngateway / alb / nlb / mke を種別ごとの表で一覧表示（text 出力のみ。該当なしの種別は省略）
 - mactl describe RESOURCE NAME
 - mactl create [RESOURCE]
 - mactl apply [RESOURCE]
