@@ -1,6 +1,17 @@
 #!/bin/bash
 set -e
 
+if [ "$1" = "remove" ] || [ "$1" = "purge" ]; then
+    systemctl disable --now marmot-etcd-defrag.timer 2>/dev/null || true
+fi
+
+if [ "$1" = "purge" ]; then
+    rm -f /etc/systemd/system/marmot-etcd-defrag.timer \
+          /etc/systemd/system/marmot-etcd-defrag.service \
+          /etc/systemd/system/etcd.service.d/marmot-compaction.conf
+    rmdir /etc/systemd/system/etcd.service.d 2>/dev/null || true
+fi
+
 systemctl daemon-reload || true
 
 if [ "$1" = "purge" ]; then

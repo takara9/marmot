@@ -99,6 +99,30 @@ sudo systemctl restart marmot
 sudo systemctl status marmot
 ```
 
+### etcd の容量上限と自動メンテナンス
+
+etcd は保存データが既定で 2GB に達すると書き込みを拒否し（NOSPACE アラーム）、marmot が起動できなくなります。これを防ぐため、パッケージのインストール・更新時に次を設定します。
+
+| 項目 | 内容 |
+|------|------|
+| 自動コンパクション | `/etc/systemd/system/etcd.service.d/marmot-compaction.conf` で `ETCD_AUTO_COMPACTION_MODE=revision`、`ETCD_AUTO_COMPACTION_RETENTION=30`（直近 30 リビジョンを保持）を指定 |
+| 自動 defrag | `marmot-etcd-defrag.timer` が週 1 回、ローカルの etcd（`http://127.0.0.1:2379`）に `etcdctl defrag` を実行し、続けて `etcdctl alarm disarm` を実行（ローカルで etcd が稼働していないノードでは何もしない） |
+| スナップショット | etcd の既定値のまま |
+
+- 自動コンパクションを有効にするため、初回の設定時に `etcd.service` を再起動します。再起動中は数秒間 etcd に接続できません。
+- `/etc/default/etcd` や既存の drop-in に `auto-compaction` の設定がある場合、および上記のファイルが既にある場合は、上書きしません。
+- defrag の実行は `systemctl list-timers marmot-etcd-defrag.timer` で確認できます。実行中は、そのノードの etcd が数秒間ブロックされます。
+
+すでに上限に達して marmot が起動できない場合は、手動で回復します。
+
+```bash
+export ETCDCTL_API=3
+EP=http://127.0.0.1:2379
+rev=$(etcdctl --endpoints=$EP endpoint status -w json | python3 -c 'import sys,json;print(json.load(sys.stdin)[0]["Status"]["header"]["revision"])')
+etcdctl --endpoints=$EP compact $((rev-30))
+etcdctl --endpoints=$EP defrag
+etcdctl --endpoints=$EP alarm disarm
+```
 
 ---
 
