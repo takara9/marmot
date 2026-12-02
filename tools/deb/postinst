@@ -362,6 +362,9 @@ ETCD_RESTART_REQUIRED=0
 
 etcd_has_compaction_setting() {
     local f
+    if systemctl cat etcd.service 2>/dev/null | grep -v '^[[:space:]]*#' | grep -qiE 'auto[-_]compaction'; then
+        return 0
+    fi
     for f in /etc/default/etcd "${ETCD_DROPIN_DIR}"/*.conf; do
         [ -f "${f}" ] || continue
         if grep -v '^[[:space:]]*#' "${f}" | grep -qiE 'auto[-_]compaction'; then
