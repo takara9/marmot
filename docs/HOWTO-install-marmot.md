@@ -106,7 +106,7 @@ etcd は保存データが既定で 2GB に達すると書き込みを拒否し�
 | 項目 | 内容 |
 |------|------|
 | 自動コンパクション | `/etc/systemd/system/etcd.service.d/marmot-compaction.conf` で `ETCD_AUTO_COMPACTION_MODE=revision`、`ETCD_AUTO_COMPACTION_RETENTION=30`（直近 30 リビジョンを保持）を指定 |
-| 自動 defrag | `marmot-etcd-defrag.timer` が週 1 回、ローカルの etcd（`http://127.0.0.1:2379`）に `etcdctl defrag` を実行し、続けて `etcdctl alarm disarm` を実行（ローカルで etcd が稼働していないノードでは何もしない） |
+| 自動 defrag | `marmot-etcd-defrag.timer` が週 1 回、ローカルの etcd（`http://127.0.0.1:2379`）に `etcdctl defrag` を実行し、続けて、アラームが NOSPACE のみの場合に限り `etcdctl alarm disarm` を実行（CORRUPT など他のアラームがある場合は解除しない。ローカルで etcd が稼働していないノードでは何もしない） |
 | スナップショット | etcd の既定値のまま |
 
 - 自動コンパクションを有効にするため、初回の設定時に `etcd.service` を再起動します。再起動中は数秒間 etcd に接続できません。

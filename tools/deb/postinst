@@ -397,8 +397,8 @@ After=etcd.service
 Type=oneshot
 ExecCondition=/bin/systemctl is-active --quiet etcd.service
 ExecStart=/usr/bin/etcdctl --endpoints=http://127.0.0.1:2379 --command-timeout=300s defrag
-# 容量上限(NOSPACE)のアラームが出ている場合に解除する。出ていなければ何も起きない。
-ExecStart=/usr/bin/etcdctl --endpoints=http://127.0.0.1:2379 alarm disarm
+# アラームが NOSPACE のみの場合だけ解除する。CORRUPT など他のアラームがある場合は解除しない(disarm は全アラームを解除するため)。
+ExecStart=/bin/sh -c 'a=$$(/usr/bin/etcdctl --endpoints=http://127.0.0.1:2379 alarm list) && [ -n "$$a" ] && ! printf "%%s\\n" "$$a" | grep -qv NOSPACE && exec /usr/bin/etcdctl --endpoints=http://127.0.0.1:2379 alarm disarm || true'
 EOF_DEFRAG_SERVICE
     fi
     if [ ! -e "${ETCD_DEFRAG_TIMER}" ]; then
