@@ -301,8 +301,6 @@ func (s *Server) ApiReplyPing(ctx echo.Context) error {
 // バージョン取得
 func (s *Server) ApiGetVersion(ctx echo.Context) error {
 	slog.Debug("===", "GetVersion() is called", "===")
-	s.Lock.Lock()
-	defer s.Lock.Unlock()
 	// 外部コマンド実行を伴うため、初回のみ取得して以降はキャッシュを返す
 	s.runtimeVersionsOnce.Do(func() {
 		s.runtimeVersions = collectRuntimeVersions(s.Ma)
