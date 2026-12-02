@@ -12,6 +12,9 @@ English: **Just write a YAML file and run `mactl create -f`** — and within min
 
 Chinese: **只需编写 YAML 并执行 `mactl create -f`**，「虚拟服务器」、「虚拟网络」、「存储」，乃至「Kubernetes 集群」、「NLB/ALB」，数分钟内即可在您自己的 Linux 服务器上就绪。
 
+> [!NOTE] 
+> イベント<a href="https://jisaba.sh/">自鯖缶</a>に出展した際に、<a href="https://codezine.jp/article/detail/30513?p=3">CodeZine</a>に取材頂きました。
+
 [![5分で作れる自分専用プライベートクラウド OSS Marmot の紹介](https://img.youtube.com/vi/_Tw939fc54M/hqdefault.jpg)](https://www.youtube.com/watch?v=_Tw939fc54M)
 
 ---
