@@ -17,6 +17,7 @@ import (
 
 	"github.com/labstack/echo/v4"
 	"github.com/takara9/marmot/api"
+	"github.com/takara9/marmot/pkg/buildinfo"
 	"github.com/takara9/marmot/pkg/db"
 	"github.com/takara9/marmot/pkg/virt"
 )
@@ -39,6 +40,9 @@ type Server struct {
 	Ma            *Marmot
 	cleanupCancel context.CancelFunc
 	cleanupDone   chan struct{}
+
+	runtimeVersionsOnce sync.Once
+	runtimeVersions     runtimeVersions
 
 	// KubernetesEngineKubeconfigProvider は system:masters 権限の管理者kubeconfigを
 	// 組み立てる関数。pkg/controller から pkg/marmotd への依存(import cycle)を避けるため、
@@ -299,7 +303,20 @@ func (s *Server) ApiGetVersion(ctx echo.Context) error {
 	slog.Debug("===", "GetVersion() is called", "===")
 	s.Lock.Lock()
 	defer s.Lock.Unlock()
+	// 外部コマンド実行を伴うため、初回のみ取得して以降はキャッシュを返す
+	s.runtimeVersionsOnce.Do(func() {
+		s.runtimeVersions = collectRuntimeVersions(s.Ma)
+	})
+
 	var v api.Version
 	v.ServerVersion = &Version
+	build := buildinfo.Get()
+	v.ServerBuild = &build
+	apiVersion := buildinfo.APIVersion
+	v.ApiVersion = &apiVersion
+	v.EtcdVersion = nonEmptyPtr(s.runtimeVersions.Etcd)
+	v.LibvirtVersion = nonEmptyPtr(s.runtimeVersions.Libvirt)
+	v.OvsVersion = nonEmptyPtr(s.runtimeVersions.OVS)
+	v.OvnVersion = nonEmptyPtr(s.runtimeVersions.OVN)
 	return ctx.JSON(http.StatusOK, v)
 }

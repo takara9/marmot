@@ -5,10 +5,12 @@ all:	$(PROGRAM)
 TAG := $(shell cat ../../TAG)
 BINDIR = ../../dist/marmot-v$(TAG)
 
+include ../../buildinfo.mk
+
 $(PROGRAM): $(%.go)
 	echo $(BINDIR)
 	mkdir -p $(BINDIR)
-	go build -o $(BINDIR)/$@ $^
+	go build -ldflags "$(BUILD_LDFLAGS)" -o $(BINDIR)/$@ $^
 
 .PHONY:	clean
 clean:

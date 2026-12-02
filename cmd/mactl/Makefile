@@ -10,10 +10,12 @@ TAG := $(shell cat ../../TAG)
 BINDIR = ../../dist/marmot-v$(TAG)
 TESTBINDIR = bin
 
+include ../../buildinfo.mk
+
 $(PROGRAM): $(%.go)
 	echo $(BINDIR)
 	mkdir -p $(BINDIR)
-	$(GO) build -o $(BINDIR)/$@ $^
+	$(GO) build -ldflags "$(BUILD_LDFLAGS)" -o $(BINDIR)/$@ $^
 
 .PHONY:	mactl-test
 mactl-test: $(%.go)

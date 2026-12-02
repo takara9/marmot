@@ -2082,6 +2082,35 @@ components:
           type: string
         clientVersion:
           type: string
+        serverBuild:
+          $ref: "#/components/schemas/BuildInfo"
+        clientBuild:
+          $ref: "#/components/schemas/BuildInfo"
+        apiVersion:
+          type: string
+        etcdVersion:
+          type: string
+        libvirtVersion:
+          type: string
+        ovsVersion:
+          type: string
+        ovnVersion:
+          type: string
+    BuildInfo:
+      type: object
+      properties:
+        buildNumber:
+          type: string
+        commit:
+          type: string
+        buildDate:
+          type: string
+        goVersion:
+          type: string
+        os:
+          type: string
+        arch:
+          type: string
     ClusterInfo:
       type: object
       required:
