@@ -185,6 +185,7 @@ func (c *serverController) serverControllerLoop() {
 
 	clusterHasNodes := true
 	statuses, err := c.marmot.Db.GetAllHostStatus()
+	hostStatusErr := err
 	if err != nil {
 		slog.Warn("GetAllHostStatus() failed; クラスタノード存在確認をスキップ", "err", err)
 	} else {
@@ -260,6 +261,22 @@ func (c *serverController) serverControllerLoop() {
 		switch spec.Status.StatusCode {
 		case db.SERVER_PENDING:
 			slog.Debug("生成待ち状態のサーバー検出", "SERVER", api.ServerID(spec))
+			if spec.Spec.CpuModel != nil && strings.TrimSpace(*spec.Spec.CpuModel) != "" {
+				wantCPU := strings.TrimSpace(*spec.Spec.CpuModel)
+				if hostStatusErr != nil {
+					slog.Warn("ホストステータス未取得のため CPU モデル検証できず PENDING のまま待機", "serverId", api.ServerID(spec), "cpuModel", wantCPU)
+					continue
+				}
+				targetNode := strings.TrimSpace(*spec.Metadata.NodeName)
+				if !strings.EqualFold(nodeCPUModel(statuses, targetNode), wantCPU) {
+					msg := "割当ノード " + targetNode + " の CPU モデルが spec.cpuModel=" + wantCPU + " と一致しません"
+					slog.Warn("割当ノードの CPU モデルが cpuModel と一致しないサーバーを ERROR に更新", "serverId", api.ServerID(spec), "nodeName", targetNode, "cpuModel", wantCPU)
+					if _, dbErr := c.marmot.Db.UpdateServerStatusIfCode(api.ServerID(spec), db.SERVER_PENDING, db.SERVER_ERROR, msg); dbErr != nil {
+						slog.Error("UpdateServerStatus() failed", "serverId", api.ServerID(spec), "err", dbErr)
+					}
+					continue
+				}
+			}
 			claimed, dbErr := c.marmot.Db.UpdateServerStatusIfCode(api.ServerID(spec), db.SERVER_PENDING, db.SERVER_PROVISIONING, "")
 			if dbErr != nil {
 				slog.Error("UpdateServerStatus() failed", "serverId", api.ServerID(spec), "err", dbErr)
