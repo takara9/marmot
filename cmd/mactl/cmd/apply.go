@@ -153,6 +153,10 @@ func applyServer(manifest map[string]interface{}) error {
 		// マニフェスト由来の薄いNIC情報(networkname等のみ)を既存のNIC情報で置き換える(issue #726)
 		preserveExistingNetworkInterfaceOnApply(existingServer, server)
 
+		// spec.cpuModel は配置の指定で、作成後の変更は反映しない
+		if ignoreCPUModelChangeOnApply(existingServer, server) {
+			fmt.Fprintf(os.Stderr, "Warning: spec.cpuModel of server %s cannot be changed; the change is ignored\n", existingServer.Metadata.Name)
+		}
 		// 更新
 		api.SetServerID(server, existingId)
 		byteBody, _, err = m.UpdateServerById(existingId, *server)
@@ -553,6 +557,23 @@ func validateServerApplyForbiddenChanges(existing api.Server, desired api.Server
 	}
 
 	return nil
+}
+
+// ignoreCPUModelChangeOnApply は、既存サーバーと異なる spec.cpuModel が指定されている場合に、
+// その指定を送信対象から外す(既存値は更新時にそのまま保持される)。外した場合は true を返す。
+func ignoreCPUModelChangeOnApply(existing api.Server, desired *api.Server) bool {
+	if desired == nil || desired.Spec.CpuModel == nil {
+		return false
+	}
+	existingModel := ""
+	if existing.Spec.CpuModel != nil {
+		existingModel = strings.TrimSpace(*existing.Spec.CpuModel)
+	}
+	if strings.TrimSpace(*desired.Spec.CpuModel) == existingModel {
+		return false
+	}
+	desired.Spec.CpuModel = nil
+	return true
 }
 
 // preserveExistingNetworkInterfaceOnApply は、validateServerApplyForbiddenChanges を

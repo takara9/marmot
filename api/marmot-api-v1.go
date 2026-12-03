@@ -275,7 +275,18 @@ type HostAllocation struct {
 
 // HostCapacity defines model for HostCapacity.
 type HostCapacity struct {
-	CpuCores          *int      `json:"cpuCores,omitempty" yaml:"cpuCores,omitempty"`
+	// BogoMips BogoMIPS value of the CPU.
+	BogoMips *float64 `json:"bogoMips,omitempty" yaml:"bogoMips,omitempty"`
+	CpuCores *int     `json:"cpuCores,omitempty" yaml:"cpuCores,omitempty"`
+
+	// CpuMaxMHz Maximum CPU frequency in MHz. Omitted when cpufreq is unavailable.
+	CpuMaxMHz *float64 `json:"cpuMaxMHz,omitempty" yaml:"cpuMaxMHz,omitempty"`
+
+	// CpuMinMHz Minimum CPU frequency in MHz. Omitted when cpufreq is unavailable.
+	CpuMinMHz *float64 `json:"cpuMinMHz,omitempty" yaml:"cpuMinMHz,omitempty"`
+
+	// CpuModel CPU model name of the node (e.g. "AMD Ryzen 5 3600 6-Core Processor"). Collected from /proc/cpuinfo.
+	CpuModel          *string   `json:"cpuModel,omitempty" yaml:"cpuModel,omitempty"`
 	DiskCapacityGB    *int      `json:"diskCapacityGB,omitempty" yaml:"diskCapacityGB,omitempty"`
 	DiskCount         *int      `json:"diskCount,omitempty" yaml:"diskCount,omitempty"`
 	MemoryMB          *int      `json:"memoryMB,omitempty" yaml:"memoryMB,omitempty"`
@@ -592,10 +603,13 @@ type ServerAnsiblePull struct {
 
 // ServerSpec defines model for ServerSpec.
 type ServerSpec struct {
-	Ansible          *ServerAnsible      `json:"ansible,omitempty" yaml:"ansible,omitempty"`
-	Auth             *Auth               `json:"auth,omitempty" yaml:"auth,omitempty"`
-	BootVolume       *Volume             `json:"bootVolume,omitempty" yaml:"bootVolume,omitempty"`
-	Cpu              *int                `json:"cpu,omitempty" yaml:"cpu,omitempty"`
+	Ansible    *ServerAnsible `json:"ansible,omitempty" yaml:"ansible,omitempty"`
+	Auth       *Auth          `json:"auth,omitempty" yaml:"auth,omitempty"`
+	BootVolume *Volume        `json:"bootVolume,omitempty" yaml:"bootVolume,omitempty"`
+	Cpu        *int           `json:"cpu,omitempty" yaml:"cpu,omitempty"`
+
+	// CpuModel When set, the server is scheduled only on nodes whose CPU model matches (case-insensitive, exact match). The server stays PENDING while no node matches.
+	CpuModel         *string             `json:"cpuModel,omitempty" yaml:"cpuModel,omitempty"`
 	Memory           *int                `json:"memory,omitempty" yaml:"memory,omitempty"`
 	MmImage          *string             `json:"mmImage,omitempty" yaml:"mmImage,omitempty"`
 	NetworkInterface *[]NetworkInterface `json:"networkInterface,omitempty" yaml:"networkInterface,omitempty"`
