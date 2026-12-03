@@ -264,7 +264,7 @@ func ApplyServerDefaults(server *api.Server) {
 	for i := range *server.Spec.Storage {
 		vol := &(*server.Spec.Storage)[i]
 		if vol.Spec.Type == nil || strings.TrimSpace(*vol.Spec.Type) == "" {
-			vol.Spec.Type = util.StringPtr("qcow2")
+			vol.Spec.Type = util.StringPtr(defaultVolumeType(vol.Spec.StorageClass))
 		}
 		if vol.Spec.Kind == nil || strings.TrimSpace(*vol.Spec.Kind) == "" {
 			vol.Spec.Kind = util.StringPtr("data")
@@ -272,15 +272,24 @@ func ApplyServerDefaults(server *api.Server) {
 	}
 }
 
+// defaultVolumeType は spec.type が未指定のときの既定値を返す。
+// storageClass が指定されている場合は lvm、それ以外は qcow2。
+func defaultVolumeType(storageClass *string) string {
+	if storageClass != nil && strings.TrimSpace(*storageClass) != "" {
+		return "lvm"
+	}
+	return "qcow2"
+}
+
 // ApplyVolumeDefaults は volume.spec の既定値を補完する。
-// spec.type が未指定なら qcow2、spec.kind が未指定なら data を設定する。
+// spec.type が未指定なら qcow2（storageClass 指定時は lvm）、spec.kind が未指定なら data を設定する。
 func ApplyVolumeDefaults(volume *api.Volume) {
 	if volume == nil {
 		return
 	}
 
 	if volume.Spec.Type == nil || strings.TrimSpace(*volume.Spec.Type) == "" {
-		volume.Spec.Type = util.StringPtr("qcow2")
+		volume.Spec.Type = util.StringPtr(defaultVolumeType(volume.Spec.StorageClass))
 	}
 	if volume.Spec.Kind == nil || strings.TrimSpace(*volume.Spec.Kind) == "" {
 		volume.Spec.Kind = util.StringPtr("data")

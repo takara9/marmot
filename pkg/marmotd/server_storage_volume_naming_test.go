@@ -104,6 +104,19 @@ func TestNormalizeNewStorageVolumeRequest(t *testing.T) {
 		}
 	})
 
+	t.Run("defaults type to lvm when storageClass is set", func(t *testing.T) {
+		size := 10
+		class := "fast"
+		disk := api.Volume{Spec: api.VolSpec{Size: &size, StorageClass: &class}}
+		got, err := normalizeNewStorageVolumeRequest(disk, 0)
+		if err != nil {
+			t.Fatalf("normalizeNewStorageVolumeRequest() unexpected error: %v", err)
+		}
+		if got.Spec.Type == nil || *got.Spec.Type != "lvm" {
+			t.Fatalf("normalizeNewStorageVolumeRequest() type = %v, want lvm", got.Spec.Type)
+		}
+	})
+
 	t.Run("rejects missing size for data volume", func(t *testing.T) {
 		disk := api.Volume{}
 		if _, err := normalizeNewStorageVolumeRequest(disk, 2); err == nil {

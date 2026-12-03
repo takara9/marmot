@@ -120,6 +120,12 @@ func (d *Database) createVolumeOnDB2(inputVol api.Volume, initialStatus int) (*a
 		}
 	}
 
+	// storageClass 指定時の type と Volume Group を決定する
+	if err := applyStorageClassToVolumeSpec(&volume.Spec); err != nil {
+		slog.Error("invalid storageClass", "err", err, "storageClass", util.OrDefault(volume.Spec.StorageClass, ""))
+		return nil, err
+	}
+
 	// ボリュームタイプのデフォルト値を設定し、パスを決定する
 	if volume.Spec.Type == nil || strings.TrimSpace(*volume.Spec.Type) == "" {
 		volume.Spec.Type = util.StringPtr("qcow2")
@@ -175,6 +181,62 @@ func normalizeVolumeSpecTypeAlias(spec *api.VolSpec) {
 	}
 }
 
+// CheckStorageClassAllowed は、storage_classes_enabled が false のときに、
+// ceph 以外のボリュームへ storageClass が指定された要求を ErrInvalidStorageClass で拒否する。
+// type=ceph の storageClass は Ceph のプール選択に使うため、常に許可する。
+func CheckStorageClassAllowed(spec *api.VolSpec) error {
+	if spec == nil || spec.StorageClass == nil {
+		return nil
+	}
+	class := strings.TrimSpace(*spec.StorageClass)
+	if class == "" || StorageClassesEnabled() {
+		return nil
+	}
+	if spec.Type != nil && strings.TrimSpace(*spec.Type) == "ceph" {
+		return nil
+	}
+	return fmt.Errorf("%w: storageClass %q is specified but storage_classes_enabled is false", ErrInvalidStorageClass, class)
+}
+
+// applyStorageClassToVolumeSpec は、storageClass が指定された LVM データボリュームについて、
+// type の補完と、storage_classes に定義されたクラスかどうかの検証を行う。
+// type=ceph の storageClass は Ceph のプール選択に使うため、ここでは何もしない。
+func applyStorageClassToVolumeSpec(spec *api.VolSpec) error {
+	if spec == nil || spec.StorageClass == nil {
+		return nil
+	}
+	class := strings.TrimSpace(*spec.StorageClass)
+	if class == "" {
+		return nil
+	}
+	if err := CheckStorageClassAllowed(spec); err != nil {
+		return err
+	}
+
+	volType := ""
+	if spec.Type != nil {
+		volType = strings.TrimSpace(*spec.Type)
+	}
+	switch volType {
+	case "":
+		spec.Type = util.StringPtr("lvm")
+	case "lvm":
+	case "ceph":
+		return nil
+	default:
+		return fmt.Errorf("%w: storageClass %q cannot be used with type %q", ErrInvalidStorageClass, class, volType)
+	}
+
+	if spec.Kind != nil && strings.TrimSpace(*spec.Kind) == "os" {
+		return fmt.Errorf("%w: storageClass %q cannot be used with an os volume", ErrInvalidStorageClass, class)
+	}
+	if _, ok := volumeGroupForStorageClass(class); !ok {
+		return fmt.Errorf("%w: storageClass %q is not defined in storage_classes", ErrInvalidStorageClass, class)
+	}
+	spec.StorageClass = util.StringPtr(class)
+	return nil
+}
+
 func configureLVMVolumeSpec(spec *api.VolSpec, volumeID string) {
 	if spec == nil {
 		return
@@ -189,6 +251,11 @@ func configureLVMVolumeSpec(spec *api.VolSpec, volumeID string) {
 	}
 
 	volumeGroup := defaultDataVolumeGroup()
+	if spec.StorageClass != nil {
+		if vg, ok := volumeGroupForStorageClass(*spec.StorageClass); ok {
+			volumeGroup = vg
+		}
+	}
 	spec.Path = util.StringPtr(fmt.Sprintf("/dev/%s/datalv-%s", volumeGroup, volumeID))
 	spec.LogicalVolume = util.StringPtr(fmt.Sprintf("datalv-%s", volumeID))
 	spec.VolumeGroup = util.StringPtr(volumeGroup)

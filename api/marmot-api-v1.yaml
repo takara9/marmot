@@ -2197,7 +2197,7 @@ components:
           description: Volume backend type. Supports qcow2, lvm, ceph.
         storageClass:
           type: string
-          description: Storage classification key. Used for ceph pool selection.
+          description: Storage classification key. For ceph volumes it selects the ceph pool. For lvm data volumes it selects the volume group defined in storage_classes of marmotd.json; when type is omitted, lvm is assumed.
         kind:
           type: string
         iscsi:

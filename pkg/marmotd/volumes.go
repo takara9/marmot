@@ -594,6 +594,15 @@ func (m *Marmot) RemoveVolume(id string) error {
 		}
 	case "ceph":
 		cfg := runtimeCephConfig()
+		pool, image, err := resolveCephDeleteTarget(vol, cfg)
+		if errors.Is(err, ErrCephVolumeNotProvisioned) {
+			// Ceph 上に実体が無いため、DB のレコード削除のみ行う
+			slog.Warn("providerVolumeId が未記録のため Ceph の削除をスキップ", "volId", id)
+			return nil
+		}
+		if err != nil {
+			return err
+		}
 		if !CurrentConfig().CephEnabled {
 			return fmt.Errorf("ceph is disabled")
 		}
@@ -607,10 +616,6 @@ func (m *Marmot) RemoveVolume(id string) error {
 			}
 		}()
 
-		pool, image, err := resolveCephDeleteTarget(vol, cfg)
-		if err != nil {
-			return err
-		}
 		timeout := CurrentConfig().CephVolumeOperationTimeout()
 		ctx, cancel := newCephVolumeOperationContext()
 		defer cancel()

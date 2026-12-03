@@ -169,7 +169,7 @@ var _ = Describe("Ceph integration helpers", Ordered, func() {
 		Expect(image).To(Equal("stored-image"))
 	})
 
-	It("returns an error when providerVolumeId is missing for ceph delete target", func() {
+	It("reports ErrCephVolumeNotProvisioned when providerVolumeId is missing for ceph delete target", func() {
 		vol := api.Volume{
 			Spec: api.VolSpec{
 				Type: util.StringPtr("ceph"),
@@ -181,8 +181,7 @@ var _ = Describe("Ceph integration helpers", Ordered, func() {
 		cfg := runtimeCephConfig()
 
 		_, _, err := resolveCephDeleteTarget(vol, cfg)
-		Expect(err).To(HaveOccurred())
-		Expect(err.Error()).To(ContainSubstring("ceph providerVolumeId is required for delete"))
+		Expect(err).To(MatchError(ErrCephVolumeNotProvisioned))
 	})
 
 	It("returns an error when ceph providerVolumeId is invalid", func() {

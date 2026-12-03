@@ -215,6 +215,22 @@ spec:
 			}).NotTo(Panic())
 		})
 
+		It("defaults storage type to lvm only when storageClass is set", func() {
+			server := &api.Server{
+				Spec: api.ServerSpec{
+					Storage: &[]api.Volume{
+						{Spec: api.VolSpec{StorageClass: util.StringPtr("fast")}},
+						{Spec: api.VolSpec{}},
+					},
+				},
+			}
+
+			ApplyServerDefaults(server)
+
+			Expect(*(*server.Spec.Storage)[0].Spec.Type).To(Equal("lvm"))
+			Expect(*(*server.Spec.Storage)[1].Spec.Type).To(Equal("qcow2"))
+		})
+
 		It("copies spec.mmImage into spec.osVariant", func() {
 			server := &api.Server{
 				Spec: api.ServerSpec{
