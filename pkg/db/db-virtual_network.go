@@ -37,6 +37,9 @@ const (
 // ErrNoHeadCandidate は、head の所有を引き継げる follower ネットワークが無いことを示す。
 var ErrNoHeadCandidate = errors.New("no follower network can take over the head role")
 
+// ErrHeadDeletionRequested は、head ネットワークに削除要求が設定済みで、引き継げないことを示す。
+var ErrHeadDeletionRequested = errors.New("head network has a pending deletion request")
+
 var NetworkStatus = map[int]string{
 	0: "PENDING",
 	1: "PROVISIONING",
@@ -637,7 +640,7 @@ type networkRecord struct {
 // 構築済み(ACTIVE)の follower ネットワークを持つノード(優先順)へ移し、そのノードを返す。
 // head オブジェクトとその IPAM は保持したまま nodeName だけを付け替え、引き継ぐノードの follower は削除する。
 // これらは1つの etcd トランザクションで反映するため、head が重複したり不在になったりする中間状態は生じない。
-// 引き継げるノードが無ければ ErrNoHeadCandidate を返す。
+// 引き継げるノードが無ければ ErrNoHeadCandidate、head に削除要求が設定済みなら ErrHeadDeletionRequested を返す。
 func (d *Database) HandOverNetworkHead(headID string, candidateNodes []string) (string, error) {
 	for attempt := 0; attempt < 3; attempt++ {
 		node, err := d.handOverNetworkHeadOnce(headID, candidateNodes)
@@ -658,6 +661,9 @@ func (d *Database) handOverNetworkHeadOnce(headID string, candidateNodes []strin
 	normalizeVirtualNetworkID(&head, headKey)
 	if head.Metadata.Labels != nil && GetNetworkSyncRole(*head.Metadata.Labels) == "follower" {
 		return "", fmt.Errorf("network %s is not a head network", headID)
+	}
+	if head.Status != nil && head.Status.DeletionTimeStamp != nil {
+		return "", fmt.Errorf("network %s: %w", headID, ErrHeadDeletionRequested)
 	}
 
 	resp, err := d.GetByPrefix(NetworkPrefix + "/")

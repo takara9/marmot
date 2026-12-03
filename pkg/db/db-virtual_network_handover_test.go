@@ -75,6 +75,23 @@ var _ = Describe("ネットワーク head の引き継ぎ", Ordered, func() {
 		Expect(err).To(MatchError(db.ErrNoHeadCandidate))
 	})
 
+	It("削除要求済みの head は ErrHeadDeletionRequested で拒否し、何も変更しない", func() {
+		id := api.VirtualNetworkID(head)
+		latest, err := v.GetVirtualNetworkById(id)
+		Expect(err).NotTo(HaveOccurred())
+		latest.Status.DeletionTimeStamp = util.TimePtr(time.Now())
+		Expect(v.UpdateVirtualNetworkById(id, latest)).To(Succeed())
+
+		_, err = v.HandOverNetworkHead(id, []string{"node-c"})
+		Expect(err).To(MatchError(db.ErrHeadDeletionRequested))
+
+		got, err := v.GetVirtualNetworkById(id)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(*got.Metadata.NodeName).To(Equal("node-a"))
+		_, err = v.GetVirtualNetworkById(followerC)
+		Expect(err).NotTo(HaveOccurred())
+	})
+
 	It("ACTIVE の follower に head を移し、その follower は削除する", func() {
 		node, err := v.HandOverNetworkHead(api.VirtualNetworkID(head), []string{"node-b", "node-c"})
 		Expect(err).NotTo(HaveOccurred())
