@@ -133,7 +133,7 @@ func (c *schedulerController) schedulerControllerLoop() {
 			} else if cpuModel != "" && !strings.EqualFold(nodeCPUModel(statuses, assignedNode), cpuModel) {
 				msg := "metadata.nodeName=" + assignedNode + " の CPU モデルが spec.cpuModel=" + cpuModel + " と一致しません"
 				slog.Warn("nodeName の CPU モデルが cpuModel と一致しないサーバーを ERROR に更新", "serverId", api.ServerID(server), "nodeName", assignedNode, "cpuModel", cpuModel)
-				if dbErr := c.marmot.Db.UpdateServerStatus(api.ServerID(server), db.SERVER_ERROR, msg); dbErr != nil {
+				if _, dbErr := c.marmot.Db.UpdateServerStatusIfCode(api.ServerID(server), db.SERVER_PENDING, db.SERVER_ERROR, msg); dbErr != nil {
 					slog.Error("UpdateServerStatus() failed", "serverId", api.ServerID(server), "err", dbErr)
 				}
 			}
