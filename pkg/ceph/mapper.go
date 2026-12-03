@@ -77,7 +77,7 @@ func EffectivePoolByClass(poolByClass map[string]string) map[string]string {
 	effective := make(map[string]string)
 	for class, pool := range normalizeConfig(Config{PoolByClass: poolByClass}).PoolByClass {
 		key := normalizeStorageClass(class)
-		if ValidateStorageClass(key) != nil || strings.TrimSpace(pool) == "" {
+		if class != key || ValidateStorageClass(key) != nil || strings.TrimSpace(pool) == "" {
 			continue
 		}
 		effective[key] = strings.TrimSpace(pool)
