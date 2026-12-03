@@ -18,7 +18,7 @@
   "storage_classes": [
     {
       "name": "high-class",
-      "volume_group": "hi-speed-lv"
+      "volume_group": "hi-speed-vg"
     },
     {
       "name": "standard",
@@ -26,7 +26,7 @@
     },
     {
       "name": "low-class",
-      "volume_group": "low-speed-lv"
+      "volume_group": "low-speed-vg"
     }
   ],
   "deletion_delay_seconds": 10,

@@ -39,7 +39,7 @@ var getAllResourceNames = []string{
 var getCmd = &cobra.Command{
 	Use:   "get [RESOURCE [NAME]]",
 	Short: "Get resource(s) of a specific type",
-	Long:  `Get resource(s) (server/srv, image/img, volume/vol, network/net, gateway/gw, vpngateway/vpngw, applicationloadbalancer/alb, networkloadbalancer/nlb, kubernetesengine/mke, all). If NAME is provided, show only that resource. Otherwise, list all resources. RESOURCE supports comma-separated values such as "srv,net". "all" lists every resource type (text output only) and can be narrowed with -l key=value. With -f, process manifest(s) and query by metadata.name for each document.`,
+	Long:  `Get resource(s) (server/srv, image/img, volume/vol, network/net, gateway/gw, vpngateway/vpngw, applicationloadbalancer/alb, networkloadbalancer/nlb, kubernetesengine/mke, storageclass/sc, all). If NAME is provided, show only that resource. Otherwise, list all resources. RESOURCE supports comma-separated values such as "srv,net". "all" lists every resource type (text output only) and can be narrowed with -l key=value. With -f, process manifest(s) and query by metadata.name for each document.`,
 	Args:  cobra.ArbitraryArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if strings.TrimSpace(getManifestFile) != "" {
@@ -195,6 +195,8 @@ func getResourceByTypeAndName(resourceName string, resourceSpec string) error {
 		return getNetworkLoadBalancerResources(resourceSpec)
 	case "kubernetesengine":
 		return getKubernetesEngineResources(resourceSpec)
+	case "storageclass":
+		return getStorageClassResources(resourceSpec)
 	default:
 		return fmt.Errorf("unknown resource type: %s", resourceName)
 	}
@@ -1454,6 +1456,75 @@ func firstMapKey(m map[string]struct{}) string {
 		return k
 	}
 	return "-"
+}
+
+func getStorageClassResources(name string) error {
+	listFn := func() error {
+		m, err := getClientConfig()
+		if err != nil {
+			return fmt.Errorf("failed to get client config: %w", err)
+		}
+
+		list, _, err := m.ListStorageClasses()
+		if err != nil {
+			return fmt.Errorf("failed to list storage classes: %w", err)
+		}
+
+		var classes []api.StorageClass
+		if err := json.Unmarshal(list, &classes); err != nil {
+			return fmt.Errorf("failed to parse storage classes: %w", err)
+		}
+
+		if name != "" {
+			filtered := make([]api.StorageClass, 0, 1)
+			for _, c := range classes {
+				if c.Name == name {
+					filtered = append(filtered, c)
+				}
+			}
+			if len(filtered) == 0 {
+				fmt.Printf("no storage class found with name %q\n", name)
+				return nil
+			}
+			classes = filtered
+		}
+
+		return outputStorageClasses(classes)
+	}
+
+	return runList(listFn)
+}
+
+func outputStorageClasses(classes []api.StorageClass) error {
+	switch outputStyle {
+	case "text":
+		if len(classes) == 0 {
+			fmt.Println("No resources found")
+			return nil
+		}
+		fmt.Printf("%-20s  %-5s  %-20s  %s\n", "NAME", "TYPE", "VOLUME-GROUP", "POOL")
+		fmt.Printf("%-20s  %-5s  %-20s  %s\n", "----", "----", "------------", "----")
+		for _, c := range classes {
+			fmt.Printf("%-20s  %-5s  %-20s  %s\n", c.Name, c.Type, strOrDash(c.VolumeGroup), strOrDash(c.Pool))
+		}
+		return nil
+
+	case "json":
+		data, _ := json.Marshal(classes)
+		fmt.Println(string(data))
+		return nil
+
+	case "yaml":
+		data, err := yaml.Marshal(classes)
+		if err != nil {
+			return fmt.Errorf("failed to marshal storage classes to YAML: %w", err)
+		}
+		fmt.Print(string(data))
+		return nil
+
+	default:
+		return fmt.Errorf("output style must be text/json/yaml")
+	}
 }
 
 func outputVolumes(volumes []api.Volume) error {

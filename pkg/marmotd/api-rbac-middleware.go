@@ -40,11 +40,12 @@ func rbacOperationMiddlewares(s *Server) map[string][]echo.MiddlewareFunc {
 		"apiConsoleServerById":               {Resource: "Server", Verb: "read"},
 		"apiConsoleGraphicalServerById":      {Resource: "Server", Verb: "read"},
 
-		"apiListVolumes":      {Resource: "Volume", Verb: "read"},
-		"apiCreateVolume":     {Resource: "Volume", Verb: "create"},
-		"apiShowVolumeById":   {Resource: "Volume", Verb: "read"},
-		"apiUpdateVolumeById": {Resource: "Volume", Verb: "update"},
-		"apiDeleteVolumeById": {Resource: "Volume", Verb: "delete"},
+		"apiListVolumes":        {Resource: "Volume", Verb: "read"},
+		"apiListStorageClasses": {Resource: "Volume", Verb: "read"},
+		"apiCreateVolume":       {Resource: "Volume", Verb: "create"},
+		"apiShowVolumeById":     {Resource: "Volume", Verb: "read"},
+		"apiUpdateVolumeById":   {Resource: "Volume", Verb: "update"},
+		"apiDeleteVolumeById":   {Resource: "Volume", Verb: "delete"},
 
 		"apiGetNetworks":             {Resource: "Network", Verb: "read"},
 		"apiCreateNetwork":           {Resource: "Network", Verb: "create"},

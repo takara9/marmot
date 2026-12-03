@@ -560,6 +560,22 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ReplyMessage"
+  /storage-class:
+    get:
+      summary: "List enabled storage classes"
+      description: Returns the enabled storage classes. LVM classes come from storage_classes of marmotd.json (only when storage_classes_enabled is true) and ceph classes from ceph_pool_by_class (only when ceph_enabled is true).
+      operationId: apiListStorageClasses
+      tags:
+        - storage
+      responses:
+        "200":
+          description: List of enabled storage classes
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/StorageClass"
   /volume:
     post:
       summary: "Create Volume"
@@ -2073,6 +2089,27 @@ components:
         ping:
           type: string
           example: pong
+    StorageClass:
+      type: object
+      required:
+        - name
+        - type
+      properties:
+        name:
+          type: string
+          description: Storage class name specified in spec.storageClass of a volume.
+        type:
+          type: string
+          enum:
+            - lvm
+            - ceph
+          description: Volume backend type the storage class applies to.
+        volumeGroup:
+          type: string
+          description: LVM volume group used by the storage class. Set only when type is lvm.
+        pool:
+          type: string
+          description: Ceph pool used by the storage class. Set only when type is ceph.
     Version:
       type: object
       required:

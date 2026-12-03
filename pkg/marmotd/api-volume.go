@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -158,6 +159,30 @@ func (s *Server) ApiListVolumes(ctx echo.Context) error {
 	vols = append(vols, vols2...)
 
 	return ctx.JSON(http.StatusOK, vols)
+}
+
+// 有効なストレージクラスの一覧を取得 implements api.ServerInterface.
+// LVM は storage_classes_enabled が true のとき、Ceph は ceph_enabled が true のときだけ含める。
+func (s *Server) ApiListStorageClasses(ctx echo.Context) error {
+	slog.Debug("===", "ApiListStorageClasses() is called", "===")
+	cfg := CurrentConfig()
+	classes := make([]api.StorageClass, 0, len(cfg.StorageClasses)+len(cfg.CephPoolByClass))
+	if cfg.StorageClassesEnabled {
+		for _, entry := range cfg.StorageClasses {
+			classes = append(classes, api.StorageClass{Name: entry.Name, Type: api.Lvm, VolumeGroup: util.StringPtr(entry.VolumeGroup)})
+		}
+	}
+	if cfg.CephEnabled {
+		names := make([]string, 0, len(cfg.CephPoolByClass))
+		for name := range cfg.CephPoolByClass {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			classes = append(classes, api.StorageClass{Name: name, Type: api.Ceph, Pool: util.StringPtr(cfg.CephPoolByClass[name])})
+		}
+	}
+	return ctx.JSON(http.StatusOK, classes)
 }
 
 // IDを指定してボリュームの詳細を取得 implements api.ServerInterface.
