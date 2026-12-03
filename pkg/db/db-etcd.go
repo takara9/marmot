@@ -81,6 +81,26 @@ var storageClassVolumeGroups = struct {
 	m: map[string]string{},
 }
 
+// storageClassesEnabled は、marmotd.json の storage_classes_enabled を保持する。false の間は storageClass を受け付けない。
+var storageClassesEnabled = struct {
+	mu      sync.RWMutex
+	enabled bool
+}{}
+
+// SetStorageClassesEnabled は、marmotd.json の storage_classes_enabled を反映する。
+func SetStorageClassesEnabled(enabled bool) {
+	storageClassesEnabled.mu.Lock()
+	storageClassesEnabled.enabled = enabled
+	storageClassesEnabled.mu.Unlock()
+}
+
+// StorageClassesEnabled は、LVM ストレージクラスの機能が有効かどうかを返す。
+func StorageClassesEnabled() bool {
+	storageClassesEnabled.mu.RLock()
+	defer storageClassesEnabled.mu.RUnlock()
+	return storageClassesEnabled.enabled
+}
+
 // SetStorageClassVolumeGroups は、marmotd.json の storage_classes を反映する。
 func SetStorageClassVolumeGroups(classes map[string]string) {
 	copied := make(map[string]string, len(classes))

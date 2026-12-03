@@ -52,7 +52,8 @@ sudo vi /etc/marmot/marmotd.json
 | `session_idle_timeout` | ログインセッションのアイドルタイムアウト（`m`/`h`/`d`） | `1h` |
 | `os_volume_group` | OS ボリューム用 LVM VG 名 | `vg1` |
 | `data_volume_group` | データボリューム用 LVM VG 名 | `vg2` |
-| `storage_classes` | LVM ストレージクラスの定義（`name` と `volume_group` の配列）。Volume の `storageClass` から Volume Group を選ぶ | `[]` |
+| `storage_classes_enabled` | LVM ストレージクラス機能の有効/無効。`false` の間は `storage_classes` を読み取らない | `false` |
+| `storage_classes` | LVM ストレージクラスの定義（`name` と `volume_group` の配列）。`storage_classes_enabled` が `true` のときだけ有効。Volume の `storageClass` から Volume Group を選ぶ | `[]` |
 | `default_underlay_interface` | アンダーレイ NIC 名（Geneve 等で使用） | `""` |
 | `tls_cert_file` | HTTPS 用証明書ファイル（未設定なら HTTP） | `""` |
 | `tls_key_file` | HTTPS 用秘密鍵ファイル（未設定なら HTTP） | `""` |
@@ -88,7 +89,8 @@ sudo vi /etc/marmot/marmotd.json
 - VM からホスト DNS を直接参照させる構成や、複数ノード構成では、各ノードの到達可能な IP アドレスに変更してください。
 - `dns_client_allow_cidrs` は、外部 DNS へのフォワードを許可するクライアントネットワークを明示する用途です。空の場合は upstream 転送を制限します。
 - `storage_classes` は、NVMe・SSD・HDD や、LVM のミラー・ストライプなど、性質の異なる Volume Group を名前で使い分けるための定義です。
-  - 設定例: `"storage_classes": [{"name": "fast-nvme", "volume_group": "vg-nvme"}, {"name": "mirror", "volume_group": "vg-mirror"}]`
+  - `storage_classes_enabled` を `true` にしたときだけ有効になります。`false`（省略時）の間は `storage_classes` を読み取らず（定義の検証も行いません）、`type: ceph` 以外のボリュームに `storageClass` を指定した Volume / Server の作成要求はエラー（HTTP 400）になります。`type: ceph` の `storageClass` は従来どおり Ceph のプール選択に使われます。
+  - 設定例: `"storage_classes_enabled": true, "storage_classes": [{"name": "fast-nvme", "volume_group": "vg-nvme"}, {"name": "mirror", "volume_group": "vg-mirror"}]`
   - `name` は重複不可、`name` と `volume_group` はどちらも必須です。定義が不正な場合、marmotd は設定の読み込みでエラーになります。
   - Volume Group は各ノードに事前に作成しておいてください。存在確認はボリューム作成時に行われ、無い場合はボリュームの作成が失敗します。
   - Volume の `spec.storageClass` にクラス名を指定すると、そのクラスの Volume Group に LVM のデータボリュームを確保します。`spec.type` は省略でき、省略時は `lvm` になります。

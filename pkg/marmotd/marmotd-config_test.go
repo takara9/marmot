@@ -280,9 +280,10 @@ var _ = Describe("VolumeGroupConfig", func() {
 			Expect(cfg.CephPoolByClass).To(Equal(map[string]string{"hdd": "marmot-hdd", "ssd": "marmot-ssd", "nvme": "marmot-nvme"}))
 		})
 
-		It("storage_classes を読み込み、名前と Volume Group の前後空白を除去する", func() {
+		It("storage_classes_enabled=true のとき storage_classes を読み込み、名前と Volume Group の前後空白を除去する", func() {
 			path := filepath.Join(GinkgoT().TempDir(), "marmotd.json")
 			Expect(os.WriteFile(path, []byte(`{
+				"storage_classes_enabled": true,
 				"storage_classes": [
 					{"name":" fast-nvme ","volume_group":" vg-nvme "},
 					{"name":"mirror","volume_group":"vg-mirror"}
@@ -291,16 +292,31 @@ var _ = Describe("VolumeGroupConfig", func() {
 
 			cfg, err := marmotd.LoadConfig(path)
 			Expect(err).NotTo(HaveOccurred())
+			Expect(cfg.StorageClassesEnabled).To(BeTrue())
 			Expect(cfg.StorageClasses).To(Equal([]marmotd.StorageClassEntry{
 				{Name: "fast-nvme", VolumeGroup: "vg-nvme"},
 				{Name: "mirror", VolumeGroup: "vg-mirror"},
 			}))
 		})
 
-		DescribeTable("storage_classes の不正な定義はエラーになる",
+		It("storage_classes_enabled が false または省略のとき storage_classes は読み取らず、不正な定義も無視する", func() {
+			for _, flag := range []string{`"storage_classes_enabled": false,`, ``} {
+				path := filepath.Join(GinkgoT().TempDir(), "marmotd.json")
+				Expect(os.WriteFile(path, []byte(`{`+flag+`
+					"storage_classes": [{"name":"","volume_group":""}]
+				}`), 0o644)).To(Succeed())
+
+				cfg, err := marmotd.LoadConfig(path)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(cfg.StorageClassesEnabled).To(BeFalse())
+				Expect(cfg.StorageClasses).To(BeEmpty())
+			}
+		})
+
+		DescribeTable("storage_classes_enabled=true のとき storage_classes の不正な定義はエラーになる",
 			func(entries string) {
 				path := filepath.Join(GinkgoT().TempDir(), "marmotd.json")
-				Expect(os.WriteFile(path, []byte(`{"storage_classes": `+entries+`}`), 0o644)).To(Succeed())
+				Expect(os.WriteFile(path, []byte(`{"storage_classes_enabled": true, "storage_classes": `+entries+`}`), 0o644)).To(Succeed())
 
 				_, err := marmotd.LoadConfig(path)
 				Expect(err).To(HaveOccurred())

@@ -181,6 +181,23 @@ func normalizeVolumeSpecTypeAlias(spec *api.VolSpec) {
 	}
 }
 
+// CheckStorageClassAllowed は、storage_classes_enabled が false のときに、
+// ceph 以外のボリュームへ storageClass が指定された要求を ErrInvalidStorageClass で拒否する。
+// type=ceph の storageClass は Ceph のプール選択に使うため、常に許可する。
+func CheckStorageClassAllowed(spec *api.VolSpec) error {
+	if spec == nil || spec.StorageClass == nil {
+		return nil
+	}
+	class := strings.TrimSpace(*spec.StorageClass)
+	if class == "" || StorageClassesEnabled() {
+		return nil
+	}
+	if spec.Type != nil && strings.TrimSpace(*spec.Type) == "ceph" {
+		return nil
+	}
+	return fmt.Errorf("%w: storageClass %q is specified but storage_classes_enabled is false", ErrInvalidStorageClass, class)
+}
+
 // applyStorageClassToVolumeSpec は、storageClass が指定された LVM データボリュームについて、
 // type の補完と、storage_classes に定義されたクラスかどうかの検証を行う。
 // type=ceph の storageClass は Ceph のプール選択に使うため、ここでは何もしない。
@@ -191,6 +208,9 @@ func applyStorageClassToVolumeSpec(spec *api.VolSpec) error {
 	class := strings.TrimSpace(*spec.StorageClass)
 	if class == "" {
 		return nil
+	}
+	if err := CheckStorageClassAllowed(spec); err != nil {
+		return err
 	}
 
 	volType := ""

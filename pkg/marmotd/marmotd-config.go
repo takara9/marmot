@@ -203,6 +203,10 @@ type MarmotdConfig struct {
 	// false（省略時）の場合、Ceph 機能は無効化される。
 	CephEnabled bool `json:"ceph_enabled"`
 
+	// LVM ストレージクラスの機能を有効にするか。false（省略時）の場合は storage_classes を読み取らず、
+	// ceph 以外のボリュームに storageClass が指定された作成要求をエラーにする。
+	StorageClassesEnabled bool `json:"storage_classes_enabled"`
+
 	// LVM ストレージクラスの定義。ボリュームの spec.storageClass に name を指定すると、
 	// 対応する volume_group の LVM Volume Group からデータボリュームを確保する。
 	// 例: [{"name":"fast-nvme","volume_group":"vg-nvme"},{"name":"mirror","volume_group":"vg-mirror"}]
@@ -299,8 +303,13 @@ func (c *MarmotdConfig) UnmarshalJSON(data []byte) error {
 		c.DNSUpstreamAllowCIDRs = *aux.DNSUpstreamAllowCIDRsLegacy
 	}
 
-	if err := validateStorageClasses(c.StorageClasses); err != nil {
-		return err
+	if c.StorageClassesEnabled {
+		if err := validateStorageClasses(c.StorageClasses); err != nil {
+			return err
+		}
+	} else {
+		// 無効の間は storage_classes を読み取らない
+		c.StorageClasses = nil
 	}
 
 	raw := strings.TrimSpace(string(aux.CephPoolByClass))
@@ -604,9 +613,12 @@ func SetRuntimeConfig(cfg *MarmotdConfig) {
 
 	db.SetDefaultVolumeGroups(normalized.OSVolumeGroup, normalized.DataVolumeGroup)
 	storageClassVolumeGroups := make(map[string]string, len(normalized.StorageClasses))
-	for _, entry := range normalized.StorageClasses {
-		storageClassVolumeGroups[entry.Name] = entry.VolumeGroup
+	if normalized.StorageClassesEnabled {
+		for _, entry := range normalized.StorageClasses {
+			storageClassVolumeGroups[entry.Name] = entry.VolumeGroup
+		}
 	}
+	db.SetStorageClassesEnabled(normalized.StorageClassesEnabled)
 	db.SetStorageClassVolumeGroups(storageClassVolumeGroups)
 	util.SetAptCacherNGEnabled(normalized.AptCacherNGEnabled)
 }

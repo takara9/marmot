@@ -43,12 +43,34 @@ var _ = Describe("VolumeGroupConfig", func() {
 var _ = Describe("StorageClass", func() {
 	BeforeEach(func() {
 		SetDefaultVolumeGroups("sysvg", "datavg")
+		SetStorageClassesEnabled(true)
 		SetStorageClassVolumeGroups(map[string]string{"fast": "vg-fast"})
 	})
 
 	AfterEach(func() {
 		SetDefaultVolumeGroups(DefaultOSVolumeGroup, DefaultDataVolumeGroup)
+		SetStorageClassesEnabled(false)
 		SetStorageClassVolumeGroups(nil)
+	})
+
+	DescribeTable("storage_classes_enabled=false では ceph 以外の storageClass 指定を拒否する",
+		func(spec api.VolSpec) {
+			SetStorageClassesEnabled(false)
+			Expect(applyStorageClassToVolumeSpec(&spec)).To(MatchError(ErrInvalidStorageClass))
+			Expect(CheckStorageClassAllowed(&spec)).To(MatchError(ErrInvalidStorageClass))
+		},
+		Entry("type 省略", api.VolSpec{StorageClass: strPtr("fast"), Kind: strPtr("data")}),
+		Entry("type=lvm", api.VolSpec{Type: strPtr("lvm"), StorageClass: strPtr("fast"), Kind: strPtr("data")}),
+		Entry("type=qcow2", api.VolSpec{Type: strPtr("qcow2"), StorageClass: strPtr("fast"), Kind: strPtr("data")}),
+	)
+
+	It("storage_classes_enabled=false でも、storageClass なしの要求と type=ceph の storageClass は許可する", func() {
+		SetStorageClassesEnabled(false)
+		Expect(CheckStorageClassAllowed(&api.VolSpec{Type: strPtr("lvm"), Kind: strPtr("data")})).To(Succeed())
+		Expect(CheckStorageClassAllowed(&api.VolSpec{Type: strPtr("ceph"), StorageClass: strPtr("ssd")})).To(Succeed())
+
+		spec := &api.VolSpec{Type: strPtr("ceph"), StorageClass: strPtr("ssd")}
+		Expect(applyStorageClassToVolumeSpec(spec)).To(Succeed())
 	})
 
 	It("type 未指定の storageClass は lvm になり、クラスの Volume Group を使う", func() {

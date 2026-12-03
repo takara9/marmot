@@ -44,6 +44,15 @@ func (s *Server) ApiCreateServer(ctx echo.Context) error {
 		return ctx.JSON(http.StatusInternalServerError, api.Error{Code: 1, Message: err.Error()})
 	}
 	virtualServer.NormalizeMMImageAlias()
+	// storage_classes_enabled が false のとき、storageClass 付きの Storage を含む要求は受け付けない
+	if virtualServer.Spec.Storage != nil {
+		for i := range *virtualServer.Spec.Storage {
+			if err := db.CheckStorageClassAllowed(&(*virtualServer.Spec.Storage)[i].Spec); err != nil {
+				slog.Error("ApiCreateServer()", "err", err, "storage index", i)
+				return ctx.JSON(http.StatusBadRequest, api.Error{Code: 1, Message: fmt.Sprintf("storage[%d]: %s", i, err.Error())})
+			}
+		}
+	}
 	slog.Debug("Recived post body", "serverSpec=", virtualServer, "cpu=", virtualServer.Spec.Cpu, "memory=", virtualServer.Spec.Memory, "mmImage", virtualServer.Spec.MmImage)
 	// nodeName の割当はスケジューラーが担当する。
 
