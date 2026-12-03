@@ -634,7 +634,7 @@ type networkRecord struct {
 }
 
 // HandOverNetworkHead は headID の head ネットワークの所有ノードを、candidateNodes のうち
-// follower ネットワークを持つノード(優先順)へ移し、そのノードを返す。
+// 構築済み(ACTIVE)の follower ネットワークを持つノード(優先順)へ移し、そのノードを返す。
 // head オブジェクトとその IPAM は保持したまま nodeName だけを付け替え、引き継ぐノードの follower は削除する。
 // これらは1つの etcd トランザクションで反映するため、head が重複したり不在になったりする中間状態は生じない。
 // 引き継げるノードが無ければ ErrNoHeadCandidate を返す。
@@ -684,23 +684,15 @@ func (d *Database) handOverNetworkHeadOnce(headID string, candidateNodes []strin
 		followers[strings.TrimSpace(*n.Metadata.NodeName)] = networkRecord{key: key, rev: kv.ModRevision, net: n}
 	}
 
-	// 構築済み(ACTIVE)の follower を優先し、無ければ削除中でない follower から選ぶ。
+	// libvirt ネットワークが構築済み(ACTIVE)で、削除中でない follower にのみ引き継ぐ。
 	var chosen *networkRecord
-	for _, onlyActive := range []bool{true, false} {
-		for _, node := range candidateNodes {
-			rec, ok := followers[strings.TrimSpace(node)]
-			if !ok || (rec.net.Status != nil && rec.net.Status.DeletionTimeStamp != nil) {
-				continue
-			}
-			if onlyActive && (rec.net.Status == nil || rec.net.Status.StatusCode != NETWORK_ACTIVE) {
-				continue
-			}
-			chosen = &rec
-			break
+	for _, node := range candidateNodes {
+		rec, ok := followers[strings.TrimSpace(node)]
+		if !ok || rec.net.Status == nil || rec.net.Status.DeletionTimeStamp != nil || rec.net.Status.StatusCode != NETWORK_ACTIVE {
+			continue
 		}
-		if chosen != nil {
-			break
-		}
+		chosen = &rec
+		break
 	}
 	if chosen == nil {
 		return "", ErrNoHeadCandidate
