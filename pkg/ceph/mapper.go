@@ -71,3 +71,16 @@ func ptrString(value *string) string {
 	}
 	return *value
 }
+
+// EffectivePoolByClass は既定値補完とクラス検証を適用した、実際にプロビジョニング可能なクラスとプールの対応を返す。
+func EffectivePoolByClass(poolByClass map[string]string) map[string]string {
+	effective := make(map[string]string)
+	for class, pool := range normalizeConfig(Config{PoolByClass: poolByClass}).PoolByClass {
+		key := normalizeStorageClass(class)
+		if class != key || ValidateStorageClass(key) != nil || strings.TrimSpace(pool) == "" {
+			continue
+		}
+		effective[key] = strings.TrimSpace(pool)
+	}
+	return effective
+}

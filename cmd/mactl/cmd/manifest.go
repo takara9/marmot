@@ -132,6 +132,8 @@ func normalizeResourceName(resource string) string {
 		return "networkloadbalancer"
 	case "kubernetes-engine", "kubernetes-engines", "kubernetesengine", "kubernetesengines", "mke":
 		return "kubernetesengine"
+	case "storage-class", "storage-classes", "storageclass", "storageclasses", "sc":
+		return "storageclass"
 	default:
 		return strings.ToLower(resource)
 	}

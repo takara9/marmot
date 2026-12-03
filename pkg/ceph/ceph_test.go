@@ -105,6 +105,22 @@ var _ = Describe("Ceph", func() {
 		})
 	})
 
+	Describe("EffectivePoolByClass", func() {
+		It("fills defaults for an empty map", func() {
+			Expect(ceph.EffectivePoolByClass(nil)).To(HaveLen(3))
+		})
+
+		It("excludes unsupported and non-lowercase class keys", func() {
+			got := ceph.EffectivePoolByClass(map[string]string{"sas": "p1", "SSD": "fast", "hdd": "p2"})
+			Expect(got).To(Equal(map[string]string{"hdd": "p2"}))
+		})
+
+		It("is not affected by case-colliding keys", func() {
+			got := ceph.EffectivePoolByClass(map[string]string{"ssd": "actual", "SSD": "other"})
+			Expect(got).To(Equal(map[string]string{"ssd": "actual"}))
+		})
+	})
+
 	Describe("Keyring", func() {
 		It("loads the moved keyring from testdata", func() {
 			if _, err := os.Stat(testKeyringPath); os.IsNotExist(err) {

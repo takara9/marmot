@@ -114,6 +114,7 @@ API キー:
 
 - mactl get [RESOURCE [NAME]]
   - `mactl get all [-l key=value]` で server / network / volume / image / gateway / vpngateway / alb / nlb / mke を種別ごとの表で一覧表示（text 出力のみ。該当なしの種別は省略）
+  - `mactl get storageclass`（短縮形 `sc`）で、有効なストレージクラスを `NAME` / `TYPE` / `VOLUME-GROUP` / `POOL` で一覧表示（`-o json` / `-o yaml` 対応）。LVM のクラスは `storage_classes_enabled` が `true` のとき（`VOLUME-GROUP` を表示）、Ceph のクラスは `ceph_enabled` が `true` のとき（`ceph_pool_by_class` のプールを `POOL` に表示）だけ含まれる。該当しない列は `-`
 - mactl describe RESOURCE NAME
 - mactl create [RESOURCE]
 - mactl apply [RESOURCE]

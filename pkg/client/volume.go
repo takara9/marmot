@@ -10,6 +10,21 @@ import (
 	"github.com/takara9/marmot/api"
 )
 
+// ストレージクラスの一覧取得
+func (m *MarmotEndpoint) ListStorageClasses() ([]byte, *url.URL, error) {
+	reqURL, err := url.JoinPath(m.Scheme+"://"+m.HostPort, m.BasePath, "/storage-class")
+	if err != nil {
+		return nil, nil, err
+	}
+	slog.Debug("ListStorageClasses", "reqURL", reqURL)
+
+	req, err := http.NewRequest("GET", reqURL, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	return m.httpRequest2(req)
+}
+
 // ボリュームの作成
 func (m *MarmotEndpoint) CreateVolume(spec api.Volume) ([]byte, *url.URL, error) {
 	reqURL, err := url.JoinPath(m.Scheme+"://"+m.HostPort, m.BasePath, "/volume")

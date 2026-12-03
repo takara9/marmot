@@ -12,6 +12,24 @@ import (
 	"github.com/oapi-codegen/runtime"
 )
 
+// Defines values for StorageClassType.
+const (
+	Ceph StorageClassType = "ceph"
+	Lvm  StorageClassType = "lvm"
+)
+
+// Valid indicates whether the value is a known member of the StorageClassType enum.
+func (e StorageClassType) Valid() bool {
+	switch e {
+	case Ceph:
+		return true
+	case Lvm:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for VirtualNetworkSpecOverlayMode.
 const (
 	Geneve VirtualNetworkSpecOverlayMode = "geneve"
@@ -628,6 +646,24 @@ type Status struct {
 	StatusCode                int     `json:"statusCode" yaml:"statusCode"`
 }
 
+// StorageClass defines model for StorageClass.
+type StorageClass struct {
+	// Name Storage class name specified in spec.storageClass of a volume.
+	Name string `json:"name" yaml:"name"`
+
+	// Pool Ceph pool used by the storage class. Set only when type is ceph.
+	Pool *string `json:"pool,omitempty" yaml:"pool,omitempty"`
+
+	// Type Volume backend type the storage class applies to.
+	Type StorageClassType `json:"type" yaml:"type"`
+
+	// VolumeGroup LVM volume group used by the storage class. Set only when type is lvm.
+	VolumeGroup *string `json:"volumeGroup,omitempty" yaml:"volumeGroup,omitempty"`
+}
+
+// StorageClassType Volume backend type the storage class applies to.
+type StorageClassType string
+
 // Success defines model for Success.
 type Success struct {
 	Id      string  `json:"id" yaml:"id"`
@@ -1022,6 +1058,9 @@ type ServerInterface interface {
 	// ApiStopServerById Stop Server by Id
 	// (POST /server/{id}/stop)
 	ApiStopServerById(ctx echo.Context, id string) error
+	// ApiListStorageClasses List enabled storage classes
+	// (GET /storage-class)
+	ApiListStorageClasses(ctx echo.Context) error
 	// ApiListUsers List users
 	// (GET /users)
 	ApiListUsers(ctx echo.Context) error
@@ -1867,6 +1906,15 @@ func (w *ServerInterfaceWrapper) ApiStopServerById(ctx echo.Context) error {
 	return err
 }
 
+// ApiListStorageClasses converts echo context to params.
+func (w *ServerInterfaceWrapper) ApiListStorageClasses(ctx echo.Context) error {
+	var err error
+
+	// Invoke the callback with all the unmarshaled arguments
+	err = w.Handler.ApiListStorageClasses(ctx)
+	return err
+}
+
 // ApiListUsers converts echo context to params.
 func (w *ServerInterfaceWrapper) ApiListUsers(ctx echo.Context) error {
 	var err error
@@ -2319,6 +2367,7 @@ func RegisterHandlersWithOptions(router EchoRouter, si ServerInterface, options 
 	router.POST(options.BaseURL+"/authz/check", wrapper.ApiAuthzCheck, options.OperationMiddlewares["apiAuthzCheck"]...)
 	router.GET(options.BaseURL+"/version", wrapper.ApiGetVersion, options.OperationMiddlewares["apiGetVersion"]...)
 	router.GET(options.BaseURL+"/ping", wrapper.ApiReplyPing, options.OperationMiddlewares["apiReplyPing"]...)
+	router.GET(options.BaseURL+"/storage-class", wrapper.ApiListStorageClasses, options.OperationMiddlewares["apiListStorageClasses"]...)
 	router.GET(options.BaseURL+"/volume", wrapper.ApiListVolumes, options.OperationMiddlewares["apiListVolumes"]...)
 	router.POST(options.BaseURL+"/volume", wrapper.ApiCreateVolume, options.OperationMiddlewares["apiCreateVolume"]...)
 	router.DELETE(options.BaseURL+"/volume/:volumeId", wrapper.ApiDeleteVolumeById, options.OperationMiddlewares["apiDeleteVolumeById"]...)
