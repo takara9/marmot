@@ -110,6 +110,9 @@ func TestLeaveWithoutServers(t *testing.T) {
 	if len(f.master.handedOver) != 1 || f.master.handedOver[0] != testNodeName+"->"+testMasterNode {
 		t.Fatalf("management head hand-over = %v", f.master.handedOver)
 	}
+	if len(f.master.handedOverHeads) != 1 || f.master.handedOverHeads[0] != testNodeName+"->"+testMasterNode {
+		t.Fatalf("head networks hand-over = %v", f.master.handedOverHeads)
+	}
 	if len(f.master.deletedFollowers) != 1 || f.master.deletedFollowers[0] != testNodeName {
 		t.Fatalf("follower networks deleted = %v", f.master.deletedFollowers)
 	}
@@ -123,6 +126,18 @@ func TestLeaveAbortsWhenManagementHeadHandOverFails(t *testing.T) {
 	f.master.handOverErr = errors.New("no follower")
 	err := Leave(context.Background(), f.env, f.opts(), &bytes.Buffer{})
 	if err == nil || !strings.Contains(err.Error(), "head") {
+		t.Fatalf("expected hand-over error, got %v", err)
+	}
+	if len(f.master.deletedFollowers) != 0 || len(f.master.deletedHosts) != 0 {
+		t.Fatalf("must not delete cluster objects: followers=%v hosts=%v", f.master.deletedFollowers, f.master.deletedHosts)
+	}
+}
+
+func TestLeaveAbortsWhenHeadNetworksHandOverFails(t *testing.T) {
+	f := newLeaveFixture(t)
+	f.master.handOverHeadsErr = errors.New("conflict")
+	err := Leave(context.Background(), f.env, f.opts(), &bytes.Buffer{})
+	if err == nil || !strings.Contains(err.Error(), "mgmt 以外") {
 		t.Fatalf("expected hand-over error, got %v", err)
 	}
 	if len(f.master.deletedFollowers) != 0 || len(f.master.deletedHosts) != 0 {

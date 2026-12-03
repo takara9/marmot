@@ -73,6 +73,33 @@ var clusterLeaveCmd = &cobra.Command{
 	},
 }
 
+var clusterPruneNodeCmd = &cobra.Command{
+	Use:   "prune-node CLUSTER-UUID NODE-NAME",
+	Short: "応答しないノードが、クラスタに残した仮想ネットワークとホスト情報を取り除きます（VM は削除しません）",
+	Args:  cobra.ExactArgs(2),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		opts := clusteradm.PruneOptions{ClusterID: args[0], NodeName: args[1], DryRun: clusterDryRun}
+		if !clusterForce {
+			opts.Confirm = confirmPrompt
+		}
+		return clusteradm.Prune(context.Background(), clusteradm.DefaultEnv(), opts, os.Stdout)
+	},
+}
+
+var clusterPruneNetworksCmd = &cobra.Command{
+	Use:   "prune-networks CLUSTER-UUID",
+	Short: "存在しないノードの仮想ネットワークを検出して取り除きます（VM は削除しません）",
+	Long:  `クラスタのホスト情報に存在しないノードの仮想ネットワークを検出して、そのノードの情報を取り除きます。ホスト情報が残っているノードは対象にしません。特定のノードを指定する場合は、prune-node を使います。`,
+	Args:  cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		opts := clusteradm.PruneNetworksOptions{ClusterID: args[0], DryRun: clusterDryRun}
+		if !clusterForce {
+			opts.Confirm = confirmPrompt
+		}
+		return clusteradm.PruneNetworks(context.Background(), clusteradm.DefaultEnv(), opts, os.Stdout)
+	},
+}
+
 func confirmPrompt(string) bool {
 	fmt.Print("続行しますか? [y/N]: ")
 	line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
@@ -95,7 +122,15 @@ func init() {
 	clusterLeaveCmd.Flags().BoolVar(&clusterDryRun, "dry-run", false, "削除される VM とその他の変更内容を表示するだけで、何も変更しない")
 	clusterLeaveCmd.Flags().BoolVar(&clusterForce, "force", false, "確認プロンプトを省略する")
 
+	clusterPruneNodeCmd.Flags().BoolVar(&clusterDryRun, "dry-run", false, "削除される内容を表示するだけで、何も変更しない")
+	clusterPruneNodeCmd.Flags().BoolVar(&clusterForce, "force", false, "確認プロンプトを省略する")
+
 	clusterCmd.AddCommand(clusterInitCmd)
+	clusterPruneNetworksCmd.Flags().BoolVar(&clusterDryRun, "dry-run", false, "削除される内容を表示するだけで、何も変更しない")
+	clusterPruneNetworksCmd.Flags().BoolVar(&clusterForce, "force", false, "確認プロンプトを省略する")
+
+	clusterCmd.AddCommand(clusterPruneNodeCmd)
+	clusterCmd.AddCommand(clusterPruneNetworksCmd)
 	clusterCmd.AddCommand(clusterLeaveCmd)
 	clusterCmd.AddCommand(clusterJoinCmd)
 	rootCmd.AddCommand(clusterCmd)

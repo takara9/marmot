@@ -40,8 +40,12 @@ type fakeStore struct {
 	deletedHosts     []string
 	deletedFollowers []string
 	followerNetworks []string
+	networks         []api.VirtualNetwork
+	allocatedIPs     []AllocatedIP
 	handedOver       []string
 	handOverErr      error
+	handedOverHeads  []string
+	handOverHeadsErr error
 	cordoned         []string
 	volumes          map[string]bool
 }
@@ -121,6 +125,23 @@ func (s *fakeStore) DeleteHostStatus(name string) error {
 func (s *fakeStore) HandOverManagementHead(name string, remaining []string) error {
 	s.handedOver = append(s.handedOver, name+"->"+strings.Join(remaining, ","))
 	return s.handOverErr
+}
+
+func (s *fakeStore) HandOverHeadNetworks(name string, remaining []string) error {
+	s.handedOverHeads = append(s.handedOverHeads, name+"->"+strings.Join(remaining, ","))
+	return s.handOverHeadsErr
+}
+
+func (s *fakeStore) ListAllocatedIPs(api.VirtualNetwork) ([]AllocatedIP, error) {
+	return s.allocatedIPs, nil
+}
+
+func (s *fakeStore) ListNetworks() ([]api.VirtualNetwork, error) {
+	return s.networks, nil
+}
+
+func (s *fakeStore) ListNetworksOnNode(name string) ([]api.VirtualNetwork, error) {
+	return s.networks, nil
 }
 
 func (s *fakeStore) ListFollowerNetworkNames(name string) ([]string, error) {

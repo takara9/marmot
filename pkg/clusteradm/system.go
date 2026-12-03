@@ -42,9 +42,19 @@ type ClusterStore interface {
 	// 離脱ノードが mgmt ネットワークの head なら、remainingNodes のいずれかへ head を引き継ぐ。
 	// 引き継がないと、残りのノードに 10.245.0.1 (DNS/apt-cacher) を提供する head が不在になる
 	HandOverManagementHead(nodeName string, remainingNodes []string) error
+	// 離脱ノードが head の mgmt 以外のネットワークを、remainingNodes のいずれかへ引き継ぐ。
+	// 引き継げる follower が無いネットワークは、他のノードで使われないため、etcd から削除する。
+	// 残すと、存在しないノードの head が残り続ける
+	HandOverHeadNetworks(nodeName string, remainingNodes []string) error
 	// 離脱ノードの follower ネットワークを削除する。残すと、再参加時のメンバー同期で削除日時が設定され、
 	// 同名ネットワークへの削除伝播により head の mgmt 等が削除対象になる
 	DeleteFollowerNetworks(nodeName string) error
+	// すべての仮想ネットワーク（head と follower）を返す
+	ListNetworks() ([]api.VirtualNetwork, error)
+	// 指定ノードが保持する仮想ネットワーク（head と follower）を返す
+	ListNetworksOnNode(nodeName string) ([]api.VirtualNetwork, error)
+	// 仮想ネットワークの IP アドレスの割り当て記録を、持ち主が存続するかとともに返す
+	ListAllocatedIPs(network api.VirtualNetwork) ([]AllocatedIP, error)
 	// 離脱ノードの follower ネットワークに対応する、ローカルの libvirt ネットワーク名を返す
 	ListFollowerNetworkNames(nodeName string) ([]string, error)
 	// スケジューラーが、ノードへ新しい VM を配置しないようにする
@@ -69,6 +79,17 @@ type ServerRef struct {
 	StatusCode int
 	// サーバーの削除と共に削除されるボリューム（ブート／非永続データ）の ID
 	VolumeIDs []string
+}
+
+// AllocatedIP は、IP アドレスの割り当て記録。Owner は、割り当て時に渡された名前（VM 名など）
+type AllocatedIP struct {
+	IP         string
+	Owner      string
+	OwnerAlive bool
+}
+
+func (a AllocatedIP) String() string {
+	return fmt.Sprintf("%s(%s)", a.IP, a.Owner)
 }
 
 // Env は OS への副作用をまとめたもので、テストで差し替える。
@@ -252,6 +273,144 @@ func (s *dbStore) HandOverManagementHead(nodeName string, remainingNodes []strin
 		}
 	}
 	return nil
+}
+
+func (s *dbStore) HandOverHeadNetworks(nodeName string, remainingNodes []string) error {
+	networks, err := s.d.GetVirtualNetworks()
+	if err != nil {
+		return err
+	}
+	for _, n := range networks {
+		if n.Metadata.Name == db.ManagementNetworkName || n.Metadata.NodeName == nil || strings.TrimSpace(*n.Metadata.NodeName) != nodeName {
+			continue
+		}
+		if n.Metadata.Labels != nil && db.GetNetworkSyncRole(*n.Metadata.Labels) == "follower" {
+			continue
+		}
+		id := api.VirtualNetworkID(n)
+		_, err := s.d.HandOverNetworkHead(id, remainingNodes)
+		if errors.Is(err, db.ErrNoHeadCandidate) {
+			err = s.deleteUnsharedNetwork(n)
+		}
+		if err != nil {
+			return fmt.Errorf("ネットワーク %s(%s): %w", n.Metadata.Name, id, err)
+		}
+	}
+	return nil
+}
+
+// deleteUnsharedNetwork は、引き継ぎ先の follower が無いネットワークを削除する。
+// 持ち主が存続する IP アドレスの割り当てがある場合は、同名の他の head ネットワークへ IPAM を付け替えてから削除する。
+// 付け替えられない場合は、何も削除せずにエラーを返す。
+func (s *dbStore) deleteUnsharedNetwork(n api.VirtualNetwork) error {
+	ips, err := s.ListAllocatedIPs(n)
+	if err != nil {
+		return err
+	}
+	var inUse []string
+	for _, ip := range ips {
+		if ip.OwnerAlive {
+			inUse = append(inUse, ip.String())
+		}
+	}
+	if len(inUse) > 0 {
+		if err := s.rehomeIPAM(n); err != nil {
+			return fmt.Errorf("使用中の IP アドレス（%s）の IPAM を付け替えられないため、削除しません: %w", strings.Join(inUse, ", "), err)
+		}
+		return s.d.DeleteVirtualNetworkById(api.VirtualNetworkID(n))
+	}
+	for _, ip := range ips {
+		if err := s.d.ReleaseIP(api.VirtualNetworkID(n), *n.Spec.IpNetworkId, ip.IP); err != nil {
+			return err
+		}
+	}
+	return s.d.DeleteVirtualNetworkById(api.VirtualNetworkID(n))
+}
+
+// rehomeIPAM は、n の IPAM を、n の削除後に名前引きされる同名の head ネットワークへ付け替える。
+func (s *dbStore) rehomeIPAM(n api.VirtualNetwork) error {
+	target, err := s.d.FindIPAMRehomeTarget(n)
+	if errors.Is(err, db.ErrNotFound) {
+		return fmt.Errorf("付け替え先となる同名の head ネットワークがありません")
+	} else if err != nil {
+		return err
+	}
+	if target.Status != nil && target.Status.DeletionTimeStamp != nil {
+		return fmt.Errorf("付け替え先のネットワーク %s は削除要求済みです", api.VirtualNetworkID(target))
+	}
+	return s.d.RehomeIPNetwork(api.VirtualNetworkID(n), api.VirtualNetworkID(target))
+}
+
+func (s *dbStore) ListAllocatedIPs(n api.VirtualNetwork) ([]AllocatedIP, error) {
+	if n.Spec.IpNetworkId == nil {
+		return nil, nil
+	}
+	records, err := s.d.GetAllocatedIPs(api.VirtualNetworkID(n), *n.Spec.IpNetworkId)
+	if errors.Is(err, db.ErrNotFound) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	if len(records) == 0 {
+		return nil, nil
+	}
+
+	servers, err := s.d.GetServers()
+	if err != nil {
+		return nil, err
+	}
+	engines, err := s.d.GetKubernetesEngines()
+	if err != nil {
+		return nil, err
+	}
+	serverNames := map[string]bool{}
+	for _, sv := range servers {
+		serverNames[sv.Metadata.Name] = true
+	}
+	engineIDs := map[string]bool{}
+	for _, ke := range engines {
+		engineIDs[api.KubernetesEngineID(ke)] = true
+	}
+
+	ips := make([]AllocatedIP, 0, len(records))
+	for _, rec := range records {
+		ip := AllocatedIP{IP: rec.IpAddress, Owner: strings.TrimSpace(derefString(rec.HostId))}
+		switch {
+		case serverNames[ip.Owner]:
+			ip.OwnerAlive = true
+		case strings.HasPrefix(ip.Owner, "mke-control-plane-host-"):
+			ip.OwnerAlive = engineIDs[strings.TrimPrefix(ip.Owner, "mke-control-plane-host-")]
+		case strings.HasPrefix(ip.Owner, "mke-control-plane-"):
+			ip.OwnerAlive = engineIDs[strings.TrimPrefix(ip.Owner, "mke-control-plane-")]
+		case ip.Owner != "":
+			// Kubernetes の LoadBalancer VIP は、FQDN を持ち主にして、内部 DNS に登録される
+			vip, err := s.d.GetDnsEntryFQDN(ip.Owner)
+			if err != nil && !errors.Is(err, db.ErrNotFound) {
+				return nil, err
+			}
+			ip.OwnerAlive = err == nil && strings.TrimSpace(vip) != ""
+		}
+		ips = append(ips, ip)
+	}
+	return ips, nil
+}
+
+func (s *dbStore) ListNetworks() ([]api.VirtualNetwork, error) {
+	return s.d.GetVirtualNetworks()
+}
+
+func (s *dbStore) ListNetworksOnNode(nodeName string) ([]api.VirtualNetwork, error) {
+	networks, err := s.d.GetVirtualNetworks()
+	if err != nil {
+		return nil, err
+	}
+	var onNode []api.VirtualNetwork
+	for _, n := range networks {
+		if n.Metadata.NodeName != nil && strings.TrimSpace(*n.Metadata.NodeName) == nodeName {
+			onNode = append(onNode, n)
+		}
+	}
+	return onNode, nil
 }
 
 func (s *dbStore) ListFollowerNetworkNames(nodeName string) ([]string, error) {

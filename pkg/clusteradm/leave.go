@@ -197,7 +197,8 @@ func unquote(s string) string {
 	return strings.Trim(strings.TrimSpace(s), `"`)
 }
 
-// handOverManagementHead は、離脱ノードが mgmt ネットワークの head なら、残りのノードへ引き継ぐ。
+// handOverManagementHead は、離脱ノードが head のネットワークを、残りのノードへ引き継ぐ。
+// mgmt 以外で引き継げないネットワークは削除する。
 func handOverManagementHead(store ClusterStore, nodeName string) error {
 	hosts, err := store.ListHostStatus()
 	if err != nil {
@@ -212,6 +213,9 @@ func handOverManagementHead(store ClusterStore, nodeName string) error {
 	sort.Strings(remaining)
 	if err := store.HandOverManagementHead(nodeName, remaining); err != nil {
 		return fmt.Errorf("mgmt ネットワークの head を残りのノードへ引き継げませんでした。他のノードの follower ネットワークが作成されるのを待って、再実行してください: %w", err)
+	}
+	if err := store.HandOverHeadNetworks(nodeName, remaining); err != nil {
+		return fmt.Errorf("mgmt 以外のネットワークの head を引き継げませんでした: %w", err)
 	}
 	return nil
 }
