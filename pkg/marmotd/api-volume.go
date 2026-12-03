@@ -12,6 +12,7 @@ import (
 
 	"github.com/labstack/echo/v4"
 	"github.com/takara9/marmot/api"
+	"github.com/takara9/marmot/pkg/ceph"
 	"github.com/takara9/marmot/pkg/db"
 	"github.com/takara9/marmot/pkg/util"
 )
@@ -173,13 +174,14 @@ func (s *Server) ApiListStorageClasses(ctx echo.Context) error {
 		}
 	}
 	if cfg.CephEnabled {
-		names := make([]string, 0, len(cfg.CephPoolByClass))
-		for name := range cfg.CephPoolByClass {
+		poolByClass := ceph.EffectivePoolByClass(cfg.CephPoolByClass)
+		names := make([]string, 0, len(poolByClass))
+		for name := range poolByClass {
 			names = append(names, name)
 		}
 		sort.Strings(names)
 		for _, name := range names {
-			classes = append(classes, api.StorageClass{Name: name, Type: api.Ceph, Pool: util.StringPtr(cfg.CephPoolByClass[name])})
+			classes = append(classes, api.StorageClass{Name: name, Type: api.Ceph, Pool: util.StringPtr(poolByClass[name])})
 		}
 	}
 	return ctx.JSON(http.StatusOK, classes)

@@ -74,6 +74,28 @@ func TestApiListStorageClasses(t *testing.T) {
 		}
 	})
 
+	t.Run("uses default ceph classes when ceph_pool_by_class is empty", func(t *testing.T) {
+		setup(false, true)
+		cfg := CurrentConfig()
+		cfg.CephPoolByClass = map[string]string{}
+		SetRuntimeConfig(cfg)
+		got := list(t)
+		if len(got) != 3 || got[0].Name != "hdd" || got[1].Name != "nvme" || got[2].Name != "ssd" {
+			t.Fatalf("got %+v, want default hdd/nvme/ssd", got)
+		}
+	})
+
+	t.Run("omits unsupported ceph class names", func(t *testing.T) {
+		setup(false, true)
+		cfg := CurrentConfig()
+		cfg.CephPoolByClass = map[string]string{"sas": "marmot-sas", "ssd": "marmot-ssd"}
+		SetRuntimeConfig(cfg)
+		got := list(t)
+		if len(got) != 1 || got[0].Name != "ssd" {
+			t.Fatalf("got %+v, want ssd only", got)
+		}
+	})
+
 	t.Run("returns an empty list when both are disabled", func(t *testing.T) {
 		setup(false, false)
 		if got := list(t); got == nil || len(got) != 0 {
