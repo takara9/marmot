@@ -116,8 +116,13 @@ func (c *schedulerController) schedulerControllerLoop() {
 		if server.Metadata.NodeName != nil {
 			assignedNode = strings.TrimSpace(*server.Metadata.NodeName)
 		}
+		cpuModel := ""
+		if server.Spec.CpuModel != nil {
+			cpuModel = strings.TrimSpace(*server.Spec.CpuModel)
+		}
 
 		// metadata.nodeName が指定済みの場合は存在チェックのみ行い、未知ノードなら ERROR に更新する。
+		// spec.cpuModel も指定されている場合は、そのノードの CPU モデルが一致しなければ ERROR に更新する。
 		if assignedNode != "" {
 			if !clusterHasNode(statuses, assignedNode) {
 				msg := "metadata.nodeName=" + assignedNode + " はクラスタ内に存在しません"
@@ -125,12 +130,26 @@ func (c *schedulerController) schedulerControllerLoop() {
 					if dbErr := c.marmot.Db.UpdateServerStatus(api.ServerID(server), db.SERVER_ERROR, msg); dbErr != nil {
 						slog.Error("UpdateServerStatus() failed", "serverId", api.ServerID(server), "err", dbErr)
 					}
+			} else if cpuModel != "" && !strings.EqualFold(nodeCPUModel(statuses, assignedNode), cpuModel) {
+				msg := "metadata.nodeName=" + assignedNode + " の CPU モデルが spec.cpuModel=" + cpuModel + " と一致しません"
+				slog.Warn("nodeName の CPU モデルが cpuModel と一致しないサーバーを ERROR に更新", "serverId", api.ServerID(server), "nodeName", assignedNode, "cpuModel", cpuModel)
+				if _, dbErr := c.marmot.Db.UpdateServerStatusIfCode(api.ServerID(server), db.SERVER_PENDING, db.SERVER_ERROR, msg); dbErr != nil {
+					slog.Error("UpdateServerStatus() failed", "serverId", api.ServerID(server), "err", dbErr)
+				}
 			}
 			continue
 		}
 
+		// spec.cpuModel が指定された場合は、CPU モデルが一致するノードだけを配置候補にする。
+		// 一致するアクティブなノードが無い間は PENDING のまま待機する。
+		candidates := nodesMatchingCPUModel(activeNodes, statuses, cpuModel)
+		if len(candidates) == 0 {
+			slog.Warn("spec.cpuModel に一致するアクティブなノードが無いため PENDING のまま待機", "serverId", api.ServerID(server), "cpuModel", cpuModel)
+			continue
+		}
+
 		// 同一ループ内で均等化するため、ローカルの負荷カウントを使って選定する。
-		targetNode, err := selectLeastLoadedNode(activeNodes, nodeLoads)
+		targetNode, err := selectLeastLoadedNode(candidates, nodeLoads)
 		if err != nil {
 			slog.Error("selectLeastLoadedNode() failed", "err", err, "serverId", api.ServerID(server))
 			continue
@@ -210,6 +229,37 @@ func selectLeastLoadedNode(activeNodes []string, nodeLoads map[string]int) (stri
 	})
 
 	return candidates[0], nil
+}
+
+// nodeCPUModel は、指定ノードの HostStatus に記録された CPU モデルを返す。未記録の場合は空文字。
+func nodeCPUModel(statuses []api.HostStatus, nodeName string) string {
+	target := strings.TrimSpace(nodeName)
+	for _, st := range statuses {
+		if st.NodeName == nil || strings.TrimSpace(*st.NodeName) != target {
+			continue
+		}
+		if st.Capacity == nil || st.Capacity.CpuModel == nil {
+			return ""
+		}
+		return strings.TrimSpace(*st.Capacity.CpuModel)
+	}
+	return ""
+}
+
+// nodesMatchingCPUModel は、cpuModel と CPU モデルが一致する(大文字小文字を無視した完全一致)ノードだけを返す。
+// cpuModel が空の場合は candidates をそのまま返す。
+func nodesMatchingCPUModel(candidates []string, statuses []api.HostStatus, cpuModel string) []string {
+	want := strings.TrimSpace(cpuModel)
+	if want == "" {
+		return candidates
+	}
+	matched := make([]string, 0, len(candidates))
+	for _, node := range candidates {
+		if strings.EqualFold(nodeCPUModel(statuses, node), want) {
+			matched = append(matched, node)
+		}
+	}
+	return matched
 }
 
 func clusterHasNode(statuses []api.HostStatus, nodeName string) bool {

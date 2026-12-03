@@ -114,6 +114,8 @@ API キー:
 
 - mactl get [RESOURCE [NAME]]
   - `mactl get all [-l key=value]` で server / network / volume / image / gateway / vpngateway / alb / nlb / mke を種別ごとの表で一覧表示（text 出力のみ。該当なしの種別は省略）
+  - `mactl get cpu-model`（`cpumodel` も可）で、各ノードの CPU モデルを `MODEL` / `NODE` で一覧表示。`-o wide` で `MAX(MHz)` / `MIN(MHz)` / `BOGOMIPS` も表示（`-o json` / `-o yaml` 対応）。値は marmotd が起動後に `/proc/cpuinfo` と cpufreq から取得し、etcd のホストステータスに保存する。取得できない項目は `-`
+  - Server マニフェストの `spec.cpuModel` に CPU モデル名（大文字小文字を無視した完全一致）を指定すると、一致するノードだけに配置する。一致するアクティブなノードが無い間、サーバーは PENDING のまま待機する。`metadata.nodeName` も指定した場合に、そのノードのモデルが一致しないと ERROR になる。`mactl apply` で既存サーバーの `spec.cpuModel` を変更しても、変更は無視される（警告を表示）
   - `mactl get storageclass`（短縮形 `sc`）で、有効なストレージクラスを `NAME` / `TYPE` / `VOLUME-GROUP` / `POOL` で一覧表示（`-o json` / `-o yaml` 対応）。LVM のクラスは `storage_classes_enabled` が `true` のとき（`VOLUME-GROUP` を表示）、Ceph のクラスは `ceph_enabled` が `true` のとき（`ceph_pool_by_class` のプールを `POOL` に表示）だけ含まれる。該当しない列は `-`
 - mactl describe RESOURCE NAME
 - mactl create [RESOURCE]

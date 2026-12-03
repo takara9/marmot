@@ -39,7 +39,7 @@ var getAllResourceNames = []string{
 var getCmd = &cobra.Command{
 	Use:   "get [RESOURCE [NAME]]",
 	Short: "Get resource(s) of a specific type",
-	Long:  `Get resource(s) (server/srv, image/img, volume/vol, network/net, gateway/gw, vpngateway/vpngw, applicationloadbalancer/alb, networkloadbalancer/nlb, kubernetesengine/mke, storageclass/sc, all). If NAME is provided, show only that resource. Otherwise, list all resources. RESOURCE supports comma-separated values such as "srv,net". "all" lists every resource type (text output only) and can be narrowed with -l key=value. With -f, process manifest(s) and query by metadata.name for each document.`,
+	Long:  `Get resource(s) (server/srv, image/img, volume/vol, network/net, gateway/gw, vpngateway/vpngw, applicationloadbalancer/alb, networkloadbalancer/nlb, kubernetesengine/mke, storageclass/sc, cpumodel/cpu-model, all). If NAME is provided, show only that resource. Otherwise, list all resources. RESOURCE supports comma-separated values such as "srv,net". "all" lists every resource type (text output only) and can be narrowed with -l key=value. With -f, process manifest(s) and query by metadata.name for each document.`,
 	Args:  cobra.ArbitraryArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if strings.TrimSpace(getManifestFile) != "" {
@@ -195,6 +195,8 @@ func getResourceByTypeAndName(resourceName string, resourceSpec string) error {
 		return getNetworkLoadBalancerResources(resourceSpec)
 	case "kubernetesengine":
 		return getKubernetesEngineResources(resourceSpec)
+	case "cpumodel":
+		return getCPUModelResources(resourceSpec)
 	case "storageclass":
 		return getStorageClassResources(resourceSpec)
 	default:
@@ -1456,6 +1458,114 @@ func firstMapKey(m map[string]struct{}) string {
 		return k
 	}
 	return "-"
+}
+
+func getCPUModelResources(name string) error {
+	listFn := func() error {
+		m, err := getClientConfig()
+		if err != nil {
+			return fmt.Errorf("failed to get client config: %w", err)
+		}
+
+		body, _, err := m.GetMarmotCluster()
+		if err != nil {
+			return fmt.Errorf("failed to get cluster host status: %w", err)
+		}
+
+		var hosts []api.HostStatus
+		if err := json.Unmarshal(body, &hosts); err != nil {
+			return fmt.Errorf("failed to parse cluster host status: %w", err)
+		}
+
+		// NAME でノード名を絞り込む
+		if name != "" {
+			filtered := make([]api.HostStatus, 0, 1)
+			for _, h := range hosts {
+				if h.NodeName != nil && *h.NodeName == name {
+					filtered = append(filtered, h)
+				}
+			}
+			if len(filtered) == 0 {
+				fmt.Printf("no node found with name %q\n", name)
+				return nil
+			}
+			hosts = filtered
+		}
+
+		return outputCPUModels(hosts)
+	}
+
+	return runList(listFn)
+}
+
+func outputCPUModels(hosts []api.HostStatus) error {
+	switch outputStyle {
+	case "text", "wide":
+		if len(hosts) == 0 {
+			fmt.Println("No resources found")
+			return nil
+		}
+
+		type row struct{ model, node, maxMHz, minMHz, bogoMips string }
+		rows := make([]row, 0, len(hosts))
+		modelW := len("MODEL")
+		for _, h := range hosts {
+			r := row{model: "-", node: strOrDash(h.NodeName), maxMHz: "-", minMHz: "-", bogoMips: "-"}
+			if h.Capacity != nil {
+				r.model = strOrDash(h.Capacity.CpuModel)
+				if h.Capacity.CpuMaxMHz != nil {
+					r.maxMHz = fmt.Sprintf("%.1f", *h.Capacity.CpuMaxMHz)
+				}
+				if h.Capacity.CpuMinMHz != nil {
+					r.minMHz = fmt.Sprintf("%.1f", *h.Capacity.CpuMinMHz)
+				}
+				if h.Capacity.BogoMips != nil {
+					r.bogoMips = fmt.Sprintf("%.2f", *h.Capacity.BogoMips)
+				}
+			}
+			if len(r.model) > modelW {
+				modelW = len(r.model)
+			}
+			rows = append(rows, r)
+		}
+		sort.SliceStable(rows, func(i, j int) bool {
+			if rows[i].model != rows[j].model {
+				return rows[i].model < rows[j].model
+			}
+			return rows[i].node < rows[j].node
+		})
+
+		if outputStyle == "wide" {
+			fmt.Printf("%-*s  %-12s  %-10s  %-10s  %s\n", modelW, "MODEL", "NODE", "MAX(MHz)", "MIN(MHz)", "BOGOMIPS")
+			fmt.Printf("%-*s  %-12s  %-10s  %-10s  %s\n", modelW, "-----", "----", "--------", "--------", "--------")
+			for _, r := range rows {
+				fmt.Printf("%-*s  %-12s  %-10s  %-10s  %s\n", modelW, r.model, r.node, r.maxMHz, r.minMHz, r.bogoMips)
+			}
+			return nil
+		}
+		fmt.Printf("%-*s  %s\n", modelW, "MODEL", "NODE")
+		fmt.Printf("%-*s  %s\n", modelW, "-----", "----")
+		for _, r := range rows {
+			fmt.Printf("%-*s  %s\n", modelW, r.model, r.node)
+		}
+		return nil
+
+	case "json":
+		data, _ := json.Marshal(hosts)
+		fmt.Println(string(data))
+		return nil
+
+	case "yaml":
+		data, err := yaml.Marshal(hosts)
+		if err != nil {
+			return fmt.Errorf("failed to marshal cpu models to YAML: %w", err)
+		}
+		fmt.Print(string(data))
+		return nil
+
+	default:
+		return fmt.Errorf("output style must be text/wide/json/yaml")
+	}
 }
 
 func getStorageClassResources(name string) error {

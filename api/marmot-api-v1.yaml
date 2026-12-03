@@ -2488,6 +2488,9 @@ components:
           type: string
         mmImage:
           type: string
+        cpuModel:
+          type: string
+          description: When set, the server is scheduled only on nodes whose CPU model matches (case-insensitive, exact match). The server stays PENDING while no node matches.
         osVariant:
           type: string
           deprecated: true
@@ -3347,6 +3350,21 @@ components:
           type: array
           items:
             type: string
+        cpuModel:
+          type: string
+          description: CPU model name of the node (e.g. "AMD Ryzen 5 3600 6-Core Processor"). Collected from /proc/cpuinfo.
+        cpuMaxMHz:
+          type: number
+          format: double
+          description: Maximum CPU frequency in MHz. Omitted when cpufreq is unavailable.
+        cpuMinMHz:
+          type: number
+          format: double
+          description: Minimum CPU frequency in MHz. Omitted when cpufreq is unavailable.
+        bogoMips:
+          type: number
+          format: double
+          description: BogoMIPS value of the CPU.
     HostAllocation:
       type: object
       properties:

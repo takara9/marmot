@@ -329,3 +329,35 @@ func TestServerResourceChangeRequiresDowntime(t *testing.T) {
 		}
 	})
 }
+
+func TestIgnoreCPUModelChangeOnApply(t *testing.T) {
+	existing := api.Server{Spec: api.ServerSpec{CpuModel: util.StringPtr("AMD Ryzen 5 3600 6-Core Processor")}}
+
+	t.Run("changed cpuModel is dropped", func(t *testing.T) {
+		desired := api.Server{Spec: api.ServerSpec{CpuModel: util.StringPtr("Intel Xeon")}}
+		if !ignoreCPUModelChangeOnApply(existing, &desired) {
+			t.Fatal("ignoreCPUModelChangeOnApply() = false, want true")
+		}
+		if desired.Spec.CpuModel != nil {
+			t.Fatalf("cpuModel must not be sent, got %q", *desired.Spec.CpuModel)
+		}
+	})
+
+	t.Run("cpuModel newly set on an existing server is dropped", func(t *testing.T) {
+		desired := api.Server{Spec: api.ServerSpec{CpuModel: util.StringPtr("Intel Xeon")}}
+		if !ignoreCPUModelChangeOnApply(api.Server{}, &desired) || desired.Spec.CpuModel != nil {
+			t.Fatal("a newly specified cpuModel must be ignored")
+		}
+	})
+
+	t.Run("same or omitted cpuModel is left untouched", func(t *testing.T) {
+		same := api.Server{Spec: api.ServerSpec{CpuModel: util.StringPtr(" AMD Ryzen 5 3600 6-Core Processor ")}}
+		if ignoreCPUModelChangeOnApply(existing, &same) {
+			t.Fatal("unchanged cpuModel must not be reported")
+		}
+		omitted := api.Server{}
+		if ignoreCPUModelChangeOnApply(existing, &omitted) {
+			t.Fatal("omitted cpuModel must not be reported")
+		}
+	})
+}

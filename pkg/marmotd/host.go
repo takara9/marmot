@@ -342,6 +342,8 @@ func collectHostCapacity() (*api.HostCapacity, error) {
 	cpuCores := runtime.NumCPU()
 	capacity.CpuCores = util.IntPtrInt(cpuCores)
 
+	// CPUモデル・周波数・BogoMIPSを設定（初回のみ取得してキャッシュ）
+	applyHostCPUInfo(&capacity, loadHostCPUInfo())
 	// メモリ搭載量を取得（MB単位）
 	var sysinfo syscall.Sysinfo_t
 	if err := syscall.Sysinfo(&sysinfo); err != nil {
