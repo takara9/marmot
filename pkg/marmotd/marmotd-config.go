@@ -203,6 +203,11 @@ type MarmotdConfig struct {
 	// false（省略時）の場合、Ceph 機能は無効化される。
 	CephEnabled bool `json:"ceph_enabled"`
 
+	// LVM ストレージクラスの定義。ボリュームの spec.storageClass に name を指定すると、
+	// 対応する volume_group の LVM Volume Group からデータボリュームを確保する。
+	// 例: [{"name":"fast-nvme","volume_group":"vg-nvme"},{"name":"mirror","volume_group":"vg-mirror"}]
+	StorageClasses []StorageClassEntry `json:"storage_classes"`
+
 	// storageClass から Ceph CRUSH rule への対応マップ。
 	// キーは storageClass (hdd, ssd, nvme など)、値は CRUSH rule 名。
 	// 例: {"hdd": "rule-hdd", "ssd": "rule-ssd", "nvme": "rule-nvme"}
@@ -225,6 +230,27 @@ type MarmotdConfig struct {
 	// 環境(パッケージインストール済み、ACL許可リストにも登録済み)でのみ有効化すること。
 	// false（省略時）の場合、ゲストのAPT設定には一切手を加えない。
 	AptCacherNGEnabled bool `json:"apt_cacher_ng_enabled"`
+}
+
+// StorageClassEntry は LVM ストレージクラス名と Volume Group 名の対応を表す。
+type StorageClassEntry struct {
+	Name        string `json:"name"`
+	VolumeGroup string `json:"volume_group"`
+}
+
+func validateStorageClasses(entries []StorageClassEntry) error {
+	seen := make(map[string]struct{}, len(entries))
+	for i, entry := range entries {
+		name := strings.TrimSpace(entry.Name)
+		if name == "" || strings.TrimSpace(entry.VolumeGroup) == "" {
+			return fmt.Errorf("storage_classes[%d]: name and volume_group are required", i)
+		}
+		if _, dup := seen[name]; dup {
+			return fmt.Errorf("storage_classes[%d]: duplicate name %q", i, name)
+		}
+		seen[name] = struct{}{}
+	}
+	return nil
 }
 
 // ManagementNetworkACLAllowEntry は mgmt ネットワーク上で許可する通信の1エントリ。
@@ -271,6 +297,10 @@ func (c *MarmotdConfig) UnmarshalJSON(data []byte) error {
 		c.DNSUpstreamAllowCIDRs = *aux.DNSClientAllowCIDERSTypo
 	} else if aux.DNSUpstreamAllowCIDRsLegacy != nil {
 		c.DNSUpstreamAllowCIDRs = *aux.DNSUpstreamAllowCIDRsLegacy
+	}
+
+	if err := validateStorageClasses(c.StorageClasses); err != nil {
+		return err
 	}
 
 	raw := strings.TrimSpace(string(aux.CephPoolByClass))
@@ -431,6 +461,11 @@ func normalizeConfig(cfg *MarmotdConfig) *MarmotdConfig {
 	normalized.TLSCertFile = strings.TrimSpace(normalized.TLSCertFile)
 	normalized.TLSKeyFile = strings.TrimSpace(normalized.TLSKeyFile)
 
+	for i := range normalized.StorageClasses {
+		normalized.StorageClasses[i].Name = strings.TrimSpace(normalized.StorageClasses[i].Name)
+		normalized.StorageClasses[i].VolumeGroup = strings.TrimSpace(normalized.StorageClasses[i].VolumeGroup)
+	}
+
 	// Ceph マップのキーと値をトリミング
 	if normalized.CephCrushRuleByClass == nil {
 		normalized.CephCrushRuleByClass = make(map[string]string)
@@ -568,6 +603,11 @@ func SetRuntimeConfig(cfg *MarmotdConfig) {
 	runtimeConfigState.mu.Unlock()
 
 	db.SetDefaultVolumeGroups(normalized.OSVolumeGroup, normalized.DataVolumeGroup)
+	storageClassVolumeGroups := make(map[string]string, len(normalized.StorageClasses))
+	for _, entry := range normalized.StorageClasses {
+		storageClassVolumeGroups[entry.Name] = entry.VolumeGroup
+	}
+	db.SetStorageClassVolumeGroups(storageClassVolumeGroups)
 	util.SetAptCacherNGEnabled(normalized.AptCacherNGEnabled)
 }
 

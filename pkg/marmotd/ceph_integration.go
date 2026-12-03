@@ -2,6 +2,7 @@ package marmotd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -109,6 +110,9 @@ func buildCephDiskSpec(volume api.Volume, serverID string, dev string, bus uint)
 	}, nil
 }
 
+// ErrCephVolumeNotProvisioned は providerVolumeId が未記録で、Ceph 上に削除対象の実体が無いことを表す。
+var ErrCephVolumeNotProvisioned = errors.New("ceph providerVolumeId is not set; no ceph volume to delete")
+
 func resolveCephDeleteTarget(volume api.Volume, cfg ceph.Config) (pool, image string, err error) {
 	if providerVolumeID := ""; volume.Status != nil && volume.Status.ProviderVolumeId != nil {
 		providerVolumeID = strings.TrimSpace(*volume.Status.ProviderVolumeId)
@@ -121,7 +125,7 @@ func resolveCephDeleteTarget(volume api.Volume, cfg ceph.Config) (pool, image st
 		}
 	}
 	_ = cfg
-	return "", "", fmt.Errorf("ceph providerVolumeId is required for delete")
+	return "", "", ErrCephVolumeNotProvisioned
 }
 
 func cephSecretSpecForServer(serverID string) (libvirtxml.Secret, error) {

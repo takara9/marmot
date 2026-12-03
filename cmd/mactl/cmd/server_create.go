@@ -107,7 +107,7 @@ var serverCreateCmd = &cobra.Command{
 					} else {
 						// 新規ボリューム：type/kind のデフォルト
 						if vol.Spec.Type == nil {
-							vol.Spec.Type = util.StringPtr("qcow2")
+							vol.Spec.Type = util.StringPtr(defaultVolumeType(vol.Spec.StorageClass))
 						}
 						if vol.Spec.Kind == nil {
 							vol.Spec.Kind = util.StringPtr("data")

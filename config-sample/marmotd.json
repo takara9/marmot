@@ -14,6 +14,7 @@
   "default_underlay_interface": "br0",
   "os_volume_group": "",
   "data_volume_group": "",
+  "storage_classes": [],
   "deletion_delay_seconds": 10,
   "session_idle_timeout": "5d",
   "image_create_from_vm_timeout_seconds": 600,

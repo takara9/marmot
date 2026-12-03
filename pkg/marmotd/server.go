@@ -83,8 +83,14 @@ func shouldResolvePreCreatedStorageVolume(disk api.Volume) bool {
 func normalizeNewStorageVolumeRequest(disk api.Volume, index int) (api.Volume, error) {
 	volType := strings.TrimSpace(util.OrDefault(disk.Spec.Type, ""))
 	if volType == "" {
-		disk.Spec.Type = util.StringPtr("qcow2")
-		volType = "qcow2"
+		// storageClass が指定された場合の type は、LVM に確定する
+		if strings.TrimSpace(util.OrDefault(disk.Spec.StorageClass, "")) != "" {
+			disk.Spec.Type = util.StringPtr("lvm")
+			volType = "lvm"
+		} else {
+			disk.Spec.Type = util.StringPtr("qcow2")
+			volType = "qcow2"
+		}
 	}
 
 	if volType != "qcow2" && volType != "lvm" && volType != "ceph" {

@@ -192,14 +192,15 @@ func describeServerText(s *api.Server) error {
 }
 
 type storageRow struct {
-	role       string
-	name       string
-	id         string
-	vType      string
-	vKind      string
-	size       string
-	persistent string
-	path       string
+	role         string
+	name         string
+	id           string
+	vType        string
+	vKind        string
+	size         string
+	persistent   string
+	storageClass string
+	path         string
 }
 
 type networkInterfaceRow struct {
@@ -295,10 +296,10 @@ func printStorageTable(s *api.Server) {
 		return
 	}
 
-	fmt.Println("  ROLE    NAME            ID      TYPE   KIND   SIZE   PERSIST  PATH")
-	fmt.Println("  ----    ----            --      ----   ----   ----   -------  ----")
+	fmt.Println("  ROLE    NAME            ID      TYPE   KIND   SIZE   PERSIST  STORAGE-CLASS  PATH")
+	fmt.Println("  ----    ----            --      ----   ----   ----   -------  -------------  ----")
 	for _, r := range rows {
-		fmt.Printf("  %-6s  %-14s  %-6s  %-5s  %-5s  %-5s  %-7s  %s\n",
+		fmt.Printf("  %-6s  %-14s  %-6s  %-5s  %-5s  %-5s  %-7s  %-13s  %s\n",
 			r.role,
 			r.name,
 			r.id,
@@ -306,6 +307,7 @@ func printStorageTable(s *api.Server) {
 			r.vKind,
 			r.size,
 			r.persistent,
+			r.storageClass,
 			r.path,
 		)
 	}
@@ -313,14 +315,15 @@ func printStorageTable(s *api.Server) {
 
 func toStorageRow(role string, v *api.Volume) storageRow {
 	r := storageRow{
-		role:       role,
-		name:       "-",
-		id:         "-",
-		vType:      "-",
-		vKind:      "-",
-		size:       "-",
-		persistent: "-",
-		path:       "-",
+		role:         role,
+		name:         "-",
+		id:           "-",
+		vType:        "-",
+		vKind:        "-",
+		size:         "-",
+		persistent:   "-",
+		storageClass: "-",
+		path:         "-",
 	}
 	if v == nil {
 		return r
@@ -343,6 +346,9 @@ func toStorageRow(role string, v *api.Volume) storageRow {
 	}
 	if v.Spec.Persistent != nil {
 		r.persistent = fmt.Sprintf("%t", *v.Spec.Persistent)
+	}
+	if v.Spec.StorageClass != nil && strings.TrimSpace(*v.Spec.StorageClass) != "" {
+		r.storageClass = strings.TrimSpace(*v.Spec.StorageClass)
 	}
 	if v.Spec.Path != nil && strings.TrimSpace(*v.Spec.Path) != "" {
 		r.path = strings.TrimSpace(*v.Spec.Path)

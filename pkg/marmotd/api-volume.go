@@ -97,6 +97,9 @@ func (s *Server) ApiCreateVolume(ctx echo.Context) error {
 	requestedVolume, err := s.Ma.Db.CreateVolumeOnDB2(volume)
 	if err != nil {
 		slog.Error("ApiCreateVolume()", "err", err)
+		if errors.Is(err, db.ErrInvalidStorageClass) {
+			return ctx.JSON(http.StatusBadRequest, api.Error{Code: 1, Message: err.Error()})
+		}
 		return ctx.JSON(http.StatusInternalServerError, api.Error{Code: 1, Message: err.Error()})
 	}
 	slog.Debug("ApiCreateVolume()", "volKey", *requestedVolume.Metadata.Key)

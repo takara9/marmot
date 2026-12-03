@@ -1095,6 +1095,14 @@ func truncatePath(path string, max int) string {
 	return "..." + path[len(path)-(max-3):]
 }
 
+// 末尾を "..." に置き換えて max 文字に収める
+func truncateRight(s string, max int) string {
+	if len(s) <= max || max <= 3 {
+		return s
+	}
+	return s[:max-3] + "..."
+}
+
 // 出力関数
 func outputServers(servers []api.Server) error {
 	switch outputStyle {
@@ -1450,13 +1458,34 @@ func firstMapKey(m map[string]struct{}) string {
 
 func outputVolumes(volumes []api.Volume) error {
 	switch outputStyle {
-	case "text":
+	case "text", "wide":
+		wide := outputStyle == "wide"
 		sort.SliceStable(volumes, func(i, j int) bool {
 			return creationTime(volumes[i].Status).Before(creationTime(volumes[j].Status))
 		})
-		fmt.Println("NAME                        NODE        KIND  TYPE   iSCSI  SIZE(GB)  STATUS     PATH                  AGE")
-		fmt.Println("----                        ----        ----  ----   -----  --------  ------     ----                  ---")
+		nameW, pathW := 16, 18
+		ageW := 3
+		if wide {
+			nameW = 28
+			for _, v := range volumes {
+				if l := len(formatServerAge(v.Status)); l > ageW {
+					ageW = l
+				}
+			}
+		}
+		if wide {
+			fmt.Printf("%-*s  %-10s  %-4s  %-5s  %-13s  %-5s  %-8s  %-9s  %-*s  %s\n",
+				nameW, "NAME", "NODE", "KIND", "TYPE", "STORAGE-CLASS", "iSCSI", "SIZE(GB)", "STATUS", ageW, "AGE", "PATH")
+			fmt.Printf("%-*s  %-10s  %-4s  %-5s  %-13s  %-5s  %-8s  %-9s  %-*s  %s\n",
+				nameW, "----", "----", "----", "----", "-------------", "-----", "--------", "------", ageW, "---", "----")
+		} else {
+			fmt.Printf("%-*s  %-10s  %-4s  %-5s  %-13s  %-5s  %-8s  %-9s  %-*s  %s\n",
+				nameW, "NAME", "NODE", "KIND", "TYPE", "STORAGE-CLASS", "iSCSI", "SIZE(GB)", "STATUS", pathW, "PATH", "AGE")
+			fmt.Printf("%-*s  %-10s  %-4s  %-5s  %-13s  %-5s  %-8s  %-9s  %-*s  %s\n",
+				nameW, "----", "----", "----", "----", "-------------", "-----", "--------", "------", pathW, "----", "---")
+		}
 		for _, v := range volumes {
+			name := truncateRight(v.Metadata.Name, nameW)
 			size := 0
 			if v.Spec.Size != nil {
 				size = *v.Spec.Size
@@ -1477,6 +1506,11 @@ func outputVolumes(volumes []api.Volume) error {
 				volType = *v.Spec.Type
 			}
 
+			storageClass := "-"
+			if v.Spec.StorageClass != nil && strings.TrimSpace(*v.Spec.StorageClass) != "" {
+				storageClass = strings.TrimSpace(*v.Spec.StorageClass)
+			}
+
 			iscsi := "-"
 			if v.Spec.Iscsi != nil {
 				iscsi = fmt.Sprintf("%t", *v.Spec.Iscsi)
@@ -1489,17 +1523,41 @@ func outputVolumes(volumes []api.Volume) error {
 
 			path := "-"
 			if v.Spec.Path != nil && strings.TrimSpace(*v.Spec.Path) != "" {
-				path = truncatePath(strings.TrimSpace(*v.Spec.Path), 22)
+				path = strings.TrimSpace(*v.Spec.Path)
+				if !wide {
+					path = truncatePath(path, pathW)
+				}
 			}
 
-			fmt.Printf("%-26s  %-10s  %-4s  %-5s  %-5s  %-8d  %-9s  %-20s  %s\n",
-				v.Metadata.Name,
+			if wide {
+				fmt.Printf("%-*s  %-10s  %-4s  %-5s  %-13s  %-5s  %-8d  %-9s  %-*s  %s\n",
+					nameW,
+					name,
+					node,
+					volKind,
+					volType,
+					storageClass,
+					iscsi,
+					size,
+					status,
+					ageW,
+					formatServerAge(v.Status),
+					path,
+				)
+				continue
+			}
+
+			fmt.Printf("%-*s  %-10s  %-4s  %-5s  %-13s  %-5s  %-8d  %-9s  %-*s  %s\n",
+				nameW,
+				name,
 				node,
 				volKind,
 				volType,
+				storageClass,
 				iscsi,
 				size,
 				status,
+				pathW,
 				path,
 				formatServerAge(v.Status),
 			)
@@ -1520,7 +1578,7 @@ func outputVolumes(volumes []api.Volume) error {
 		return nil
 
 	default:
-		return fmt.Errorf("output style must be text/json/yaml")
+		return fmt.Errorf("output style must be text/wide/json/yaml")
 	}
 }
 

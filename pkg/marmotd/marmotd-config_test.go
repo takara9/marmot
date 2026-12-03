@@ -280,6 +280,37 @@ var _ = Describe("VolumeGroupConfig", func() {
 			Expect(cfg.CephPoolByClass).To(Equal(map[string]string{"hdd": "marmot-hdd", "ssd": "marmot-ssd", "nvme": "marmot-nvme"}))
 		})
 
+		It("storage_classes を読み込み、名前と Volume Group の前後空白を除去する", func() {
+			path := filepath.Join(GinkgoT().TempDir(), "marmotd.json")
+			Expect(os.WriteFile(path, []byte(`{
+				"storage_classes": [
+					{"name":" fast-nvme ","volume_group":" vg-nvme "},
+					{"name":"mirror","volume_group":"vg-mirror"}
+				]
+			}`), 0o644)).To(Succeed())
+
+			cfg, err := marmotd.LoadConfig(path)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(cfg.StorageClasses).To(Equal([]marmotd.StorageClassEntry{
+				{Name: "fast-nvme", VolumeGroup: "vg-nvme"},
+				{Name: "mirror", VolumeGroup: "vg-mirror"},
+			}))
+		})
+
+		DescribeTable("storage_classes の不正な定義はエラーになる",
+			func(entries string) {
+				path := filepath.Join(GinkgoT().TempDir(), "marmotd.json")
+				Expect(os.WriteFile(path, []byte(`{"storage_classes": `+entries+`}`), 0o644)).To(Succeed())
+
+				_, err := marmotd.LoadConfig(path)
+				Expect(err).To(HaveOccurred())
+				Expect(err.Error()).To(ContainSubstring("storage_classes"))
+			},
+			Entry("name が空", `[{"name":" ","volume_group":"vg1"}]`),
+			Entry("volume_group が空", `[{"name":"a","volume_group":""}]`),
+			Entry("name が重複", `[{"name":"a","volume_group":"vg1"},{"name":" a","volume_group":"vg2"}]`),
+		)
+
 		It("Ceph pool 設定の空キーと空値は除外される", func() {
 			dir := GinkgoT().TempDir()
 			path := filepath.Join(dir, "marmotd.json")

@@ -52,6 +52,7 @@ sudo vi /etc/marmot/marmotd.json
 | `session_idle_timeout` | ログインセッションのアイドルタイムアウト（`m`/`h`/`d`） | `1h` |
 | `os_volume_group` | OS ボリューム用 LVM VG 名 | `vg1` |
 | `data_volume_group` | データボリューム用 LVM VG 名 | `vg2` |
+| `storage_classes` | LVM ストレージクラスの定義（`name` と `volume_group` の配列）。Volume の `storageClass` から Volume Group を選ぶ | `[]` |
 | `default_underlay_interface` | アンダーレイ NIC 名（Geneve 等で使用） | `""` |
 | `tls_cert_file` | HTTPS 用証明書ファイル（未設定なら HTTP） | `""` |
 | `tls_key_file` | HTTPS 用秘密鍵ファイル（未設定なら HTTP） | `""` |
@@ -86,6 +87,40 @@ sudo vi /etc/marmot/marmotd.json
 - `dns_listen_addr` は単一ノードでローカル利用する場合 `127.0.0.1:53` のままで構いません。
 - VM からホスト DNS を直接参照させる構成や、複数ノード構成では、各ノードの到達可能な IP アドレスに変更してください。
 - `dns_client_allow_cidrs` は、外部 DNS へのフォワードを許可するクライアントネットワークを明示する用途です。空の場合は upstream 転送を制限します。
+- `storage_classes` は、NVMe・SSD・HDD や、LVM のミラー・ストライプなど、性質の異なる Volume Group を名前で使い分けるための定義です。
+  - 設定例: `"storage_classes": [{"name": "fast-nvme", "volume_group": "vg-nvme"}, {"name": "mirror", "volume_group": "vg-mirror"}]`
+  - `name` は重複不可、`name` と `volume_group` はどちらも必須です。定義が不正な場合、marmotd は設定の読み込みでエラーになります。
+  - Volume Group は各ノードに事前に作成しておいてください。存在確認はボリューム作成時に行われ、無い場合はボリュームの作成が失敗します。
+  - Volume の `spec.storageClass` にクラス名を指定すると、そのクラスの Volume Group に LVM のデータボリュームを確保します。`spec.type` は省略でき、省略時は `lvm` になります。
+  - 未定義のクラス名、`qcow2` や OS ボリューム（`kind: os`）との組み合わせはエラーです。`type: ceph` の `storageClass` は従来どおり Ceph のプール選択に使われ、この設定の影響を受けません。
+  - `storageClass` を指定しない LVM ボリュームは、従来どおり `data_volume_group` から確保します。
+
+  ```yaml
+  # 単体の Volume
+  apiVersion: v1
+  kind: Volume
+  metadata:
+    name: lvm-vol1
+  spec:
+    size: 5
+    persistent: true
+    storageClass: fast-nvme
+  ```
+
+  ```yaml
+  # Server 作成時に確保する Volume（var-01 は fast-nvme の VG、for-vg1-01 は qcow2）
+  spec:
+    storage:
+      - metadata:
+          name: var-01
+        spec:
+          size: 2
+          storageClass: fast-nvme
+      - metadata:
+          name: for-vg1-01
+        spec:
+          size: 1
+  ```
 - `session_idle_timeout` は、未操作状態が続いたときにログインセッションを失効させるまでの時間です。`30m`、`24h`、`3d` のように指定します。
 - HTTPS を使う場合は `tls_cert_file` と `tls_key_file` の両方を設定し、`api_listen_addr` は証明書のホスト名と整合するアドレスで待ち受けてください。
 - `os_images` は marmotd 起動時に利用準備するイメージ一覧です。`name`、`url`、`osName`、`osVersion` を揃えて記述してください。

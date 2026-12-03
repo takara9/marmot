@@ -39,6 +39,8 @@ var (
 	ErrNotFound       = errors.New("not found")
 	ErrUpdateConflict = errors.New("update conflict")
 	ErrFound          = errors.New("found")
+	// ErrInvalidStorageClass は、storageClass の指定がボリュームの種別や設定と整合しないことを表す。
+	ErrInvalidStorageClass = errors.New("invalid storage class")
 )
 
 const (
@@ -69,6 +71,38 @@ func SetDefaultVolumeGroups(osVolumeGroup, dataVolumeGroup string) {
 	defaultVolumeGroups.os = osVolumeGroup
 	defaultVolumeGroups.data = dataVolumeGroup
 	defaultVolumeGroups.mu.Unlock()
+}
+
+// storageClassVolumeGroups は、LVM ストレージクラス名から Volume Group 名への対応を保持する。
+var storageClassVolumeGroups = struct {
+	mu sync.RWMutex
+	m  map[string]string
+}{
+	m: map[string]string{},
+}
+
+// SetStorageClassVolumeGroups は、marmotd.json の storage_classes を反映する。
+func SetStorageClassVolumeGroups(classes map[string]string) {
+	copied := make(map[string]string, len(classes))
+	for name, vg := range classes {
+		name = strings.TrimSpace(name)
+		vg = strings.TrimSpace(vg)
+		if name == "" || vg == "" {
+			continue
+		}
+		copied[name] = vg
+	}
+
+	storageClassVolumeGroups.mu.Lock()
+	storageClassVolumeGroups.m = copied
+	storageClassVolumeGroups.mu.Unlock()
+}
+
+func volumeGroupForStorageClass(name string) (string, bool) {
+	storageClassVolumeGroups.mu.RLock()
+	defer storageClassVolumeGroups.mu.RUnlock()
+	vg, ok := storageClassVolumeGroups.m[strings.TrimSpace(name)]
+	return vg, ok
 }
 
 func defaultOSVolumeGroup() string {
