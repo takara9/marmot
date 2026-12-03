@@ -206,7 +206,38 @@ func (e *Env) runPrune(store ClusterStore, info *api.ClusterInfo, targets []prun
 	return nil
 }
 
+// verifyPruneTarget は、確認待ちの間にノードが復帰していないかを、ノードごとの処理の直前に再検証する。
+func (e *Env) verifyPruneTarget(store ClusterStore, t pruneNodeInfo) error {
+	hosts, err := store.ListHostStatus()
+	if err != nil {
+		return fmt.Errorf("クラスタのノード一覧を取得できません: %w", err)
+	}
+	for i := range hosts {
+		if strings.TrimSpace(derefString(hosts[i].NodeName)) != t.node {
+			continue
+		}
+		cur := hosts[i].LastUpdated
+		if t.host == nil {
+			return fmt.Errorf("ノード %s のホスト情報が確認後に登録されました。何も変更せず中止します", t.node)
+		}
+		if cur != nil && cur.After(e.Now().Add(-pruneAliveWindow)) {
+			return fmt.Errorf("ノード %s は確認後に稼働中になりました。何も変更せず中止します", t.node)
+		}
+		if (cur == nil) != (t.host.LastUpdated == nil) || (cur != nil && !cur.Equal(*t.host.LastUpdated)) {
+			return fmt.Errorf("ノード %s のホスト情報が確認後に更新されました。何も変更せず中止します", t.node)
+		}
+		return nil
+	}
+	if t.host != nil {
+		return fmt.Errorf("ノード %s のホスト情報が確認後に削除されました。再実行してください", t.node)
+	}
+	return nil
+}
+
 func (e *Env) pruneNode(store ClusterStore, t pruneNodeInfo, out io.Writer) error {
+	if err := e.verifyPruneTarget(store, t); err != nil {
+		return err
+	}
 	// 削除前に、対象の内容を保存する
 	backup, err := json.MarshalIndent(map[string]any{"hostStatus": t.host, "networks": t.networks}, "", "  ")
 	if err != nil {
