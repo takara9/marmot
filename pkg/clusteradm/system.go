@@ -320,8 +320,14 @@ func (s *dbStore) deleteUnsharedNetwork(n api.VirtualNetwork) error {
 		return nil
 	}
 	for _, ip := range ips {
-		if err := s.d.ReleaseIP(api.VirtualNetworkID(n), *n.Spec.IpNetworkId, ip.IP); err != nil {
-			return err
+		if strings.TrimSpace(ip.Owner) == "" {
+			if err := s.d.ReleaseIP(api.VirtualNetworkID(n), *n.Spec.IpNetworkId, ip.IP); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := s.d.ReleaseIPIfOwned(api.VirtualNetworkID(n), *n.Spec.IpNetworkId, ip.IP, ip.Owner); err != nil {
+			return fmt.Errorf("IP アドレス %s の解放に失敗したため、削除を中止します: %w", ip, err)
 		}
 	}
 	return s.d.DeleteVirtualNetworkById(api.VirtualNetworkID(n))
