@@ -569,8 +569,25 @@ func (d *Database) AllocateIP(vnetId, ipnetId, hostId string) (string, int, erro
 
 // LockLoadBalancerVip は、Kubernetes の LoadBalancer VIP の割り当てから DNS 登録までと、
 // prune による持ち主の判定から解放までを、排他するロックを取得する。
-func (d *Database) LockLoadBalancerVip() (*concurrency.Mutex, error) {
-	return d.LockKey(NetworkPrefix + "/load_balancer_vip_lock")
+// 共有の Session では同一プロセス内の取得が再入として扱われるため、取得ごとに独立した Session を使う。
+// 返却した関数は、エラー時を含め、処理の終了時に必ず呼び出してロックを解放する。
+func (d *Database) LockLoadBalancerVip() (func(), error) {
+	session, err := concurrency.NewSession(d.Cli, concurrency.WithContext(d.Ctx))
+	if err != nil {
+		return nil, fmt.Errorf("failed to create etcd session: %w", err)
+	}
+	lockName := NetworkPrefix + "/load_balancer_vip_lock"
+	mutex := concurrency.NewMutex(session, lockName)
+	ctx, cancel := context.WithTimeout(d.Ctx, 5*time.Second)
+	defer cancel()
+	if err := mutex.Lock(ctx); err != nil {
+		_ = session.Close()
+		return nil, fmt.Errorf("failed to acquire lock %s: %w", lockName, err)
+	}
+	return func() {
+		_ = mutex.Unlock(d.Ctx)
+		_ = session.Close()
+	}, nil
 }
 
 func (d *Database) AllocateIPOnNetwork(vnetId, ipnetId, hostId string, expected *api.IPNetwork) (string, int, error) {
