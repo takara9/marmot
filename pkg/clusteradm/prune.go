@@ -250,7 +250,7 @@ func (e *Env) pruneNode(store ClusterStore, t pruneNodeInfo, out io.Writer) erro
 	_, _ = fmt.Fprintf(out, "ノード %s の削除前の内容を %s へ保存しました。\n", t.node, backupPath)
 
 	// 失敗した場合は、原因を解消して再実行すると、残りの対象から続行する
-	if err := handOverManagementHead(store, t.node); err != nil {
+	if err := handOverManagementHead(store, t.node, e.Now().Add(-pruneAliveWindow)); err != nil {
 		return err
 	}
 	if err := store.DeleteFollowerNetworks(t.node); err != nil {
