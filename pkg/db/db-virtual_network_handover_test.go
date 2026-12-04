@@ -81,6 +81,13 @@ var _ = Describe("ネットワーク head の引き継ぎ", Ordered, func() {
 		Expect(err).NotTo(HaveOccurred())
 		latest.Status.DeletionTimeStamp = util.TimePtr(time.Now())
 		Expect(v.UpdateVirtualNetworkById(id, latest)).To(Succeed())
+		// 後続の spec が共有の head を使うため、削除要求を元に戻す
+		DeferCleanup(func() {
+			restored, getErr := v.GetVirtualNetworkById(id)
+			Expect(getErr).NotTo(HaveOccurred())
+			restored.Status.DeletionTimeStamp = nil
+			Expect(v.PutVirtualNetworkByIDForTest(restored)).To(Succeed())
+		})
 
 		_, err = v.HandOverNetworkHead(id, []string{"node-c"})
 		Expect(err).To(MatchError(db.ErrHeadDeletionRequested))
