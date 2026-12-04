@@ -37,6 +37,9 @@ const (
 // ErrNoHeadCandidate は、head の所有を引き継げる follower ネットワークが無いことを示す。
 var ErrNoHeadCandidate = errors.New("no follower network can take over the head role")
 
+// ErrHeadCandidateNotReady は、候補ノードに follower はあるが、構築済み(ACTIVE)で削除中でないものが無いことを示す。
+var ErrHeadCandidateNotReady = errors.New("follower networks exist but none is active")
+
 // ErrHeadDeletionRequested は、head ネットワークに削除要求が設定済みで、引き継げないことを示す。
 var ErrHeadDeletionRequested = errors.New("head network has a pending deletion request")
 
@@ -640,7 +643,7 @@ type networkRecord struct {
 // 構築済み(ACTIVE)の follower ネットワークを持つノード(優先順)へ移し、そのノードを返す。
 // head オブジェクトとその IPAM は保持したまま nodeName だけを付け替え、引き継ぐノードの follower は削除する。
 // これらは1つの etcd トランザクションで反映するため、head が重複したり不在になったりする中間状態は生じない。
-// 引き継げるノードが無ければ ErrNoHeadCandidate、head に削除要求が設定済みなら ErrHeadDeletionRequested を返す。
+// 候補ノードに follower が無ければ ErrNoHeadCandidate、follower はあるが ACTIVE でなければ ErrHeadCandidateNotReady、head に削除要求が設定済みなら ErrHeadDeletionRequested を返す。
 func (d *Database) HandOverNetworkHead(headID string, candidateNodes []string) (string, error) {
 	for attempt := 0; attempt < 3; attempt++ {
 		node, err := d.handOverNetworkHeadOnce(headID, candidateNodes)
@@ -692,15 +695,23 @@ func (d *Database) handOverNetworkHeadOnce(headID string, candidateNodes []strin
 
 	// libvirt ネットワークが構築済み(ACTIVE)で、削除中でない follower にのみ引き継ぐ。
 	var chosen *networkRecord
+	hasFollower := false
 	for _, node := range candidateNodes {
 		rec, ok := followers[strings.TrimSpace(node)]
-		if !ok || rec.net.Status == nil || rec.net.Status.DeletionTimeStamp != nil || rec.net.Status.StatusCode != NETWORK_ACTIVE {
+		if !ok {
+			continue
+		}
+		hasFollower = true
+		if rec.net.Status == nil || rec.net.Status.DeletionTimeStamp != nil || rec.net.Status.StatusCode != NETWORK_ACTIVE {
 			continue
 		}
 		chosen = &rec
 		break
 	}
 	if chosen == nil {
+		if hasFollower {
+			return "", ErrHeadCandidateNotReady
+		}
 		return "", ErrNoHeadCandidate
 	}
 	newHeadNode := strings.TrimSpace(*chosen.net.Metadata.NodeName)

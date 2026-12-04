@@ -70,9 +70,9 @@ var _ = Describe("ネットワーク head の引き継ぎ", Ordered, func() {
 		Expect(*got.Metadata.NodeName).To(Equal("node-a"))
 	})
 
-	It("未構築(WAITING)の follower にしか引き継げない場合は ErrNoHeadCandidate を返す", func() {
+	It("未構築(WAITING)の follower にしか引き継げない場合は ErrHeadCandidateNotReady を返す", func() {
 		_, err := v.HandOverNetworkHead(api.VirtualNetworkID(head), []string{"node-b"})
-		Expect(err).To(MatchError(db.ErrNoHeadCandidate))
+		Expect(err).To(MatchError(db.ErrHeadCandidateNotReady))
 	})
 
 	It("削除要求済みの head は ErrHeadDeletionRequested で拒否し、何も変更しない", func() {
