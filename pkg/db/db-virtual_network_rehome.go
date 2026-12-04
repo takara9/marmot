@@ -98,6 +98,7 @@ func (d *Database) rehomeIPNetworkOnce(fromID, toID string) error {
 	cmps := []etcd.Cmp{
 		etcd.Compare(etcd.ModRevision(fromKey), "=", fromResp.Kvs[0].ModRevision),
 		etcd.Compare(etcd.ModRevision(toKey), "=", toResp.Kvs[0].ModRevision),
+		etcd.Compare(etcd.ModRevision(oldPrefix+"/").WithPrefix(), "<", resp.Header.Revision+1),
 	}
 	var ops []etcd.Op
 	moved := 0
@@ -110,9 +111,7 @@ func (d *Database) rehomeIPNetworkOnce(fromID, toID string) error {
 		if strings.HasPrefix(key, oldPrefix+"/ipam_lock") {
 			continue
 		}
-		if key == oldPrefix {
-			cmps = append(cmps, etcd.Compare(etcd.ModRevision(key), "=", kv.ModRevision))
-		}
+		cmps = append(cmps, etcd.Compare(etcd.ModRevision(key), "=", kv.ModRevision))
 		moved++
 		ops = append(ops, etcd.OpPut(toKey+strings.TrimPrefix(key, fromKey), string(kv.Value)))
 	}
