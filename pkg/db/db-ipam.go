@@ -16,6 +16,7 @@ import (
 	"github.com/takara9/marmot/api"
 	"github.com/takara9/marmot/pkg/util"
 	etcd "go.etcd.io/etcd/client/v3"
+	"go.etcd.io/etcd/client/v3/concurrency"
 )
 
 /*
@@ -564,6 +565,12 @@ func (d *Database) DeleteIpNetworkById(vnetId, ipnetId string) error {
 // 渡したホストIDは、このホストによって使用中であることを示すために使用される。
 func (d *Database) AllocateIP(vnetId, ipnetId, hostId string) (string, int, error) {
 	return d.allocateIP(vnetId, ipnetId, hostId, nil)
+}
+
+// LockLoadBalancerVip は、Kubernetes の LoadBalancer VIP の割り当てから DNS 登録までと、
+// prune による持ち主の判定から解放までを、排他するロックを取得する。
+func (d *Database) LockLoadBalancerVip() (*concurrency.Mutex, error) {
+	return d.LockKey(NetworkPrefix + "/load_balancer_vip_lock")
 }
 
 func (d *Database) AllocateIPOnNetwork(vnetId, ipnetId, hostId string, expected *api.IPNetwork) (string, int, error) {

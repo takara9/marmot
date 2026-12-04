@@ -303,6 +303,13 @@ func (s *dbStore) HandOverHeadNetworks(nodeName string, remainingNodes []string)
 // 持ち主が存続する IP アドレスの割り当てがある場合は、同名の他の head ネットワークへ IPAM を付け替えてから削除する。
 // 付け替えは n の削除と同じトランザクションで行う。付け替えられない場合は、何も削除せずにエラーを返す。
 func (s *dbStore) deleteUnsharedNetwork(n api.VirtualNetwork) error {
+	// VIP の割り当てから DNS 登録までの途中の予約を、持ち主不在と誤判定しないよう排他する
+	vipMutex, err := s.d.LockLoadBalancerVip()
+	if err != nil {
+		return err
+	}
+	defer s.d.UnlockKey(vipMutex)
+
 	ips, err := s.ListAllocatedIPs(n)
 	if err != nil {
 		return err
