@@ -75,6 +75,9 @@ func (d *Database) rehomeIPNetworkOnce(fromID, toID string) error {
 	if err != nil {
 		return err
 	}
+	if to.Status != nil && to.Status.DeletionTimeStamp != nil {
+		return fmt.Errorf("network %s is pending deletion; cannot rehome ip network", toID)
+	}
 	if from.Spec.IpNetworkId == nil || strings.TrimSpace(*from.Spec.IpNetworkId) == "" {
 		return fmt.Errorf("network %s has no ip network", fromID)
 	}
