@@ -47,6 +47,7 @@ func (d *Database) FindIPAMRehomeTarget(from api.VirtualNetwork) (api.VirtualNet
 }
 
 // RehomeIPNetwork は、fromID の仮想ネットワークが持つ IP ネットワークと割り当て記録を、toID へ付け替える。
+// 付け替え元の仮想ネットワークは、同じトランザクションで削除する（名前引きに IPAM の無い head を残さないため）。
 // IP ネットワークの ID は変わらないため、VM の NIC に記録された IpNetworkId は有効なまま残る。
 // 付け替え先が IP ネットワークを持つ場合は、統合できないためエラーにする。
 func (d *Database) RehomeIPNetwork(fromID, toID string) error {
@@ -123,18 +124,13 @@ func (d *Database) rehomeIPNetworkOnce(fromID, toID string) error {
 	}
 
 	to.Spec.IpNetworkId = &ipnetID
-	from.Spec.IpNetworkId = nil
 	toJSON, err := json.Marshal(to)
-	if err != nil {
-		return fmt.Errorf("json marshal failed: %w", err)
-	}
-	fromJSON, err := json.Marshal(from)
 	if err != nil {
 		return fmt.Errorf("json marshal failed: %w", err)
 	}
 	ops = append(ops,
 		etcd.OpPut(toKey, string(toJSON)),
-		etcd.OpPut(fromKey, string(fromJSON)),
+		etcd.OpDelete(fromKey),
 		etcd.OpDelete(oldPrefix),
 		etcd.OpDelete(oldPrefix+"/", etcd.WithPrefix()),
 	)

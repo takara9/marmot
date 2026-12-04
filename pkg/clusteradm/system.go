@@ -301,7 +301,7 @@ func (s *dbStore) HandOverHeadNetworks(nodeName string, remainingNodes []string)
 
 // deleteUnsharedNetwork は、引き継ぎ先の follower が無いネットワークを削除する。
 // 持ち主が存続する IP アドレスの割り当てがある場合は、同名の他の head ネットワークへ IPAM を付け替えてから削除する。
-// 付け替えられない場合は、何も削除せずにエラーを返す。
+// 付け替えは n の削除と同じトランザクションで行う。付け替えられない場合は、何も削除せずにエラーを返す。
 func (s *dbStore) deleteUnsharedNetwork(n api.VirtualNetwork) error {
 	ips, err := s.ListAllocatedIPs(n)
 	if err != nil {
@@ -317,7 +317,7 @@ func (s *dbStore) deleteUnsharedNetwork(n api.VirtualNetwork) error {
 		if err := s.rehomeIPAM(n); err != nil {
 			return fmt.Errorf("使用中の IP アドレス（%s）の IPAM を付け替えられないため、削除しません: %w", strings.Join(inUse, ", "), err)
 		}
-		return s.d.DeleteVirtualNetworkById(api.VirtualNetworkID(n))
+		return nil
 	}
 	for _, ip := range ips {
 		if err := s.d.ReleaseIP(api.VirtualNetworkID(n), *n.Spec.IpNetworkId, ip.IP); err != nil {
@@ -327,7 +327,7 @@ func (s *dbStore) deleteUnsharedNetwork(n api.VirtualNetwork) error {
 	return s.d.DeleteVirtualNetworkById(api.VirtualNetworkID(n))
 }
 
-// rehomeIPAM は、n の IPAM を、n の削除後に名前引きされる同名の head ネットワークへ付け替える。
+// rehomeIPAM は、n の IPAM を、n の削除後に名前引きされる同名の head ネットワークへ付け替え、n を削除する。
 func (s *dbStore) rehomeIPAM(n api.VirtualNetwork) error {
 	target, err := s.d.FindIPAMRehomeTarget(n)
 	if errors.Is(err, db.ErrNotFound) {

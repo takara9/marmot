@@ -76,9 +76,8 @@ var _ = Describe("IPAM の付け替え", Ordered, func() {
 		gotTo, err := v.GetVirtualNetworkById(api.VirtualNetworkID(to))
 		Expect(err).NotTo(HaveOccurred())
 		Expect(*gotTo.Spec.IpNetworkId).To(Equal(ipnetID))
-		gotFrom, err := v.GetVirtualNetworkById(api.VirtualNetworkID(from))
-		Expect(err).NotTo(HaveOccurred())
-		Expect(gotFrom.Spec.IpNetworkId).To(BeNil())
+		_, err = v.GetVirtualNetworkById(api.VirtualNetworkID(from))
+		Expect(err).To(MatchError(db.ErrNotFound))
 
 		_, err = v.GetIpNetworkById(api.VirtualNetworkID(from), ipnetID)
 		Expect(err).To(MatchError(db.ErrNotFound))
@@ -96,14 +95,14 @@ var _ = Describe("IPAM の付け替え", Ordered, func() {
 	})
 
 	It("付け替え先が IP ネットワークを持つ場合は拒否し、何も変更しない", func() {
-		// この時点で IPAM は to にある。from にも別の IP ネットワークを作る
-		id, err := v.CreateIpNetwork(api.VirtualNetworkID(from), &api.IPNetwork{AddressMaskLen: util.StringPtr("192.168.61.0/24")})
+		// この時点で IPAM は to にある。別のネットワークにも別の IP ネットワークを作る
+		other := newHead("rehome-other", "node-a")
+		id, err := v.CreateIpNetwork(api.VirtualNetworkID(other), &api.IPNetwork{AddressMaskLen: util.StringPtr("192.168.61.0/24")})
 		Expect(err).NotTo(HaveOccurred())
-		other := id
-		from.Spec.IpNetworkId = &other
-		Expect(v.UpdateVirtualNetworkById(api.VirtualNetworkID(from), from)).To(Succeed())
+		other.Spec.IpNetworkId = &id
+		Expect(v.UpdateVirtualNetworkById(api.VirtualNetworkID(other), other)).To(Succeed())
 
-		err = v.RehomeIPNetwork(api.VirtualNetworkID(to), api.VirtualNetworkID(from))
+		err = v.RehomeIPNetwork(api.VirtualNetworkID(to), api.VirtualNetworkID(other))
 		Expect(err).To(HaveOccurred())
 
 		ips, err := v.GetAllocatedIPs(api.VirtualNetworkID(to), ipnetID)
@@ -113,7 +112,7 @@ var _ = Describe("IPAM の付け替え", Ordered, func() {
 
 	It("IP ネットワークの無いネットワークからは付け替えられない", func() {
 		none := newHead("rehome-none", "node-a")
-		err := v.RehomeIPNetwork(api.VirtualNetworkID(none), api.VirtualNetworkID(from))
+		err := v.RehomeIPNetwork(api.VirtualNetworkID(none), api.VirtualNetworkID(to))
 		Expect(err).To(HaveOccurred())
 	})
 
