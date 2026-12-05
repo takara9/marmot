@@ -15,7 +15,7 @@ Marmot のコントローラーは、etcd 上のリソース定義（desired sta
 | 状態管理 | 各リソースの `status.statusCode` を状態機械として遷移させる。状態定義は [pkg/db/](../pkg/db) |
 | 削除方式 | API は `status.deletionTimeStamp` を付与するだけで、コントローラーが猶予時間（`deletion_delay_seconds`、既定 10 秒。Gateway 系 / ALB / NLB / MKE は 15 秒固定）経過後に `DELETING` へ遷移させて実体を削除する |
 | ノード分担 | [node-filter.go](../pkg/controller/node-filter.go) の `evaluateNodeAssignment` で、`metadata.nodeName` が自ノードのリソースのみ処理する。未割当のリソースは処理しない |
-| リーダー選出 | Scheduler / Network コントローラーの一部処理は `IsSchedulerLeader`（アクティブホストのうち HostId が最小のノード）でのみ実行する。アクティブ判定は最終更新から 30 秒以内（`ActiveHostThreshold`） |
+| リーダー選出 | Scheduler / Network コントローラーの一部処理は `IsSchedulerLeader`（etcd の選挙 `/marmot/election/scheduler` で選ばれたノード）でのみ実行する。アクティブ判定は最終更新から 30 秒以内（`ActiveHostThreshold`） |
 
 ### 1.2 一覧
 

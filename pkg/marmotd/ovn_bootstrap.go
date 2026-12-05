@@ -2,6 +2,7 @@ package marmotd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -9,6 +10,9 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/takara9/marmot/api"
+	"github.com/takara9/marmot/pkg/db"
 )
 
 const ovnBootstrapCommandTimeout = 5 * time.Second
@@ -93,32 +97,81 @@ func EnsureOVNRuntimeBootstrap(ma *Marmot, cfg *MarmotdConfig) error {
 	return nil
 }
 
+// ovnCentralStore は OVN central の登録先（etcd）を抽象化する。
+type ovnCentralStore interface {
+	GetOvnCentral() (*db.OvnCentral, error)
+	RegisterOvnCentralIfAbsent(central db.OvnCentral) (*db.OvnCentral, bool, error)
+	GetAllHostStatus() ([]api.HostStatus, error)
+}
+
+// ovnCentralListenerActive は、このノードが既に OVN central として稼働中かを返す。
+var ovnCentralListenerActive = func() bool {
+	if _, err := ovnSBCTLBootstrapLookPath("ovn-sbctl"); err != nil {
+		return false
+	}
+	current, err := runOVNDBControl("ovn-sbctl", "get-connection")
+	return err == nil && strings.Contains(current, "ptcp:6642")
+}
+
 func resolveOVNRemoteEndpoint(ma *Marmot, cfg *MarmotdConfig) (string, bool) {
 	if ma == nil || ma.Db == nil {
 		return remoteEndpointFromLocalIP(ma, cfg)
 	}
+	selfIP, _ := resolveOVNCentralIP(ma, cfg)
+	return resolveOVNRemoteFromStore(ma.Db, ma.NodeName, selfIP)
+}
 
-	statuses, err := ma.Db.GetAllHostStatus()
-	if err == nil {
-		for _, st := range statuses {
-			if st.NodeName == nil || strings.TrimSpace(*st.NodeName) == "" {
-				continue
-			}
-			if !IsSchedulerLeader(strings.TrimSpace(*st.NodeName), statuses) {
-				continue
-			}
-			if st.IpAddress == nil {
-				break
-			}
-			ip := strings.TrimSpace(*st.IpAddress)
-			if ip == "" {
-				break
-			}
-			return "tcp:" + ip + ":6642", true
+// resolveOVNRemoteFromStore は、etcd に登録された OVN central の接続先を返す。
+// 未登録の場合は、このノードが既に central として稼働中か、他にアクティブなホストがいないときに限り、
+// このノードを登録する。それ以外は ovn-remote を変更しない（false を返す）。
+func resolveOVNRemoteFromStore(store ovnCentralStore, nodeName, selfIP string) (string, bool) {
+	nodeName = strings.TrimSpace(nodeName)
+	statuses, statusErr := store.GetAllHostStatus()
+
+	central, err := store.GetOvnCentral()
+	if errors.Is(err, db.ErrNotFound) {
+		selfIP = strings.TrimSpace(selfIP)
+		if nodeName == "" || selfIP == "" || !shouldClaimOVNCentral(nodeName, statuses, statusErr) {
+			return "", false
 		}
+		central, _, err = store.RegisterOvnCentralIfAbsent(db.OvnCentral{NodeName: nodeName, IpAddress: selfIP})
+	}
+	if err != nil {
+		slog.Warn("failed to resolve OVN central from etcd; keep existing ovn-remote", "err", err)
+		return "", false
 	}
 
-	return remoteEndpointFromLocalIP(ma, cfg)
+	ip := strings.TrimSpace(central.IpAddress)
+	if statusErr == nil {
+		for _, st := range statuses {
+			if st.NodeName == nil || strings.TrimSpace(*st.NodeName) != central.NodeName || st.IpAddress == nil {
+				continue
+			}
+			if hostIP := strings.TrimSpace(*st.IpAddress); hostIP != "" {
+				ip = hostIP
+			}
+			break
+		}
+	}
+	if ip == "" {
+		return "", false
+	}
+	return "tcp:" + ip + ":6642", true
+}
+
+func shouldClaimOVNCentral(nodeName string, statuses []api.HostStatus, statusErr error) bool {
+	if ovnCentralListenerActive() {
+		return true
+	}
+	if statusErr != nil {
+		return false
+	}
+	for _, st := range filterActiveHosts(statuses) {
+		if st.NodeName != nil && strings.TrimSpace(*st.NodeName) != nodeName {
+			return false
+		}
+	}
+	return true
 }
 
 func remoteEndpointFromLocalIP(ma *Marmot, cfg *MarmotdConfig) (string, bool) {

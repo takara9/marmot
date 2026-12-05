@@ -22,6 +22,7 @@ const (
 
 type schedulerController struct {
 	marmot   *marmotd.Marmot
+	elector  *marmotd.LeaderElector
 	stopChan chan struct{}
 	doneChan chan struct{}
 	stopOnce sync.Once
@@ -40,6 +41,14 @@ func StartSchedulerController(node string, etcdUrl string) (*schedulerController
 		slog.Error("Failed to create marmot instance for scheduler controller", "err", err)
 		return nil, err
 	}
+
+	// 全コントローラーが参照するリーダー判定の取得元として、etcd の選挙を開始する
+	c.elector, err = marmotd.NewLeaderElector(c.marmot.Db.Cli, node, marmotd.SchedulerElectionKey, marmotd.LeaderElectionTTLSeconds)
+	if err != nil {
+		slog.Error("Failed to start scheduler leader election", "err", err)
+		return nil, err
+	}
+	marmotd.SetSchedulerLeaderResolver(c.elector.Leader)
 
 	go func() {
 		defer close(c.doneChan)
@@ -71,6 +80,9 @@ func (c *schedulerController) Stop() {
 	if c.doneChan != nil {
 		<-c.doneChan
 	}
+	// リースを解放して、他ノードへ速やかにリーダーを譲る
+	marmotd.SetSchedulerLeaderResolver(nil)
+	c.elector.Stop()
 }
 
 // schedulerControllerLoop はリーダーノードで未割り当ての PENDING サーバーにノードを割り当てる。

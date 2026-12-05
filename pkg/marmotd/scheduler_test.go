@@ -36,77 +36,32 @@ func newHostStatusWithIscsi(nodeName, hostID string, updatedSecondsAgo int, iscs
 var _ = Describe("スケジューラー", func() {
 
 	Describe("IsSchedulerLeader", func() {
-		Context("アクティブなホストが複数存在する場合", func() {
-			var statuses []api.HostStatus
-
-			BeforeEach(func() {
-				statuses = []api.HostStatus{
-					newHostStatus("hv3", "00000030", 0, 5),
-					newHostStatus("hv1", "00000010", 2, 5),
-					newHostStatus("hv2", "00000020", 1, 5),
-				}
-			})
-
-			It("hostId が最小のノードがリーダーになる", func() {
-				Expect(marmotd.IsSchedulerLeader("hv1", statuses)).To(BeTrue())
-				Expect(marmotd.IsSchedulerLeader("hv2", statuses)).To(BeFalse())
-				Expect(marmotd.IsSchedulerLeader("hv3", statuses)).To(BeFalse())
-			})
+		AfterEach(func() {
+			marmotd.SetSchedulerLeaderResolver(nil)
 		})
 
-		Context("hostId が同値の場合", func() {
-			It("NodeName 辞書順で先頭のノードがリーダーになる", func() {
-				statuses := []api.HostStatus{
-					newHostStatus("hv2", "00000010", 1, 5),
-					newHostStatus("hv1", "00000010", 1, 5),
-				}
-				Expect(marmotd.IsSchedulerLeader("hv1", statuses)).To(BeTrue())
-				Expect(marmotd.IsSchedulerLeader("hv2", statuses)).To(BeFalse())
-			})
+		It("選挙で選ばれたノードのみがリーダーになる（hostId の大小に依存しない）", func() {
+			statuses := []api.HostStatus{
+				newHostStatus("hv1", "00000010", 0, 5),
+				newHostStatus("hv2", "00000020", 0, 5),
+				newHostStatus("hv3", "00000030", 0, 5),
+			}
+			marmotd.SetSchedulerLeaderResolver(func() string { return "hv3" })
+			Expect(marmotd.IsSchedulerLeader("hv1", statuses)).To(BeFalse())
+			Expect(marmotd.IsSchedulerLeader("hv2", statuses)).To(BeFalse())
+			Expect(marmotd.IsSchedulerLeader("hv3", statuses)).To(BeTrue())
 		})
 
-		Context("一部のホストが非アクティブな場合", func() {
-			It("期限切れホストをリーダー候補から除外する", func() {
-				statuses := []api.HostStatus{
-					newHostStatus("hv1", "00000001", 0, 60), // 60秒前 → 非アクティブ
-					newHostStatus("hv2", "000000ff", 0, 5),  // 5秒前  → アクティブ
-				}
-				// hv1 は非アクティブなので hv2 がリーダー
-				Expect(marmotd.IsSchedulerLeader("hv1", statuses)).To(BeFalse())
-				Expect(marmotd.IsSchedulerLeader("hv2", statuses)).To(BeTrue())
-			})
+		It("選挙が未開始の場合は、どのノードもリーダーではない", func() {
+			statuses := []api.HostStatus{newHostStatus("hv1", "00000010", 0, 5)}
+			Expect(marmotd.IsSchedulerLeader("hv1", statuses)).To(BeFalse())
 		})
 
-		Context("アクティブなホストが存在しない場合", func() {
-			It("false を返す", func() {
-				statuses := []api.HostStatus{
-					newHostStatus("hv1", "00000001", 0, 60),
-				}
-				Expect(marmotd.IsSchedulerLeader("hv1", statuses)).To(BeFalse())
-			})
-		})
-
-		Context("HostStatus が空の場合", func() {
-			It("false を返す", func() {
-				Expect(marmotd.IsSchedulerLeader("hv1", nil)).To(BeFalse())
-			})
-		})
-
-		Context("自ノードが存在しない場合", func() {
-			It("false を返す", func() {
-				statuses := []api.HostStatus{
-					newHostStatus("hv1", "00000001", 0, 5),
-				}
-				Expect(marmotd.IsSchedulerLeader("hv9", statuses)).To(BeFalse())
-			})
-		})
-
-		Context("hostId が未設定の場合", func() {
-			It("false を返す", func() {
-				t := time.Now().Add(-5 * time.Second)
-				statuses := []api.HostStatus{{NodeName: util.StringPtr("hv1"), LastUpdated: &t}}
-				Expect(marmotd.IsSchedulerLeader("hv1", statuses)).To(BeFalse())
-			})
+		It("リーダーが不明（空）の場合は、どのノードもリーダーではない", func() {
+			statuses := []api.HostStatus{newHostStatus("hv1", "00000010", 0, 5)}
+			marmotd.SetSchedulerLeaderResolver(func() string { return "" })
+			Expect(marmotd.IsSchedulerLeader("hv1", statuses)).To(BeFalse())
+			Expect(marmotd.IsSchedulerLeader("", statuses)).To(BeFalse())
 		})
 	})
 
@@ -187,7 +142,9 @@ var _ = Describe("スケジューラー", func() {
 					newHostStatus("hv2", "00000005", 5, 5),              // hostId 最小
 					newHostStatus("hv3", "00000030", 5, 5),
 				}
-				// IscsiServer=true を持つアクティブなホストが存在しないため hv2(hostId最小) が担当
+				// IscsiServer=true を持つアクティブなホストが存在しないため、リーダーの hv2 が担当
+				marmotd.SetSchedulerLeaderResolver(func() string { return "hv2" })
+				DeferCleanup(func() { marmotd.SetSchedulerLeaderResolver(nil) })
 				Expect(marmotd.IsIscsiServer("hv1", statuses)).To(BeFalse())
 				Expect(marmotd.IsIscsiServer("hv2", statuses)).To(BeTrue())
 				Expect(marmotd.IsIscsiServer("hv3", statuses)).To(BeFalse())
@@ -195,14 +152,16 @@ var _ = Describe("スケジューラー", func() {
 		})
 
 		Context("IscsiServer=true を持つホストが存在しない場合（フォールバック）", func() {
-			It("HostId が最小のホストが担当する", func() {
+			It("スケジューラーリーダーが担当する", func() {
 				statuses := []api.HostStatus{
 					newHostStatus("hv3", "00000030", 5, 5),
 					newHostStatus("hv1", "00000010", 5, 5),
 					newHostStatus("hv2", "00000020", 5, 5),
 				}
-				Expect(marmotd.IsIscsiServer("hv1", statuses)).To(BeTrue())
-				Expect(marmotd.IsIscsiServer("hv2", statuses)).To(BeFalse())
+				marmotd.SetSchedulerLeaderResolver(func() string { return "hv2" })
+				DeferCleanup(func() { marmotd.SetSchedulerLeaderResolver(nil) })
+				Expect(marmotd.IsIscsiServer("hv1", statuses)).To(BeFalse())
+				Expect(marmotd.IsIscsiServer("hv2", statuses)).To(BeTrue())
 				Expect(marmotd.IsIscsiServer("hv3", statuses)).To(BeFalse())
 			})
 		})
