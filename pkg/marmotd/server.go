@@ -706,6 +706,7 @@ func (m *Marmot) CreateServerManage(id string) (string, error) {
 				Network: vnet.Metadata.Name,
 				PortID:  uuid.New().String(),
 				Bus:     busno,
+				MTU:     overlayGuestMTU(vnet),
 			}
 			if vnet.Spec.BridgeName != nil && shouldAttachOVSInterfaceID(vnet, strings.TrimSpace(*vnet.Spec.BridgeName)) {
 				ns.InterfaceID = ns.PortID
@@ -1677,6 +1678,19 @@ func isManagedOverlayNetwork(vnet api.VirtualNetwork) bool {
 	}
 	mode := strings.TrimSpace(string(*vnet.Spec.OverlayMode))
 	return strings.EqualFold(mode, string(api.Geneve))
+}
+
+// overlayGuestMTU は、Geneve オーバーレイのネットワークへ接続する NIC に設定する MTU を返す。
+// overlay_mtu が未設定、またはオーバーレイでないネットワークの場合は 0（<mtu> を出力しない）。
+func overlayGuestMTU(vnet api.VirtualNetwork) uint {
+	if !isManagedOverlayNetwork(vnet) {
+		return 0
+	}
+	mtu := CurrentConfig().OverlayMTU
+	if mtu <= 0 {
+		return 0
+	}
+	return uint(mtu)
 }
 
 func (m *Marmot) ensureServerNetworkDependencies(serverConfig api.Server) error {

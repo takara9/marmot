@@ -110,9 +110,12 @@ func kubernetesEngineNodeMTUFixScript(nodeIP string) string {
 set -e
 iface=$(ip -o -4 addr show | awk '{print $2, $4}' | grep " %s/" | head -n1 | awk '{print $1}')
 if [ -n "$iface" ]; then
-  ip link set dev "$iface" mtu %d
+  current=$(ip -o link show dev "$iface" | sed -n 's/.* mtu \([0-9][0-9]*\).*/\1/p' | head -n1)
+  if [ -z "$current" ] || [ "$current" -gt %d ]; then
+    ip link set dev "$iface" mtu %d
+  fi
 fi
-`, nodeIP, kubernetesEngineNodeOverlayMTU)
+`, nodeIP, kubernetesEngineNodeOverlayMTU, kubernetesEngineNodeOverlayMTU)
 }
 
 func kubernetesEngineNodeMTUFixUnit() string {

@@ -50,6 +50,7 @@ type NetSpec struct {
 	Vlans       []uint
 	IsTrunk     bool
 	Bus         uint
+	MTU         uint // 0 の場合は <mtu> を出力しない
 }
 
 type ChannelSpec struct {
@@ -358,6 +359,10 @@ func CreateDomainXML(vs ServerSpec) *libvirtxml.Domain {
 		// PCIアドレス (KVM用)
 		if n.Bus != 0 {
 			iface.Address = pciAddr(n.Bus, 0, 0)
+		}
+
+		if n.MTU != 0 {
+			iface.MTU = &libvirtxml.DomainInterfaceMTU{Size: n.MTU}
 		}
 
 		dom.Devices.Interfaces = append(dom.Devices.Interfaces, iface)
