@@ -228,7 +228,10 @@ func (d *Database) ensureLiveSession() error {
 
 // UnlockKey: エラーを無視してでも必ず呼ぶ想定
 func (d *Database) UnlockKey(m *concurrency.Mutex) {
-	_ = m.Unlock(d.Ctx)
+	// etcd への RPC が完了しない場合に、呼び出し元のコントローラーのループが停止し続けないよう期限を付ける
+	ctx, cancel := context.WithTimeout(d.Ctx, 5*time.Second)
+	defer cancel()
+	_ = m.Unlock(ctx)
 }
 
 // 単純 Put（ロック前提・上書きで良い場合）
