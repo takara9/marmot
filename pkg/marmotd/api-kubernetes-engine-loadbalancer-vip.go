@@ -64,6 +64,12 @@ func (s *Server) ApiCreateKubernetesEngineLoadBalancerVip(ctx echo.Context, id s
 		return ctx.JSON(http.StatusInternalServerError, api.Error{Code: 1, Message: err.Error()})
 	}
 
+	unlockVip, err := s.Ma.Db.LockLoadBalancerVip()
+	if err != nil {
+		return ctx.JSON(http.StatusInternalServerError, api.Error{Code: 1, Message: err.Error()})
+	}
+	defer unlockVip()
+
 	vnetID := api.VirtualNetworkID(vnet)
 	vip, _, err := s.Ma.Db.AllocateIPOnNetwork(vnetID, ipnet.Id, fqdn, ipnet)
 	if err != nil {

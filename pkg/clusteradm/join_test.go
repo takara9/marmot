@@ -70,7 +70,7 @@ func TestJoinSuccess(t *testing.T) {
 		t.Fatalf("Join() error = %v\n%s", err, out.String())
 	}
 
-	wantCalls := "stop marmot.service,disable --now etcd.service,start marmot.service"
+	wantCalls := "stop --no-block marmot.service,kill -s SIGKILL marmot.service,stop marmot.service,disable --now etcd.service,start marmot.service"
 	if strings.Join(f.calls, ",") != wantCalls {
 		t.Fatalf("systemctl calls = %v, want %s", f.calls, wantCalls)
 	}
@@ -219,7 +219,7 @@ func TestJoinRollsBackWhenNotRegistered(t *testing.T) {
 	if f.config(t) != testConfig {
 		t.Fatalf("config not restored:\n%s", f.config(t))
 	}
-	wantCalls := "stop marmot.service,disable --now etcd.service,start marmot.service,stop marmot.service,enable --now etcd.service,restart marmot.service"
+	wantCalls := "stop --no-block marmot.service,kill -s SIGKILL marmot.service,stop marmot.service,disable --now etcd.service,start marmot.service,stop marmot.service,enable --now etcd.service,restart marmot.service"
 	if strings.Join(f.calls, ",") != wantCalls {
 		t.Fatalf("systemctl calls = %v\nwant %s", f.calls, wantCalls)
 	}

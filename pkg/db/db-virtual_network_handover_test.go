@@ -70,7 +70,36 @@ var _ = Describe("ネットワーク head の引き継ぎ", Ordered, func() {
 		Expect(*got.Metadata.NodeName).To(Equal("node-a"))
 	})
 
-	It("ACTIVE の follower を優先して head を移し、その follower は削除する", func() {
+	It("未構築(WAITING)の follower にしか引き継げない場合は ErrHeadCandidateNotReady を返す", func() {
+		_, err := v.HandOverNetworkHead(api.VirtualNetworkID(head), []string{"node-b"})
+		Expect(err).To(MatchError(db.ErrHeadCandidateNotReady))
+	})
+
+	It("削除要求済みの head は ErrHeadDeletionRequested で拒否し、何も変更しない", func() {
+		id := api.VirtualNetworkID(head)
+		latest, err := v.GetVirtualNetworkById(id)
+		Expect(err).NotTo(HaveOccurred())
+		latest.Status.DeletionTimeStamp = util.TimePtr(time.Now())
+		Expect(v.UpdateVirtualNetworkById(id, latest)).To(Succeed())
+		// 後続の spec が共有の head を使うため、削除要求を元に戻す
+		DeferCleanup(func() {
+			restored, getErr := v.GetVirtualNetworkById(id)
+			Expect(getErr).NotTo(HaveOccurred())
+			restored.Status.DeletionTimeStamp = nil
+			Expect(v.PutVirtualNetworkByIDForTest(restored)).To(Succeed())
+		})
+
+		_, err = v.HandOverNetworkHead(id, []string{"node-c"})
+		Expect(err).To(MatchError(db.ErrHeadDeletionRequested))
+
+		got, err := v.GetVirtualNetworkById(id)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(*got.Metadata.NodeName).To(Equal("node-a"))
+		_, err = v.GetVirtualNetworkById(followerC)
+		Expect(err).NotTo(HaveOccurred())
+	})
+
+	It("ACTIVE の follower に head を移し、その follower は削除する", func() {
 		node, err := v.HandOverNetworkHead(api.VirtualNetworkID(head), []string{"node-b", "node-c"})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(node).To(Equal("node-c"))

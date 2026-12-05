@@ -335,6 +335,12 @@ $ mactl cluster
 
 # ノードの離脱（そのノード上の VM とボリュームは削除されます）
 $ sudo maadm cluster leave <CLUSTER-ID>
+
+# 応答しないノード（例: m1）が残した仮想ネットワークとホスト情報の除去（稼働中のノードで実行）
+$ sudo maadm cluster prune-node <CLUSTER-ID> m1 --dry-run
+
+# ホスト情報に存在しないノードの仮想ネットワークを、まとめて検出して除去
+$ sudo maadm cluster prune-networks <CLUSTER-ID> --dry-run
 ```
 
 `--dry-run` で変更内容だけを確認できます。`maadm` は改修中のため、最初に `--dry-run` で確認してから実行してください。

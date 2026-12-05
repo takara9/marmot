@@ -37,17 +37,17 @@ etcdの可用性は、etcdクラスタを構成することで対応を計画し
 クラスタのコントロールノードにするノードで、`maadm cluster init` を実行します。
 
 ```console
-root@marmot1:~# maadm cluster init --etcd-ip 172.16.0.201 --underlay-interface enp2s0
+root@marmot1:~# maadm cluster init --etcd-ip 172.16.100.101 --underlay-interface enp2s0
 以下の変更を行います。
-  /etc/systemd/system/etcd.service.d/marmot-cluster.conf: DAEMON_ARGS で etcd を http://172.16.0.201:2379 へ公開
-  /etc/marmot/marmotd.json: etcd_url=http://172.16.0.201:2379, default_underlay_interface=enp2s0
+  /etc/systemd/system/etcd.service.d/marmot-cluster.conf: DAEMON_ARGS で etcd を http://172.16.100.101:2379 へ公開
+  /etc/marmot/marmotd.json: etcd_url=http://172.16.100.101:2379, default_underlay_interface=enp2s0
   etcd 内: クラスタ情報（CLUSTER-ID, マスター=marmot1）を保存
   etcd.service と marmot.service を再起動します（API が一時的に利用できなくなります。稼働中の VM は停止しません）
 続行しますか? [y/N]: y
 CLUSTER-ID: 6f1c0c0e-....
-etcd: http://172.16.0.201:2379
+etcd: http://172.16.100.101:2379
 他のノードで次のコマンドを実行してください:
-  maadm cluster join 6f1c0c0e-.... --master-node 172.16.0.201
+  maadm cluster join 6f1c0c0e-.... --master-node 172.16.100.101 --underlay-interface enp2s0
 ```
 
 | オプション | 説明 | 既定値 |
@@ -71,7 +71,7 @@ etcd: http://172.16.0.201:2379
 クラスタへ編入するノードで、`init` が表示した CLUSTER-ID と、マスターの IP アドレスを指定して、`maadm cluster join` を実行します。
 
 ```console
-root@marmot2:~# maadm cluster join 6f1c0c0e-.... --master-node 172.16.0.201 --underlay-interface enp2s0
+root@marmot2:~# maadm cluster join 6f1c0c0e-.... --master-node 172.16.100.101 --underlay-interface enp2s0
 ```
 
 | オプション | 説明 | 既定値 |
@@ -103,10 +103,29 @@ root@marmot2:~# maadm cluster leave 6f1c0c0e-....
 - マスターノードは離脱できません。マスターを外す場合は、先に他のノードを離脱させてください。
 - VM の削除には、離脱するノードの `marmot.service` が稼働している必要があります。VM のシャットダウンが 120 秒で完了しない場合は、強制停止して削除します。
 - VM を削除できなかった場合は、メンバーのまま中断します。再実行すると、残りの VM から続行します。
+- 離脱するノードが head の仮想ネットワークは、残りのノードの follower へ引き継ぎます。mgmt 以外で、引き継げる follower が無いものは、割り当て済みの IP アドレスの記録とともに削除します。ただし、持ち主（VM など）が存続する IP の割り当てがある場合は、削除せずに中止します。
 - クラスタから自ノードの情報を削除した後、ローカルの etcd を有効にして、`etcd_url` を `http://127.0.0.1:2379` に戻し、OVN の `ovn-remote` と SB DB 上の chassis を削除して、marmot をシングルノードとして起動します。
   OVN のクリーンアップに失敗した場合は、警告と手動コマンドを表示して、離脱は完了します。
 - ローカル構成の復元で失敗した場合は、原因を解消して再実行すると、その手順から続行します。
 - 再びクラスタへ参加する場合は、`maadm cluster join` を実行します。
+
+### 応答しないノードの情報をクラスタから取り除く
+
+ノードが故障や再構築で失われ、`leave` を実行できない場合は、`mactl get net` に、存在しないノードの仮想ネットワークが残ります。
+`mactl delete net` では削除できないため、クラスタの稼働中のノードで、`maadm cluster prune-node` を実行します。
+
+```console
+root@marmot1:~# maadm cluster prune-node 6f1c0c0e-.... m1 --dry-run
+root@marmot1:~# maadm cluster prune-node 6f1c0c0e-.... m1
+```
+
+- 最初に `--dry-run` で、削除される内容を確認してください。`m1` には、`mactl get net` の NODE 列に表示される名前を指定します。
+- 対象ノードの仮想ネットワークとホスト情報を、`/etc/marmot/marmotd.json.prune-<ノード名>-<UNIX時刻>.json` へ保存してから、head の引き継ぎまたは削除と、follower とホスト情報の削除を行い、OVN の chassis を削除します。
+- 対象ノードに割り当てられた VM とボリュームは、削除しません。
+- マスターノード、実行ノード自身、稼働中のノード（ホスト情報が 30 秒以内に更新されている）は、対象にできません。
+- 削除するネットワークに、稼働中の VM が使用中の IP がある場合は、IPAM を、同名の他の head ネットワーク（例: 他のノードの `host-bridge`）へ付け替えてから削除します。付け替えられない場合は、何も削除せずに中止します。
+- ノード名を指定せず、ホスト情報に存在しないノードのネットワークをまとめて取り除くには、`maadm cluster prune-networks <CLUSTER-ID>` を使います。
+- 詳しくは、[HOWTO-marmot-cluster.md](HOWTO-marmot-cluster.md) を参照してください。
 
 ### 手動構成のクラスタを maadm の管理へ移行する
 
@@ -164,7 +183,7 @@ root@marmot1:/tmp# hostid
 ```console
 root@marmot1:/tmp# vi  /usr/lib/systemd/system/etcd.service
 root@marmot1:/tmp# grep DAEMON_ARGS=  /usr/lib/systemd/system/etcd.service
-Environment=DAEMON_ARGS="--listen-client-urls http://172.16.0.201:2379 --advertise-client-urls http://172.16.0.201:2379"
+Environment=DAEMON_ARGS="--listen-client-urls http://172.16.100.101:2379 --advertise-client-urls http://172.16.100.101:2379"
 ```
 
 変更した設定を再読込してetcdを起動する。
@@ -187,7 +206,7 @@ root@marmot1:/tmp# systemctl status etcd
 ```json
 {
   "node_name": "marmot1",
-  "etcd_url": "http://172.16.0.201:2379",  このアドレスは、クラスタに公開するIPアドレスを設定します。
+  "etcd_url": "http://172.16.100.101:2379",  このアドレスは、クラスタに公開するIPアドレスを設定します。
   "dns_listen_addr": "192.168.1.201:53",　 他のクラスタメンバー、VMからも参照できるアドレスを設定します。
   "default_underlay_interface": "enp2s0",　marmot ノード間で、オーバーレイ・ネットワークに使用する インターフェースです。
 　＜他省略＞
@@ -200,7 +219,7 @@ root@marmot1:/tmp# systemctl status etcd
 ```json
 {
   "node_name": "marmot2",
-  "etcd_url": "http://172.16.0.201:2379",　　マスターのIPアドレスを設定します。
+  "etcd_url": "http://172.16.100.101:2379",　　マスターのIPアドレスを設定します。
   "dns_listen_addr": "192.168.1.202:53",     他のクラスタメンバー、VMからも参照できるアドレスを設定します。
   "default_underlay_interface": "enp2s0",　　オーバーレイネットワーク用のNICを指定します。
 　＜他省略＞
@@ -251,10 +270,10 @@ $ sudo systemctl restart marmot
 ```console
 ubuntu@ws1:~$ mactl cluster
 ID: 6f1c0c0e-....
-NODE             HOSTID     IP              CAP_CPU CAP_MEM(MB)  TOTAL RUNNING STOPPED     VCPU  MEM(MB)    VNETS AGE
-marmot1          61e3eba0   172.16.0.201          8      15991      0       0       0        0        0        6 56d
-marmot2          9bffb5e3   172.16.0.202          8      15991      0       0       0        0        0        6 56d
-marmot3          67aa9474   172.16.0.203          8      15991      0       0       0        0        0        6 56d
+NODE             HOSTID     IP                CAP_CPU CAP_MEM(MB)  TOTAL RUNNING STOPPED     VCPU  MEM(MB)    VNETS AGE
+marmot1          61e3eba0   172.16.100.101          8      15991      0       0       0        0        0        6 56d
+marmot2          9bffb5e3   172.16.100.102          8      15991      0       0       0        0        0        6 56d
+marmot3          67aa9474   172.16.100.103          8      15991      0       0       0        0        0        6 56d
 ```
 
 `-o json` と `-o yaml` では、メンバーの一覧だけが出力されます。

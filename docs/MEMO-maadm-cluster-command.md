@@ -40,7 +40,7 @@ sudo maadm cluster init --etcd-ip 10.1.0.13 --underlay-interface br0
     - etcd にクラスタ有効の情報がすでにある場合は、CLUSTER-ID を表示して正常終了する（再実行しても ID は変わらない）。
 2. etcd の外部公開
     - `etcd.service` の `--listen-client-urls` と `--advertise-client-urls` を、`http://<etcd-ip>:2379` へ変更する。
-      localhost からの接続を維持するため、`--listen-client-urls` は `http://127.0.0.1:2379,http://<etcd-ip>:2379` とする。
+      localhost（`http://127.0.0.1:2379`）では待ち受けない。
     - `systemctl daemon-reload` の後に etcd を再起動し、`etcdctl endpoint health` で起動を確認する。
 3. `/etc/marmot/marmotd.json` の更新
     - `etcd_url` を `http://<etcd-ip>:2379` へ変更する。
@@ -123,7 +123,7 @@ sudo maadm cluster join CLUSTER-UUID --master-node 10.1.0.13 --underlay-interfac
         - 一致しない、またはマスターへ接続できない場合は、エラーメッセージを表示して、何も変更せずに終了する。
     - 登録済みのノードと、`node_name` および HOSTID が重複していないことを確認する。重複している場合は、エラーを表示して終了する。
 3. ローカル構成の変更
-    - ローカルの marmotd を停止する。
+    - ローカルの marmotd を、終了処理を待たずに SIGKILL で即時停止する（`systemctl kill -s SIGKILL`）。
     - ローカルの etcd を停止して、起動しないように無効化する（`systemctl disable --now etcd`）。クラスタでは、マスターの etcd だけを使う。
     - `/etc/marmot/marmotd.json` を更新する。それ以外の項目は変更しない。
         - `etcd_url`: マスターノードの etcd のURL（例: `http://10.1.0.13:2379`）。
@@ -189,6 +189,8 @@ sudo maadm cluster leave CLUSTER-UUID
 3. クラスタ上の自ノード情報の削除
     - etcd の自ノードのホスト情報（`/marmot/hoststatus` 配下の自ノードのエントリ）を削除する。
     - ホスト情報が残ると、スケジューラのリーダー選出（HOSTID が最小のノード）や、`mactl cluster` の表示に影響する。
+    - 自ノードが head の仮想ネットワークは、残りのノードの follower へ head を引き継ぐ。mgmt 以外で、引き継げる follower が無いネットワークは、他のノードで使われないため、etcd から削除する。
+    - 自ノードの follower ネットワークは、etcd から削除する。
 4. ローカル構成の復元
     - marmotd を停止する。
     - `/etc/marmot/marmotd.json` の `etcd_url` を、ローカルの etcd（`http://127.0.0.1:2379`）に戻す。それ以外の項目は変更しない。
@@ -216,3 +218,29 @@ sudo maadm cluster leave CLUSTER-UUID
 ### 確認方法
 離脱したノードで、`mactl cluster` を実行すると、シングルノードのクラスタ情報なしの状態（クラスタ無効）になっている。
 残りのノードで `mactl cluster` を実行すると、離脱したノードが表示されない。
+
+## 応答しないノードの情報を、クラスタから取り除く
+ノードが故障や再構築で失われると、そのノード上で `maadm cluster leave` を実行できず、etcd に仮想ネットワークやホスト情報が残る。
+`mactl delete net` は、対象ノードのコントローラーが処理する前提のため、残ったネットワークを削除できない。
+クラスタの任意のノードで、`maadm cluster prune-node` を root 権限で実行すると、これらを取り除く。
+
+```bash
+sudo maadm cluster prune-node CLUSTER-UUID NODE-NAME [--dry-run] [--force]
+```
+
+- 対象ノードのホスト情報が、30 秒以内に更新されている場合は、稼働中とみなして拒否する。マスターノードと、実行ノード自身も拒否する。
+- 実行前に、対象のネットワークとホスト情報を、`/etc/marmot/marmotd.json.prune-NODE-NAME-<UNIX時刻>.json` へ保存する。
+- 対象ノードが head のネットワークは、残りのノードの follower へ引き継ぐ。mgmt 以外で、引き継げないものは、割り当て済みの IP アドレスの記録とともに削除する。持ち主（VM 名、MKE の control plane、内部 DNS に登録された LoadBalancer VIP の FQDN）が存続する IP がある場合は、IPAM（IP ネットワークと割り当て記録）を、名前引きされる同名の他の head ネットワークへ、1つの etcd トランザクションで付け替えてから削除する。付け替えられない場合は、何も削除せずに中止する。
+  - 付け替え先は、削除するネットワークを除いて、名前引き（`GetVirtualNetworkByName`）が返す head ネットワークに揃える。揃えないと、名前引きされたネットワークに IPAM が無く、既存の割り当てと重複する IP が、別の IPAM から払い出される。
+- 対象ノードの follower ネットワークとホスト情報を削除し、OVN の SB DB から、ノード名と同名の chassis を削除する（失敗しても続行する）。
+- 対象ノードに割り当てられた VM とボリュームは、削除しない。VM がある場合は、警告を表示する。
+- 失敗した場合は、原因を解消して再実行すると、残りの対象から続行する。
+
+### ホスト情報に存在しないノードの検出（`prune-networks`）
+```bash
+sudo maadm cluster prune-networks CLUSTER-UUID [--dry-run] [--force]
+```
+- ネットワークの `nodeName` が、ホスト情報、マスターノード、自ノードのいずれにも該当しないノードを、検出する。
+- 検出したノードごとに、`prune-node` と同じ処理を行う。確認は、全ノード分をまとめて1回取る。
+- ホスト情報が残っているノードは、対象にしない（稼働中かどうかの判定が必要なため。`prune-node` で指定する）。
+

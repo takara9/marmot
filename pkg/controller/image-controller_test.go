@@ -2,17 +2,91 @@ package controller
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
+	"github.com/takara9/marmot/api"
+	"github.com/takara9/marmot/pkg/db"
 	"github.com/takara9/marmot/pkg/marmotd"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
+
+var _ = Describe("retryOrphanedFollowerSync", func() {
+	It("returns a CREATING follower to WAITING only when no sync is running", func() {
+		binary, err := exec.LookPath("etcd")
+		if err != nil {
+			Skip("etcd binary not available")
+		}
+		listener := func() string {
+			l, err := net.Listen("tcp", "127.0.0.1:0")
+			Expect(err).NotTo(HaveOccurred())
+			address := l.Addr().String()
+			Expect(l.Close()).To(Succeed())
+			return "http://" + address
+		}
+		clientURL, peerURL := listener(), listener()
+		processCtx, stopProcess := context.WithCancel(context.Background())
+		cmd := exec.CommandContext(processCtx, binary,
+			"--name", "orphan-sync-test", "--data-dir", GinkgoT().TempDir(),
+			"--listen-client-urls", clientURL, "--advertise-client-urls", clientURL,
+			"--listen-peer-urls", peerURL, "--initial-advertise-peer-urls", peerURL,
+			"--initial-cluster", "orphan-sync-test="+peerURL,
+			"--logger", "zap", "--log-level", "error")
+		Expect(cmd.Start()).To(Succeed())
+		DeferCleanup(func() {
+			stopProcess()
+			_ = cmd.Wait()
+		})
+
+		var database *db.Database
+		Eventually(func() error {
+			database, err = db.NewDatabase(clientURL)
+			return err
+		}).WithTimeout(10 * time.Second).WithPolling(100 * time.Millisecond).Should(Succeed())
+		DeferCleanup(func() { _ = database.Close() })
+
+		putImage := func(id, syncRole string) api.Image {
+			labels := map[string]interface{}{}
+			if syncRole != "" {
+				labels[db.ImageLabelSyncRole] = syncRole
+			}
+			img := api.Image{
+				Metadata: api.Metadata{Id: id, Name: "ubuntu24.04", Labels: &labels},
+				Status:   &api.Status{StatusCode: db.IMAGE_CREATING, Status: &[]string{db.ImageStatus[db.IMAGE_CREATING]}[0]},
+			}
+			Expect(database.PutJSON(db.ImagePrefix+"/"+id, img)).To(Succeed())
+			return img
+		}
+		statusOf := func(id string) int {
+			img, err := database.GetImage(id)
+			Expect(err).NotTo(HaveOccurred())
+			return img.Status.StatusCode
+		}
+
+		c := &imageController{marmot: &marmotd.Marmot{NodeName: "node-3", Db: database}}
+
+		running := putImage("running", "follower")
+		c.syncingFollowers.Store("running", struct{}{})
+		Expect(c.retryOrphanedFollowerSync(running)).To(Succeed())
+		Expect(statusOf("running")).To(Equal(db.IMAGE_CREATING))
+
+		head := putImage("head", "")
+		Expect(c.retryOrphanedFollowerSync(head)).To(Succeed())
+		Expect(statusOf("head")).To(Equal(db.IMAGE_CREATING))
+
+		orphan := putImage("orphan", "follower")
+		Expect(c.retryOrphanedFollowerSync(orphan)).To(Succeed())
+		Expect(statusOf("orphan")).To(Equal(db.IMAGE_WAITING))
+	})
+})
 
 var _ = Describe("downloadImageFromHeadWithContext", func() {
 	It("tries HTTPS first regardless of the follower's own TLS configuration", func() {
@@ -50,6 +124,21 @@ var _ = Describe("downloadImageFromHeadWithContext", func() {
 		destPath := filepath.Join(GinkgoT().TempDir(), "image.qcow2")
 		httpsURL := "https://" + strings.TrimPrefix(server.URL, "http://")
 		Expect(downloadImageFromHeadWithContext(context.Background(), httpsURL, destPath, "test-token")).To(Succeed())
+
+		data, err := os.ReadFile(destPath)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(data)).To(Equal("qcow2-bytes"))
+	})
+
+	It("downloads from a head node that uses a self-signed certificate", func() {
+		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("qcow2-bytes"))
+		}))
+		defer server.Close()
+
+		destPath := filepath.Join(GinkgoT().TempDir(), "image.qcow2")
+		Expect(downloadImageFromHeadWithContext(context.Background(), server.URL, destPath, "test-token")).To(Succeed())
 
 		data, err := os.ReadFile(destPath)
 		Expect(err).NotTo(HaveOccurred())

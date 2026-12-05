@@ -3,7 +3,6 @@ package controller
 import (
 	"context"
 	"crypto/tls"
-	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -42,6 +41,7 @@ type imageController struct {
 	workers           sync.WaitGroup // イメージ作成・同期の goroutine
 	imageSyncAuthMu   sync.Mutex     // imageSyncAPIToken の保護
 	imageSyncAPIToken string
+	syncingFollowers  sync.Map // 同期処理の goroutine が実行中の follower イメージ ID
 }
 
 // Stop はコントローラーの定期処理を停止し、進行中のイメージ作成・同期の完了を待機する。
@@ -204,7 +204,9 @@ func (c *imageController) imageControllerLoop() {
 			}
 		case db.IMAGE_CREATING:
 			slog.Debug("イメージの作成処理を継続", "image", image.Metadata.Name)
-			// ここにイメージの作成処理の継続を実装
+			if err := c.retryOrphanedFollowerSync(image); err != nil {
+				slog.Error("中断されたフォロワーイメージ同期の再試行準備に失敗", "imageId", image.Metadata.Id, "err", err)
+			}
 		case db.IMAGE_WAITING:
 			slog.Debug("イメージはヘッドノード完了待ち", "image", image.Metadata.Name)
 			if err := c.startFollowerSync(image); err != nil {
@@ -302,9 +304,12 @@ func (c *imageController) startFollowerSync(waitingImage api.Image) error {
 		if dbErr := c.marmot.Db.UpdateImageStatusMessage(waitingImage.Metadata.Id, db.IMAGE_CREATING, "ヘッドノードからQCOW2イメージを取得中"); dbErr != nil {
 			slog.Error("UpdateImageStatusMessage() failed", "imageId", waitingImage.Metadata.Id, "err", dbErr)
 		}
+		// 制御ループは直列に実行されるため、このメソッドの復帰前に登録すれば、実行中の同期を中断済みと誤判定しない
+		c.syncingFollowers.Store(waitingImage.Metadata.Id, struct{}{})
 		c.workers.Add(1)
 		go func(image api.Image, head api.Image) {
 			defer c.workers.Done()
+			defer c.syncingFollowers.Delete(image.Metadata.Id)
 			if err := c.syncFollowerImageFromHead(image, head); err != nil {
 				slog.Error("フォロワーイメージ同期に失敗", "imageId", image.Metadata.Id, "headImageId", head.Metadata.Id, "err", err)
 				if dbErr := c.marmot.Db.UpdateImageStatusMessage(image.Metadata.Id, db.IMAGE_CREATION_FAILED, err.Error()); dbErr != nil {
@@ -322,6 +327,27 @@ func (c *imageController) startFollowerSync(waitingImage api.Image) error {
 	}
 
 	return nil
+}
+
+// retryOrphanedFollowerSync は、CREATING のまま同期処理が実行されていない follower イメージを WAITING へ戻し、同期を再試行させる。
+// 同期の失敗を FAILED として記録できなかった場合や、marmotd の再起動で同期が中断された場合に、CREATING のまま残るため。
+func (c *imageController) retryOrphanedFollowerSync(image api.Image) error {
+	if image.Metadata.Labels == nil || db.GetFollowerSyncRole(*image.Metadata.Labels) != "follower" {
+		return nil
+	}
+	if _, running := c.syncingFollowers.Load(image.Metadata.Id); running {
+		return nil
+	}
+	// 一覧の取得後に同期が完了している場合があるため、最新の状態を確認する
+	latest, err := c.marmot.Db.GetImage(image.Metadata.Id)
+	if err != nil {
+		return err
+	}
+	if latest.Status == nil || latest.Status.StatusCode != db.IMAGE_CREATING {
+		return nil
+	}
+	slog.Warn("同期処理が実行されていない CREATING のフォロワーイメージを WAITING へ戻します", "imageId", image.Metadata.Id, "nodeName", image.Metadata.NodeName)
+	return c.marmot.Db.UpdateImageStatusMessage(image.Metadata.Id, db.IMAGE_WAITING, "同期が中断されたため再試行します")
 }
 
 func (c *imageController) syncFollowerImageFromHead(followerImage api.Image, headImage api.Image) error {
@@ -538,28 +564,6 @@ func buildHeadImageDownloadURL(headIP, imageID string) string {
 	return fmt.Sprintf("https://%s:%s/api/v1/image/%s/qcow2", headIP, port, imageID)
 }
 
-// buildHeadImageDownloadTLSConfig は、このノードに tls_cert_file が設定されている場合に
-// それを信頼するルート証明書へ追加したTLS設定を返す。未設定時は nil を返す（システム証明書のみ）。
-func buildHeadImageDownloadTLSConfig() (*tls.Config, error) {
-	cfg := marmotd.CurrentConfig()
-	certFile := strings.TrimSpace(cfg.TLSCertFile)
-	if certFile == "" || strings.TrimSpace(cfg.TLSKeyFile) == "" {
-		return nil, nil
-	}
-	certData, err := os.ReadFile(certFile)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read marmotd TLS certificate %q: %w", certFile, err)
-	}
-	pool, err := x509.SystemCertPool()
-	if err != nil || pool == nil {
-		pool = x509.NewCertPool()
-	}
-	if !pool.AppendCertsFromPEM(certData) {
-		return nil, fmt.Errorf("failed to parse marmotd TLS certificate %q", certFile)
-	}
-	return &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}, nil
-}
-
 func downloadImageFromHeadWithContext(ctx context.Context, sourceURL, destPath, authToken string) error {
 	err := downloadImageFromHeadOnce(ctx, sourceURL, destPath, authToken)
 	if err != nil && strings.HasPrefix(sourceURL, "https://") && errors.Is(err, http.ErrSchemeMismatch) && isHTTPAllowedHead(sourceURL) {
@@ -586,12 +590,11 @@ func isHTTPAllowedHead(sourceURL string) bool {
 
 func downloadImageFromHeadOnce(ctx context.Context, sourceURL, destPath, authToken string) error {
 	client := &http.Client{Timeout: marmotd.CurrentConfig().ImageDownloadTimeout()}
-	tlsConfig, err := buildHeadImageDownloadTLSConfig()
-	if err != nil {
-		return err
-	}
-	if tlsConfig != nil {
-		client.Transport = &http.Transport{Proxy: http.ProxyFromEnvironment, TLSClientConfig: tlsConfig}
+	// 各ノードが個別の自己署名証明書で HTTPS を待ち受けるため、ノード間のイメージ同期では
+	// 証明書を検証せず、通信の暗号化のみを行う。
+	client.Transport = &http.Transport{
+		Proxy:           http.ProxyFromEnvironment,
+		TLSClientConfig: &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12},
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, sourceURL, nil)
 	if err != nil {

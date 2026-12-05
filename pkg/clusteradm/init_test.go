@@ -40,8 +40,12 @@ type fakeStore struct {
 	deletedHosts     []string
 	deletedFollowers []string
 	followerNetworks []string
+	networks         []api.VirtualNetwork
+	allocatedIPs     []AllocatedIP
 	handedOver       []string
 	handOverErr      error
+	handedOverHeads  []string
+	handOverHeadsErr error
 	cordoned         []string
 	volumes          map[string]bool
 }
@@ -121,6 +125,23 @@ func (s *fakeStore) DeleteHostStatus(name string) error {
 func (s *fakeStore) HandOverManagementHead(name string, remaining []string) error {
 	s.handedOver = append(s.handedOver, name+"->"+strings.Join(remaining, ","))
 	return s.handOverErr
+}
+
+func (s *fakeStore) HandOverHeadNetworks(name string, remaining []string) error {
+	s.handedOverHeads = append(s.handedOverHeads, name+"->"+strings.Join(remaining, ","))
+	return s.handOverHeadsErr
+}
+
+func (s *fakeStore) ListAllocatedIPs(api.VirtualNetwork) ([]AllocatedIP, error) {
+	return s.allocatedIPs, nil
+}
+
+func (s *fakeStore) ListNetworks() ([]api.VirtualNetwork, error) {
+	return s.networks, nil
+}
+
+func (s *fakeStore) ListNetworksOnNode(name string) ([]api.VirtualNetwork, error) {
+	return s.networks, nil
 }
 
 func (s *fakeStore) ListFollowerNetworkNames(name string) ([]string, error) {
@@ -208,7 +229,7 @@ func TestInitSuccess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "--listen-client-urls http://127.0.0.1:2379,http://10.1.0.13:2379 --advertise-client-urls http://10.1.0.13:2379"
+	want := "--listen-client-urls http://10.1.0.13:2379 --advertise-client-urls http://10.1.0.13:2379"
 	if !strings.Contains(string(dropIn), want) {
 		t.Fatalf("drop-in = %q, want to contain %q", dropIn, want)
 	}
@@ -232,7 +253,7 @@ func TestInitSuccess(t *testing.T) {
 	if strings.Join(f.calls, ",") != strings.Join(wantCalls, ",") {
 		t.Fatalf("systemctl calls = %v, want %v", f.calls, wantCalls)
 	}
-	for _, s := range []string{"CLUSTER-ID: 6f1c0c0e-test", "maadm cluster join 6f1c0c0e-test --master-node 10.1.0.13"} {
+	for _, s := range []string{"CLUSTER-ID: 6f1c0c0e-test", "maadm cluster join 6f1c0c0e-test --master-node 10.1.0.13 --underlay-interface br0"} {
 		if !strings.Contains(out.String(), s) {
 			t.Fatalf("output missing %q:\n%s", s, out.String())
 		}
