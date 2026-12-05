@@ -241,6 +241,7 @@ func (m *Marmot) attachManagementNetworkInterface(serverConfig *api.Server, virt
 		Network: vnet.Metadata.Name,
 		PortID:  uuid.New().String(),
 		Bus:     busno,
+		MTU:     overlayGuestMTU(vnet),
 	}
 	if vnet.Spec.BridgeName != nil && shouldAttachOVSInterfaceID(vnet, strings.TrimSpace(*vnet.Spec.BridgeName)) {
 		ns.InterfaceID = ns.PortID
