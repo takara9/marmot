@@ -229,7 +229,7 @@ func TestInitSuccess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "--listen-client-urls http://127.0.0.1:2379,http://10.1.0.13:2379 --advertise-client-urls http://10.1.0.13:2379"
+	want := "--listen-client-urls http://10.1.0.13:2379 --advertise-client-urls http://10.1.0.13:2379"
 	if !strings.Contains(string(dropIn), want) {
 		t.Fatalf("drop-in = %q, want to contain %q", dropIn, want)
 	}
@@ -253,7 +253,7 @@ func TestInitSuccess(t *testing.T) {
 	if strings.Join(f.calls, ",") != strings.Join(wantCalls, ",") {
 		t.Fatalf("systemctl calls = %v, want %v", f.calls, wantCalls)
 	}
-	for _, s := range []string{"CLUSTER-ID: 6f1c0c0e-test", "maadm cluster join 6f1c0c0e-test --master-node 10.1.0.13"} {
+	for _, s := range []string{"CLUSTER-ID: 6f1c0c0e-test", "maadm cluster join 6f1c0c0e-test --master-node 10.1.0.13 --underlay-interface br0"} {
 		if !strings.Contains(out.String(), s) {
 			t.Fatalf("output missing %q:\n%s", s, out.String())
 		}

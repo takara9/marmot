@@ -37,17 +37,17 @@ etcdの可用性は、etcdクラスタを構成することで対応を計画し
 クラスタのコントロールノードにするノードで、`maadm cluster init` を実行します。
 
 ```console
-root@marmot1:~# maadm cluster init --etcd-ip 172.16.0.201 --underlay-interface enp2s0
+root@marmot1:~# maadm cluster init --etcd-ip 172.16.100.101 --underlay-interface enp2s0
 以下の変更を行います。
-  /etc/systemd/system/etcd.service.d/marmot-cluster.conf: DAEMON_ARGS で etcd を http://172.16.0.201:2379 へ公開
-  /etc/marmot/marmotd.json: etcd_url=http://172.16.0.201:2379, default_underlay_interface=enp2s0
+  /etc/systemd/system/etcd.service.d/marmot-cluster.conf: DAEMON_ARGS で etcd を http://172.16.100.101:2379 へ公開
+  /etc/marmot/marmotd.json: etcd_url=http://172.16.100.101:2379, default_underlay_interface=enp2s0
   etcd 内: クラスタ情報（CLUSTER-ID, マスター=marmot1）を保存
   etcd.service と marmot.service を再起動します（API が一時的に利用できなくなります。稼働中の VM は停止しません）
 続行しますか? [y/N]: y
 CLUSTER-ID: 6f1c0c0e-....
-etcd: http://172.16.0.201:2379
+etcd: http://172.16.100.101:2379
 他のノードで次のコマンドを実行してください:
-  maadm cluster join 6f1c0c0e-.... --master-node 172.16.0.201
+  maadm cluster join 6f1c0c0e-.... --master-node 172.16.100.101 --underlay-interface enp2s0
 ```
 
 | オプション | 説明 | 既定値 |
@@ -71,7 +71,7 @@ etcd: http://172.16.0.201:2379
 クラスタへ編入するノードで、`init` が表示した CLUSTER-ID と、マスターの IP アドレスを指定して、`maadm cluster join` を実行します。
 
 ```console
-root@marmot2:~# maadm cluster join 6f1c0c0e-.... --master-node 172.16.0.201 --underlay-interface enp2s0
+root@marmot2:~# maadm cluster join 6f1c0c0e-.... --master-node 172.16.100.101 --underlay-interface enp2s0
 ```
 
 | オプション | 説明 | 既定値 |
@@ -183,7 +183,7 @@ root@marmot1:/tmp# hostid
 ```console
 root@marmot1:/tmp# vi  /usr/lib/systemd/system/etcd.service
 root@marmot1:/tmp# grep DAEMON_ARGS=  /usr/lib/systemd/system/etcd.service
-Environment=DAEMON_ARGS="--listen-client-urls http://172.16.0.201:2379 --advertise-client-urls http://172.16.0.201:2379"
+Environment=DAEMON_ARGS="--listen-client-urls http://172.16.100.101:2379 --advertise-client-urls http://172.16.100.101:2379"
 ```
 
 変更した設定を再読込してetcdを起動する。
@@ -206,7 +206,7 @@ root@marmot1:/tmp# systemctl status etcd
 ```json
 {
   "node_name": "marmot1",
-  "etcd_url": "http://172.16.0.201:2379",  このアドレスは、クラスタに公開するIPアドレスを設定します。
+  "etcd_url": "http://172.16.100.101:2379",  このアドレスは、クラスタに公開するIPアドレスを設定します。
   "dns_listen_addr": "192.168.1.201:53",　 他のクラスタメンバー、VMからも参照できるアドレスを設定します。
   "default_underlay_interface": "enp2s0",　marmot ノード間で、オーバーレイ・ネットワークに使用する インターフェースです。
 　＜他省略＞
@@ -219,7 +219,7 @@ root@marmot1:/tmp# systemctl status etcd
 ```json
 {
   "node_name": "marmot2",
-  "etcd_url": "http://172.16.0.201:2379",　　マスターのIPアドレスを設定します。
+  "etcd_url": "http://172.16.100.101:2379",　　マスターのIPアドレスを設定します。
   "dns_listen_addr": "192.168.1.202:53",     他のクラスタメンバー、VMからも参照できるアドレスを設定します。
   "default_underlay_interface": "enp2s0",　　オーバーレイネットワーク用のNICを指定します。
 　＜他省略＞
@@ -270,10 +270,10 @@ $ sudo systemctl restart marmot
 ```console
 ubuntu@ws1:~$ mactl cluster
 ID: 6f1c0c0e-....
-NODE             HOSTID     IP              CAP_CPU CAP_MEM(MB)  TOTAL RUNNING STOPPED     VCPU  MEM(MB)    VNETS AGE
-marmot1          61e3eba0   172.16.0.201          8      15991      0       0       0        0        0        6 56d
-marmot2          9bffb5e3   172.16.0.202          8      15991      0       0       0        0        0        6 56d
-marmot3          67aa9474   172.16.0.203          8      15991      0       0       0        0        0        6 56d
+NODE             HOSTID     IP                CAP_CPU CAP_MEM(MB)  TOTAL RUNNING STOPPED     VCPU  MEM(MB)    VNETS AGE
+marmot1          61e3eba0   172.16.100.101          8      15991      0       0       0        0        0        6 56d
+marmot2          9bffb5e3   172.16.100.102          8      15991      0       0       0        0        0        6 56d
+marmot3          67aa9474   172.16.100.103          8      15991      0       0       0        0        0        6 56d
 ```
 
 `-o json` と `-o yaml` では、メンバーの一覧だけが出力されます。

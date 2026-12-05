@@ -40,7 +40,7 @@ sudo maadm cluster init --etcd-ip 10.1.0.13 --underlay-interface br0
     - etcd にクラスタ有効の情報がすでにある場合は、CLUSTER-ID を表示して正常終了する（再実行しても ID は変わらない）。
 2. etcd の外部公開
     - `etcd.service` の `--listen-client-urls` と `--advertise-client-urls` を、`http://<etcd-ip>:2379` へ変更する。
-      localhost からの接続を維持するため、`--listen-client-urls` は `http://127.0.0.1:2379,http://<etcd-ip>:2379` とする。
+      localhost（`http://127.0.0.1:2379`）では待ち受けない。
     - `systemctl daemon-reload` の後に etcd を再起動し、`etcdctl endpoint health` で起動を確認する。
 3. `/etc/marmot/marmotd.json` の更新
     - `etcd_url` を `http://<etcd-ip>:2379` へ変更する。
@@ -123,7 +123,7 @@ sudo maadm cluster join CLUSTER-UUID --master-node 10.1.0.13 --underlay-interfac
         - 一致しない、またはマスターへ接続できない場合は、エラーメッセージを表示して、何も変更せずに終了する。
     - 登録済みのノードと、`node_name` および HOSTID が重複していないことを確認する。重複している場合は、エラーを表示して終了する。
 3. ローカル構成の変更
-    - ローカルの marmotd を停止する。
+    - ローカルの marmotd を、終了処理を待たずに SIGKILL で即時停止する（`systemctl kill -s SIGKILL`）。
     - ローカルの etcd を停止して、起動しないように無効化する（`systemctl disable --now etcd`）。クラスタでは、マスターの etcd だけを使う。
     - `/etc/marmot/marmotd.json` を更新する。それ以外の項目は変更しない。
         - `etcd_url`: マスターノードの etcd のURL（例: `http://10.1.0.13:2379`）。

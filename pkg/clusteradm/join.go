@@ -194,7 +194,7 @@ func Join(ctx context.Context, env *Env, opts JoinOptions, out io.Writer) error 
 	}
 	if marmotWasActive {
 		marmotTouched = true
-		if err := env.Systemctl("stop", MarmotUnit); err != nil {
+		if err := killMarmot(env); err != nil {
 			return rollback(err)
 		}
 	}
@@ -248,6 +248,17 @@ func Join(ctx context.Context, env *Env, opts JoinOptions, out io.Writer) error 
 	_, _ = fmt.Fprintf(out, "クラスタに編入しました。\nCLUSTER-ID: %s\n", masterInfo.ClusterId)
 	printNodes(out, statuses)
 	return nil
+}
+
+// killMarmot は、marmotd の終了処理を待たずに SIGKILL で即時停止する。
+// marmot.service は Restart=always のため、先に stop を要求して再起動を抑止してから kill する。
+func killMarmot(env *Env) error {
+	if err := env.Systemctl("stop", "--no-block", MarmotUnit); err != nil {
+		return err
+	}
+	// 既に終了していて kill できない場合があるため、結果は最後の stop で確認する
+	_ = env.Systemctl("kill", "-s", "SIGKILL", MarmotUnit)
+	return env.Systemctl("stop", MarmotUnit)
 }
 
 func joiningNodeWouldBecomeSchedulerLeader(nodeName, hostID string, members []api.HostStatus, now time.Time) bool {
