@@ -192,6 +192,12 @@ type MarmotdConfig struct {
 	// 空の場合は HTTP を使用する。
 	TLSKeyFile string `json:"tls_key_file"`
 
+	// イメージ同期で head ノードの HTTPS 証明書を検証するために信頼する
+	// CA 証明書（または head ノードの自己署名証明書）の PEM ファイルパス。
+	// 例: "/etc/marmot/certs/ca.crt"
+	// システムの信頼ストアに加えて使用する。信頼されない証明書の head は拒否する。
+	ImageSyncCAFile string `json:"image_sync_ca_file"`
+
 	// イメージ同期で HTTP へのフォールバックを明示的に許可する head ノードの
 	// ホスト（IP）一覧。HTTPS 未移行の既存 head のみを指定する。
 	// 一覧に無い head は HTTP へ降格しない。
@@ -469,6 +475,7 @@ func normalizeConfig(cfg *MarmotdConfig) *MarmotdConfig {
 	normalized.LokiPushURL = strings.TrimSpace(normalized.LokiPushURL)
 	normalized.TLSCertFile = strings.TrimSpace(normalized.TLSCertFile)
 	normalized.TLSKeyFile = strings.TrimSpace(normalized.TLSKeyFile)
+	normalized.ImageSyncCAFile = strings.TrimSpace(normalized.ImageSyncCAFile)
 
 	for i := range normalized.StorageClasses {
 		normalized.StorageClasses[i].Name = strings.TrimSpace(normalized.StorageClasses[i].Name)
