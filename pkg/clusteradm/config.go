@@ -30,6 +30,15 @@ func readNodeConfig(path string) (*nodeConfig, error) {
 // updateJSONStrings は JSON オブジェクトの文字列項目だけを更新する。
 // 他の項目の値とキーの並び順は保持し、存在しないキーは末尾へ追加する。
 func updateJSONStrings(data []byte, updates map[string]string) ([]byte, error) {
+	values := make(map[string]any, len(updates))
+	for k, v := range updates {
+		values[k] = v
+	}
+	return updateJSONValues(data, values)
+}
+
+// updateJSONValues は updateJSONStrings と同じ方針で、文字列以外（整数など）も更新できる。
+func updateJSONValues(data []byte, updates map[string]any) ([]byte, error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
 		return nil, fmt.Errorf("config is not a JSON object")
