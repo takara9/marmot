@@ -325,34 +325,19 @@ func resolveISCSIServerNode(statuses []api.HostStatus) string {
 		return ""
 	}
 
-	// 明示設定がある場合はその中から決定的に1つ選ぶ
-	type candidate struct {
-		nodeName string
-		hostID   uint32
-	}
-	var explicits []candidate
+	// 明示設定がある場合は、NodeName 昇順で決定的に1つ選ぶ
+	var explicits []string
 	for _, s := range active {
-		if s.IscsiServer == nil || !*s.IscsiServer || s.NodeName == nil || s.HostId == nil {
+		if s.IscsiServer == nil || !*s.IscsiServer || s.NodeName == nil {
 			continue
 		}
-		node := strings.TrimSpace(*s.NodeName)
-		if node == "" {
-			continue
+		if node := strings.TrimSpace(*s.NodeName); node != "" {
+			explicits = append(explicits, node)
 		}
-		hid, ok := parseHostIDHex(*s.HostId)
-		if !ok {
-			continue
-		}
-		explicits = append(explicits, candidate{nodeName: node, hostID: hid})
 	}
 	if len(explicits) > 0 {
-		sort.Slice(explicits, func(i, j int) bool {
-			if explicits[i].hostID != explicits[j].hostID {
-				return explicits[i].hostID < explicits[j].hostID
-			}
-			return explicits[i].nodeName < explicits[j].nodeName
-		})
-		return explicits[0].nodeName
+		sort.Strings(explicits)
+		return explicits[0]
 	}
 
 	for _, s := range active {

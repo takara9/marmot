@@ -8,7 +8,6 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/takara9/marmot/api"
 	"github.com/takara9/marmot/pkg/db"
@@ -44,7 +43,8 @@ func newLeaveFixture(t *testing.T) *leaveFixture {
 	}
 	f.active[EtcdUnit] = false // メンバーのノードでは、ローカル etcd は停止している
 	f.master = &fakeStore{
-		info: &api.ClusterInfo{ClusterId: testClusterID, MasterNode: testMasterNode},
+		info:       &api.ClusterInfo{ClusterId: testClusterID, MasterNode: testMasterNode},
+		ovnCentral: &db.OvnCentral{NodeName: testMasterNode},
 		hosts: []api.HostStatus{
 			{NodeName: strp(testMasterNode)},
 			{NodeName: strp(testNodeName)},
@@ -234,11 +234,10 @@ func TestLeavePrecheckErrorsChangeNothing(t *testing.T) {
 			f.master.info.MasterNode = testNodeName
 		}},
 		{"this node is the OVN central node", func(f *leaveFixture, o *LeaveOptions) {
-			now := time.Now()
-			f.master.hosts = []api.HostStatus{
-				{NodeName: strp(testMasterNode), HostId: strp("00000002"), LastUpdated: &now},
-				{NodeName: strp(testNodeName), HostId: strp("00000001"), LastUpdated: &now},
-			}
+			f.master.ovnCentral = &db.OvnCentral{NodeName: testNodeName}
+		}},
+		{"OVN central is not registered", func(f *leaveFixture, o *LeaveOptions) {
+			f.master.ovnCentral = nil
 		}},
 		{"master unreachable", func(f *leaveFixture, o *LeaveOptions) {
 			f.env.OpenStore = func(string) (ClusterStore, error) { return nil, errors.New("refused") }

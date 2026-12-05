@@ -26,34 +26,27 @@ func leaderFlags(statuses []api.HostStatus) map[string]bool {
 }
 
 func TestAnnotateSchedulerLeaderStatuses(t *testing.T) {
-	t.Run("最小HostIdのアクティブノードのみがリーダー", func(t *testing.T) {
+	t.Cleanup(func() { SetSchedulerLeaderResolver(nil) })
+
+	t.Run("選挙で選ばれたノードのみがリーダー", func(t *testing.T) {
+		SetSchedulerLeaderResolver(func() string { return "hv2" })
 		in := []api.HostStatus{
 			leaderTestStatus("hv2", "007f0102", 1),
 			leaderTestStatus("hv1", "007f0101", 1),
 			leaderTestStatus("hv3", "007f0103", 1),
 		}
 		got := leaderFlags(annotateSchedulerLeaderStatuses(in))
-		if !got["hv1"] || got["hv2"] || got["hv3"] {
-			t.Fatalf("leader flags = %v, want only hv1", got)
+		if !got["hv2"] || got["hv1"] || got["hv3"] {
+			t.Fatalf("leader flags = %v, want only hv2", got)
 		}
 		if in[0].SchedulerLeader != nil {
 			t.Fatalf("input must not be modified")
 		}
 	})
 
-	t.Run("非アクティブなノードはリーダーにならない", func(t *testing.T) {
-		in := []api.HostStatus{
-			leaderTestStatus("hv1", "007f0101", 120),
-			leaderTestStatus("hv2", "007f0102", 1),
-		}
-		got := leaderFlags(annotateSchedulerLeaderStatuses(in))
-		if got["hv1"] || !got["hv2"] {
-			t.Fatalf("leader flags = %v, want only hv2", got)
-		}
-	})
-
-	t.Run("アクティブなノードがなければリーダーなし", func(t *testing.T) {
-		in := []api.HostStatus{leaderTestStatus("hv1", "007f0101", 120)}
+	t.Run("選挙が未開始ならリーダーなし", func(t *testing.T) {
+		SetSchedulerLeaderResolver(nil)
+		in := []api.HostStatus{leaderTestStatus("hv1", "007f0101", 1)}
 		got := leaderFlags(annotateSchedulerLeaderStatuses(in))
 		if got["hv1"] {
 			t.Fatalf("leader flags = %v, want no leader", got)

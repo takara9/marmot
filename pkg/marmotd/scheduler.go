@@ -3,7 +3,6 @@ package marmotd
 import (
 	"errors"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -30,51 +29,16 @@ func filterActiveHosts(statuses []api.HostStatus) []api.HostStatus {
 	return active
 }
 
-// IsSchedulerLeader は nodeName がアクティブなホスト群の中でリーダーか判定する。
-// リーダー = hostId の値が最小のノード。同値の場合は NodeName 昇順。
-func IsSchedulerLeader(nodeName string, statuses []api.HostStatus) bool {
-	active := filterActiveHosts(statuses)
-	if len(active) == 0 {
+// IsSchedulerLeader は nodeName が選挙で選ばれたスケジューラーリーダーか判定する。
+// リーダーは LeaderElector（etcd の選挙）が決め、SetSchedulerLeaderResolver で登録された取得元から参照する。
+// 選挙が未開始、またはリーダー不明の間は、どのノードもリーダーではない。
+func IsSchedulerLeader(nodeName string, _ []api.HostStatus) bool {
+	nodeName = strings.TrimSpace(nodeName)
+	if nodeName == "" {
 		return false
 	}
-	type leaderCandidate struct {
-		nodeName string
-		hostID   uint32
-	}
-	candidates := make([]leaderCandidate, 0, len(active))
-	for _, s := range active {
-		if s.NodeName == nil || strings.TrimSpace(*s.NodeName) == "" || s.HostId == nil {
-			continue
-		}
-		hostID, ok := parseHostIDHex(*s.HostId)
-		if !ok {
-			continue
-		}
-		candidates = append(candidates, leaderCandidate{nodeName: *s.NodeName, hostID: hostID})
-	}
-	if len(candidates) == 0 {
-		return false
-	}
-	sort.Slice(candidates, func(i, j int) bool {
-		if candidates[i].hostID != candidates[j].hostID {
-			return candidates[i].hostID < candidates[j].hostID
-		}
-		return candidates[i].nodeName < candidates[j].nodeName
-	})
-	return candidates[0].nodeName == nodeName
-}
-
-func parseHostIDHex(v string) (uint32, bool) {
-	v = strings.TrimSpace(v)
-	if v == "" {
-		return 0, false
-	}
-	v = strings.TrimPrefix(strings.ToLower(v), "0x")
-	id, err := strconv.ParseUint(v, 16, 32)
-	if err != nil || id == 0 {
-		return 0, false
-	}
-	return uint32(id), true
+	leader := currentSchedulerLeader()
+	return leader != "" && leader == nodeName
 }
 
 // SelectNode はアクティブなホスト群からスコアが最良のノード名を返す。
@@ -123,7 +87,7 @@ func allocatedVMs(s api.HostStatus) int {
 //  1. アクティブなホストの HostStatus に IscsiServer=true が存在する場合、
 //     そのホストが担当する（nodeName の IscsiServer が true であれば true を返す）。
 //  2. どのホストにも IscsiServer=true が設定されていない場合は、
-//     アクティブなホストの中で HostId が最小のホスト（= スケジューラーリーダー）が担当する。
+//     スケジューラーリーダー（選挙で選ばれたノード）が担当する。
 func IsIscsiServer(nodeName string, statuses []api.HostStatus) bool {
 	active := filterActiveHosts(statuses)
 	if len(active) == 0 {
@@ -143,6 +107,6 @@ func IsIscsiServer(nodeName string, statuses []api.HostStatus) bool {
 		}
 	}
 
-	// フォールバック: HostId が最小のホスト（スケジューラーリーダー）が担当
+	// フォールバック: スケジューラーリーダーが担当
 	return IsSchedulerLeader(nodeName, statuses)
 }
