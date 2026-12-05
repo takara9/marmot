@@ -2,7 +2,6 @@ package controller
 
 import (
 	"context"
-	"encoding/pem"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -131,7 +130,7 @@ var _ = Describe("downloadImageFromHeadWithContext", func() {
 		Expect(string(data)).To(Equal("qcow2-bytes"))
 	})
 
-	It("rejects a head node whose certificate is not trusted", func() {
+	It("downloads from a head node that uses a self-signed certificate", func() {
 		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte("qcow2-bytes"))
@@ -139,28 +138,6 @@ var _ = Describe("downloadImageFromHeadWithContext", func() {
 		defer server.Close()
 
 		destPath := filepath.Join(GinkgoT().TempDir(), "image.qcow2")
-		Expect(downloadImageFromHeadWithContext(context.Background(), server.URL, destPath, "test-token")).NotTo(Succeed())
-		_, err := os.Stat(destPath)
-		Expect(os.IsNotExist(err)).To(BeTrue())
-	})
-
-	It("downloads from a head node whose certificate is trusted via image_sync_ca_file", func() {
-		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte("qcow2-bytes"))
-		}))
-		defer server.Close()
-
-		dir := GinkgoT().TempDir()
-		caPath := filepath.Join(dir, "ca.crt")
-		pemData := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
-		Expect(os.WriteFile(caPath, pemData, 0o600)).To(Succeed())
-
-		orig := marmotd.CurrentConfig()
-		marmotd.SetRuntimeConfig(&marmotd.MarmotdConfig{ImageSyncCAFile: caPath})
-		defer marmotd.SetRuntimeConfig(orig)
-
-		destPath := filepath.Join(dir, "image.qcow2")
 		Expect(downloadImageFromHeadWithContext(context.Background(), server.URL, destPath, "test-token")).To(Succeed())
 
 		data, err := os.ReadFile(destPath)

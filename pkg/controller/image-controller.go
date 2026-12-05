@@ -3,7 +3,6 @@ package controller
 import (
 	"context"
 	"crypto/tls"
-	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -589,38 +588,13 @@ func isHTTPAllowedHead(sourceURL string) bool {
 	return false
 }
 
-// imageSyncTLSConfig は head ノードの証明書を検証する TLS 設定を返す。
-// image_sync_ca_file が指定されていれば、その CA／証明書をシステムの信頼ストアに追加する。
-func imageSyncTLSConfig() (*tls.Config, error) {
-	cfg := &tls.Config{MinVersion: tls.VersionTLS12}
-	caFile := strings.TrimSpace(marmotd.CurrentConfig().ImageSyncCAFile)
-	if caFile == "" {
-		return cfg, nil
-	}
-	pemData, err := os.ReadFile(caFile)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read image sync CA file %q: %w", caFile, err)
-	}
-	pool, err := x509.SystemCertPool()
-	if err != nil || pool == nil {
-		pool = x509.NewCertPool()
-	}
-	if !pool.AppendCertsFromPEM(pemData) {
-		return nil, fmt.Errorf("image sync CA file %q contains no valid certificates", caFile)
-	}
-	cfg.RootCAs = pool
-	return cfg, nil
-}
-
 func downloadImageFromHeadOnce(ctx context.Context, sourceURL, destPath, authToken string) error {
-	tlsConfig, err := imageSyncTLSConfig()
-	if err != nil {
-		return err
-	}
 	client := &http.Client{Timeout: marmotd.CurrentConfig().ImageDownloadTimeout()}
+	// 各ノードが個別の自己署名証明書で HTTPS を待ち受けるため、ノード間のイメージ同期では
+	// 証明書を検証せず、通信の暗号化のみを行う。
 	client.Transport = &http.Transport{
 		Proxy:           http.ProxyFromEnvironment,
-		TLSClientConfig: tlsConfig,
+		TLSClientConfig: &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12},
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, sourceURL, nil)
 	if err != nil {
