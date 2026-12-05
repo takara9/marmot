@@ -29,6 +29,11 @@ const (
 
 	DefaultUnderlayInterface = "br0"
 	etcdClientPort           = 2379
+
+	// GeneveOverhead は、OVN の Geneve カプセル化（外側 IP/UDP/Geneve とオプション、内側 Ethernet）で
+	// 失われるバイト数。ゲスト MTU = underlay MTU - GeneveOverhead とする。
+	GeneveOverhead = 58
+	minOverlayMTU  = 576
 )
 
 // ClusterStore はクラスタ情報の保存先（etcd）を抽象化する。
@@ -103,6 +108,7 @@ type Env struct {
 
 	IsRoot        func() bool
 	InterfaceIPv4 func(name string) (string, error)
+	InterfaceMTU  func(name string) (int, error)
 	Systemctl     func(args ...string) error
 	// etcd.service に設定された環境変数（systemctl show -p Environment の値）を返す
 	EtcdEnvironment func() (string, error)
@@ -128,6 +134,7 @@ func DefaultEnv() *Env {
 		DropInPath:      DefaultDropInPath,
 		IsRoot:          func() bool { return os.Geteuid() == 0 },
 		InterfaceIPv4:   interfaceIPv4,
+		InterfaceMTU:    interfaceMTU,
 		Systemctl:       systemctl,
 		EtcdEnvironment: etcdEnvironment,
 		UnitActive:      unitActive,
@@ -161,6 +168,24 @@ func interfaceIPv4(name string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("interface %q has no IPv4 address", name)
+}
+
+func interfaceMTU(name string) (int, error) {
+	iface, err := net.InterfaceByName(name)
+	if err != nil {
+		return 0, fmt.Errorf("interface %q not found: %w", name, err)
+	}
+	return iface.MTU, nil
+}
+
+// overlayMTU は、underlay の MTU から Geneve カプセル化のオーバーヘッドを引いた、
+// ゲスト NIC に設定すべき MTU を返す。
+func overlayMTU(underlayMTU int) (int, error) {
+	mtu := underlayMTU - GeneveOverhead
+	if mtu < minOverlayMTU {
+		return 0, fmt.Errorf("underlay の MTU %d が小さすぎます（Geneve のオーバーヘッド %d を引いた %d が最小値 %d 未満）", underlayMTU, GeneveOverhead, mtu, minOverlayMTU)
+	}
+	return mtu, nil
 }
 
 func systemctl(args ...string) error {

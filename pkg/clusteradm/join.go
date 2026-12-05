@@ -62,6 +62,14 @@ func Join(ctx context.Context, env *Env, opts JoinOptions, out io.Writer) error 
 	if _, err := env.InterfaceIPv4(iface); err != nil {
 		return err
 	}
+	underlayMTU, err := env.InterfaceMTU(iface)
+	if err != nil {
+		return err
+	}
+	guestMTU, err := overlayMTU(underlayMTU)
+	if err != nil {
+		return fmt.Errorf("インターフェース %s: %w", iface, err)
+	}
 	hostID, err := env.HostID()
 	if err != nil {
 		return err
@@ -141,10 +149,10 @@ func Join(ctx context.Context, env *Env, opts JoinOptions, out io.Writer) error 
 
 	summary := fmt.Sprintf(`以下の変更を行います。
   %s と %s を停止し、ローカルの %s を無効化（disable --now）
-  %s: etcd_url=%s, default_underlay_interface=%s
+  %s: etcd_url=%s, default_underlay_interface=%s, overlay_mtu=%d（%s の MTU %d - Geneve オーバーヘッド %d）
   %s を起動し、マスターの etcd へノード %s が登録されることを確認
   このノード上の既存の管理対象は引き継がれません（0 件であることを確認済み）
-`, MarmotUnit, EtcdUnit, EtcdUnit, env.ConfigPath, masterURL, iface, MarmotUnit, cfg.NodeName)
+`, MarmotUnit, EtcdUnit, EtcdUnit, env.ConfigPath, masterURL, iface, guestMTU, iface, underlayMTU, GeneveOverhead, MarmotUnit, cfg.NodeName)
 	_, _ = fmt.Fprint(out, summary)
 
 	if opts.DryRun {
@@ -215,9 +223,10 @@ func Join(ctx context.Context, env *Env, opts JoinOptions, out io.Writer) error 
 	if err != nil {
 		return rollback(err)
 	}
-	updated, err := updateJSONStrings(data, map[string]string{
+	updated, err := updateJSONValues(data, map[string]any{
 		"etcd_url":                   masterURL,
 		"default_underlay_interface": iface,
+		"overlay_mtu":                guestMTU,
 	})
 	if err != nil {
 		return rollback(fmt.Errorf("%s の更新に失敗: %w", env.ConfigPath, err))

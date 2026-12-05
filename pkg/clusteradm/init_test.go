@@ -201,6 +201,12 @@ func newFixture(t *testing.T) *fixture {
 			f.calls = append(f.calls, strings.Join(args, " "))
 			return nil
 		},
+		InterfaceMTU: func(name string) (int, error) {
+			if name == "br0" {
+				return 1500, nil
+			}
+			return 0, errors.New("no such interface")
+		},
 		UnitActive:      func(u string) bool { return f.active[u] },
 		HostID:          func() (string, error) { return "ad02fe16", nil },
 		EtcdHealth:      func(context.Context, string) error { return f.healthErr },

@@ -81,6 +81,9 @@ func TestJoinSuccess(t *testing.T) {
 	if !strings.Contains(cfg, `"etcd_url": "`+testMasterURL+`"`) || !strings.Contains(cfg, `"default_underlay_interface": "br0"`) {
 		t.Fatalf("config = %s", cfg)
 	}
+	if !strings.Contains(cfg, `"overlay_mtu": 1442`) {
+		t.Fatalf("overlay_mtu not written (want 1500-58): %s", cfg)
+	}
 	bak, _ := os.ReadFile(f.env.ConfigPath + ".bak")
 	if string(bak) != testConfig {
 		t.Fatalf(".bak differs from original")
@@ -100,6 +103,12 @@ func TestJoinUnderlayInterfaceOption(t *testing.T) {
 		}
 		return "", errors.New("no such interface")
 	}
+	f.env.InterfaceMTU = func(name string) (int, error) {
+		if name == "enp2s0" {
+			return 1500, nil
+		}
+		return 0, errors.New("no such interface")
+	}
 	o := f.opts()
 	o.UnderlayInterface = "enp2s0"
 	if err := Join(context.Background(), f.env, o, &bytes.Buffer{}); err != nil {
@@ -110,11 +119,25 @@ func TestJoinUnderlayInterfaceOption(t *testing.T) {
 	}
 }
 
+func TestJoinJumboUnderlayMTU(t *testing.T) {
+	f := newJoinFixture(t)
+	f.env.InterfaceMTU = func(string) (int, error) { return 9000, nil }
+	if err := Join(context.Background(), f.env, f.opts(), &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(f.config(t), `"overlay_mtu": 8942`) {
+		t.Fatalf("config = %s", f.config(t))
+	}
+}
+
 func TestJoinPrecheckErrorsChangeNothing(t *testing.T) {
 	tests := []struct {
 		name string
 		mod  func(f *joinFixture, o *JoinOptions)
 	}{
+		{"underlay mtu too small", func(f *joinFixture, o *JoinOptions) {
+			f.env.InterfaceMTU = func(string) (int, error) { return 600, nil }
+		}},
 		{"not root", func(f *joinFixture, o *JoinOptions) { f.root = false }},
 		{"master node with port", func(f *joinFixture, o *JoinOptions) { o.MasterNode = "10.1.0.13:2379" }},
 		{"empty master node", func(f *joinFixture, o *JoinOptions) { o.MasterNode = "" }},

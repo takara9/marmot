@@ -119,6 +119,10 @@ type MarmotdConfig struct {
 	// Geneve 利用時に underlayInterface が省略された場合の既定インターフェース名
 	DefaultUnderlayInterface string `json:"default_underlay_interface"`
 
+	// Geneve オーバーレイのネットワークへ接続する VM の NIC に設定する MTU（libvirt XML の <mtu>）。
+	// maadm cluster join が underlay インターフェースの MTU から計測して設定する。0 の場合は設定しない
+	OverlayMTU int `json:"overlay_mtu"`
+
 	// OS ボリューム用の LVM Volume Group 名
 	// 例: "vg1"
 	OSVolumeGroup string `json:"os_volume_group"`
@@ -424,6 +428,9 @@ func normalizeConfig(cfg *MarmotdConfig) *MarmotdConfig {
 		normalized.DNSUpstreamAllowCIDRs = allowed
 	}
 	normalized.DefaultUnderlayInterface = strings.TrimSpace(normalized.DefaultUnderlayInterface)
+	if normalized.OverlayMTU < 0 {
+		normalized.OverlayMTU = 0
+	}
 	if strings.TrimSpace(normalized.OSVolumeGroup) == "" {
 		normalized.OSVolumeGroup = db.DefaultOSVolumeGroup
 	}
