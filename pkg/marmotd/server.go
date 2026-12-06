@@ -372,7 +372,7 @@ func (m *Marmot) resolveISCSIDiskAttachment(nodeName string, disk api.Volume) (t
 	// 既存ボリュームのターゲットは所有ノードに残るため、metadata.nodeName を優先する。
 	// 選挙結果などによる既定の解決は、所有ノードが不明な場合にのみ使う。
 	iscsiServerNode := ""
-	if disk.Metadata != nil && disk.Metadata.NodeName != nil {
+	if disk.Metadata.NodeName != nil {
 		iscsiServerNode = strings.TrimSpace(*disk.Metadata.NodeName)
 	}
 	if iscsiServerNode == "" {
