@@ -350,7 +350,7 @@ $ sudo maadm cluster prune-networks <CLUSTER-ID> --dry-run
 - etcd は単一構成で、マスターノードが単一障害点です。通信は平文 HTTP で認証もないため、信頼できる管理ネットワークで利用してください。
 - マスターノードは離脱できません。
 - `join` するノードには、VM などの管理対象が無いことが必要です。
-- `/etc/hostid` が最小のノードは OVN central の接続先となるため、後から加えるノードには、既存ノードより大きい HOSTID を設定してください。
+- `/etc/hostid` は、クラスタ内の他のノードと重複しない値にしてください。大小は、スケジューラーリーダー（etcd の選挙で決まる）にも OVN central の接続先にも影響しません。
 
 詳しい手順と現状の問題点は [docs/HOWTO-marmot-cluster.md](docs/HOWTO-marmot-cluster.md) を参照してください。
 

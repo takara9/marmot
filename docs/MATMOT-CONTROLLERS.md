@@ -164,6 +164,7 @@ Host コントローラーは、etcd のリソースを reconcile せず、自�
 - 開始: `StartSchedulerController`、周期 5 秒（`/marmot/server/` の etcd watch 通知でも実行）
 - 役割: 未割当の `PENDING` Server に実行ノードを割り当てる。
 - 動作: リーダーノードのみが実行する。アクティブかつスケジュール可能（`unschedulable` でない）なノードのうち、割当済みサーバー数が最少のノードを選ぶ。`metadata.nodeName` が指定済みの場合は割当を変更せず、クラスタに存在しないノード名であれば `ERROR` にする。
+- 詳細: [MEMO-scheduler.md](MEMO-scheduler.md)
 
 ---
 

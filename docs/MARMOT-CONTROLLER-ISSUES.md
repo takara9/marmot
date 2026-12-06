@@ -53,10 +53,10 @@
 7. **複数ノード動作時の排他が統一されていない**（優先度: 中〜高） — 排他の仕組みが 3 層に分かれ、層ごとに方式が違います。
    - **担当ノードの判定**: 共通の [evaluateNodeAssignment](../pkg/controller/node-filter.go#L16)（`metadata.nodeName` を照合し、未設定は「担当なし」）を Server、Volume、Image、Network、Gateway、VPN Gateway、ALB、NLB が使います。**MKE は独自実装**で、`nodeName` 未設定を「自分が担当」とみなします（[isKubernetesEngineOwnerHost](../pkg/controller/kubernetes-engine-controller.go#L606)）。`nodeName` が未設定のデータが残っていると、複数ノードが同時にコントロールプレーンを構築し得ます（コード上のコメントもスプリットブレインを懸念しています）。
    - **担当ノードの決め方が 3 通り**: API の作成時に受け付けたノードを `assignNodeNameIfUnset` で割り当てる（Network、Gateway、ALB、NLB）、スケジューラーのリーダーが割り当てる（Server）、iSCSI サーバーのノードを探して割り当てる（Volume）。Server は、VM コントローラーの `ResolveAndAssignServerNodeByStorage`（[server.go](../pkg/marmotd/server.go#L272)。ストレージ制約や `nodeName` 指定がある場合だけ割り当て、`UpdateServer` で書き込む）と、スケジューラーの `AssignNodeToServer`（`CAS` 付き、設定済みならスキップ）の 2 経路があります。
-   - **リーダー選出**: Scheduler と Network は、アクティブな HostStatus のうち `HostId` 最小のノードをリーダーとします（[scheduler.go](../pkg/marmotd/scheduler.go#L35)）。etcd のリースやロックは使っておらず、フェンシングがありません。ハートビートの遅延や HostStatus の一時的なずれで、2 ノードが同時にリーダーを名乗り得ます。ほかのコントローラーにはリーダーの概念がなく、「1 ノードだけでよい処理」の仕組みが分かれています。
+   - **リーダー選出（etcd の選挙へ変更済み）**: 以前は、アクティブな HostStatus のうち `HostId` 最小のノードを Scheduler と Network のリーダーとしていました。etcd のリースやロックを使わないため、ハートビートの遅延や HostStatus の一時的なずれで、2 ノードが同時にリーダーを名乗り得ました。現在は、etcd の選挙（`concurrency.Election`、キー `/marmot/election/scheduler`）で選ばれたノードだけがリーダーです（[leader_election.go](../pkg/marmotd/leader_election.go)、[scheduler.go](../pkg/marmotd/scheduler.go#L35)）。リースの TTL は 15 秒で、etcd とのセッションが失効するとリーダー情報を破棄して再度立候補し、リーダーの停止時は TTL 経過後に別ノードへ移ります。HOSTID は重複さえしなければよく、大小はリーダーに影響しません。`mactl cluster join` は、リーダー選挙に未対応の稼働ノードがあると参加を拒否します（[join.go](../pkg/clusteradm/join.go#L142)）。**制約**: 旧リーダーの操作を拒否するフェンシングトークンはありません。ほかのコントローラーにはリーダーの概念がなく、「1 ノードだけでよい処理」の仕組みが分かれています。
    - **データ更新の排他**: `LockKey`（etcd の分散ミューテックス）と `PutJSONCAS`（ModRevision による楽観排他）の併用が基本ですが、使い方に差があります。Network の `UpdateVirtualNetworkStatus` は戻り値がなく、失敗が呼び出し元に伝わりません。`UpdateServerStatus` は競合時に上限なしで再試行します。[LockKey](../pkg/db/db-etcd.go#L140) は共有の `Database` のフィールド `d.Mutex` に毎回代入するため、1 つの `Database` を複数の goroutine（API ハンドラーなど）で共有すると、フィールドへの書き込みが競合します（戻り値のミューテックスで解放するため、通常は動作します）。
    - **フェイルオーバーがない**: リソースは担当ノードに固定され、そのノードが停止しても、別ノードが引き継ぎません。例外は mgmt ネットワークの head 引き継ぎだけです。
-   - **対応案**: (1) MKE の `nodeName` 未設定時の扱いを共通関数と揃える（または共通関数で選べるようにする）。(2) etcd のリース／ロックによるリーダー選出とフェンシングトークンを導入する。(3) 状態更新の API を共通化する（`CAS` 付き、競合時は上限付きで再試行、戻り値でエラーを返す）。(4) 担当ノード障害時のフェイルオーバー方針（自動か手動か）を決める。
+   - **対応案**: (1) MKE の `nodeName` 未設定時の扱いを共通関数と揃える（または共通関数で選べるようにする）。(2) リーダー選出は etcd の選挙で導入済み。残る課題として、フェンシングトークンを導入する。(3) 状態更新の API を共通化する（`CAS` 付き、競合時は上限付きで再試行、戻り値でエラーを返す）。(4) 担当ノード障害時のフェイルオーバー方針（自動か手動か）を決める。
 8. **状態更新エラーを握りつぶしている箇所が、コントローラーごとに偏在していた（対応済み。Network は対象外）**（優先度: 低。残るのは可観測性の拡充のみ） — 項目 2 の実測と、その対応結果です。当初は、`pkg/controller/` の本体コードで、状態更新の失敗を呼び出し元で扱っていない箇所が、次のとおり 143 箇所ありました。Server、Volume、Image は、従来からエラーを確認しています。現在は、Gateway 系と MKE の 5 コントローラーで、すべて失敗をログに記録します（`pkg/controller/` に `_ = …db.Update…` は 0 件です）。
    | コントローラー | 当初の箇所数 | 現状 | PR | 対応コミット |
    |---|---|---|---|---|
@@ -147,7 +147,7 @@
 - **対応状況 — Network 変更の検知**: `/marmot/network/` の etcd watch を通知に使い、変更時と watch の開始・再作成時に全件 reconcile を要求します。`/marmot/network-load-balancer/` のキーは対象外です。通知は集約し、watch 起因の実行は前回の処理完了から1秒以上空けます。5秒周期と直列処理は維持し、watch の終了・エラーはログに記録して再試行します。停止時は watch の終了を待ちます。クラスタメンバーの変更は、`/marmot/hoststatus/` がハートビートで定期更新されるため watch せず、従来どおり5秒周期で検知します。単体テストは [network-controller_test.go](../pkg/controller/network-controller_test.go) に追加しました。**制約**: 全件取得と直列処理は残ります。`ERROR` のネットワークは自動復旧のたびに状態を書き込むため、自己通知により、復旧の再試行が最短1秒間隔になります（従来は5秒）。
 
 - **高 — オーバーレイ再調整失敗後に同じ変更を再試行しない場合がある**: メンバー変更を検出すると、再調整を実行する前に `lastNetworkMemberSignature` を新しい値に更新します。再調整が失敗しても署名は戻されず、次周期では変更なしと判定されて再試行されません（[network-controller.go](../pkg/controller/network-controller.go#L130)、[network-controller.go](../pkg/controller/network-controller.go#L137)）。再調整成功後にのみ署名を確定するか、失敗時に再試行対象として残すようにします。
-  - **対応状況（対応済み）**: リーダーの再調整が成功した場合にだけ署名を確定し、失敗した場合は署名を更新せず、次の周期で同じ変更を再試行します（[network-controller.go](../pkg/controller/network-controller.go#L421)）。従来の再調整関数は、フォロワーの作成や削除予約に失敗してもログに記録するだけで常に成功を返していたため、失敗をエラーとして返すようにしました（[network-controller.go](../pkg/controller/network-controller.go#L440)）。一部だけ成功した場合も、変更済みのネットワークは再取得します。再実行では、作成済みのフォロワーや削除予約済みのものを重複して処理しません。リーダー以外のノードは再調整しないため、従来どおり署名を即時に更新します。単体テストは [network-controller_test.go](../pkg/controller/network-controller_test.go) に追加しました。**制約**: 再試行に回数の上限はなく、恒久的に失敗する場合は毎周期ログを出します。署名の更新後にリーダーが交代した場合、新しいリーダーは再調整しません。この動作は今回の対象外です。
+  - **対応状況（対応済み）**: リーダーの再調整が成功した場合にだけ署名を確定し、失敗した場合は署名を更新せず、次の周期で同じ変更を再試行します（[network-controller.go](../pkg/controller/network-controller.go#L421)）。従来の再調整関数は、フォロワーの作成や削除予約に失敗してもログに記録するだけで常に成功を返していたため、失敗をエラーとして返すようにしました（[network-controller.go](../pkg/controller/network-controller.go#L440)）。一部だけ成功した場合も、変更済みのネットワークは再取得します。再実行では、作成済みのフォロワーや削除予約済みのものを重複して処理しません。リーダー以外のノードは再調整しないため、従来どおり署名を即時に更新します。単体テストは [network-controller_test.go](../pkg/controller/network-controller_test.go) に追加しました。**制約**: 再試行に回数の上限はなく、恒久的に失敗する場合は毎周期ログを出します。非リーダー中に確定した変更は保留として記録し、リーダーを獲得した後に同じ署名でも一度再調整します（`memberReconcilePending`、[network-controller.go](../pkg/controller/network-controller.go#L427)）。
 - **中 — 削除依存関係の検査が全件一覧に依存する**: ネットワーク削除前に Server、ALB、Gateway、VPN Gateway の一覧を取得して依存関係を調べます（[network-controller.go](../pkg/controller/network-controller.go#L790)）。対象数の増加で削除処理が重くなるため、etcd のインデックス／キー設計や依存リソースの逆引き方法を検討します。
 
 ### Host コントローラー
@@ -158,9 +158,11 @@
 
 ### Scheduler コントローラー
 
+ロジックの全体は [MEMO-scheduler.md](MEMO-scheduler.md) を参照。
+
 - **対応状況 — Server 変更の検知**: `/marmot/server/` の etcd watch を通知に使い、変更時と watch の開始・再作成時に、リーダー判定と未割当 `PENDING` Server の割り当てを含む全件 reconcile を要求します。通知は集約し、watch 起因の実行は前回の処理完了から1秒以上空けます。5秒周期と直列処理は維持し、watch の終了・エラーはログに記録して再試行します。停止時は watch の終了を待ちます。`/marmot/hoststatus/` はハートビートで定期更新されるため watch せず、リーダーの交代は5秒周期で検知します。VM コントローラーによる Server の状態更新や自身の割り当て書き込みでも通知されますが、実行は1秒以上空けるため、非リーダーのノードは `hoststatus` の取得のみ、リーダーは Server の全件取得が増えます。単体テストは [image-scheduler-watch_test.go](../pkg/controller/image-scheduler-watch_test.go) に追加しました。
 - **中 — ノード負荷を Server 台数だけで評価する**: `buildNodeLoads` は削除中でない Server の数を数え、最少台数のノードへ割り当てます（[scheduler-controller.go](../pkg/controller/scheduler-controller.go#L167)、[scheduler-controller.go](../pkg/controller/scheduler-controller.go#L193)）。CPU / メモリ / ストレージ容量や Server 要求量を考慮しないため、ノードごとの容量差が大きい環境では偏りが残ります。まず配置制約と容量の情報源を明文化し、容量を考慮したスコアリングを検討します。
-- **低 — リーダーは HostStatus から毎周期決定される**: リーダー確認はアクティブホスト状態に基づきます（[scheduler-controller.go](../pkg/controller/scheduler-controller.go#L76)、[scheduler.go](../pkg/marmotd/scheduler.go#L35)）。ホスト状態の更新遅延時にも二重実行を防ぎたい場合は、etcd のリース／ロックによるリーダーフェンシングを検討します。
+- **対応状況（対応済み）— リーダーは etcd の選挙で決まる**: 以前はアクティブな HostStatus から毎周期リーダーを決めていたため、ホスト状態の更新遅延で二重実行が起こり得ました。現在は、起動時に `LeaderElector` が選挙を開始し、各周期の確認は選挙結果を参照します（[scheduler-controller.go](../pkg/controller/scheduler-controller.go#L46)、[scheduler.go](../pkg/marmotd/scheduler.go#L35)）。**制約**: フェンシングトークンは未導入です（共通の課題 7）。
 
 ### Image コントローラー
 
@@ -227,7 +229,7 @@
 7. グレースフルシャットダウンを導入する。外部コマンドのキャンセル伝播（項目 6）が前提で、同時か直後に行う（共通の課題 5）。
 8. Gateway、VPN Gateway、ALB、NLB、MKE の状態更新エラーの扱いを共通化する（共通の課題 8）。
 9. 再起動後の途中状態の回復方針を決めて揃える。Image の `CREATING`、Server の `PROVISIONING`、Volume の `PROVISIONING` の順（共通の課題 6）。
-10. MKE の担当ノード判定を共通関数と揃え、リーダー選出にフェンシングを導入する（共通の課題 7）。
+10. MKE の担当ノード判定を共通関数と揃え、リーダー選出（etcd の選挙は導入済み）にフェンシングを追加する（共通の課題 7）。
 11. goroutine の入口に `recover` 付きの共通ラッパーを置き、Image の作成・同期の二重起動を防ぎ、`Stop()` と連動して追跡する（共通の課題 9）。`startFollowerSync` の二重起動の確認と `recover` は、他の項目と独立して先に着手できる。
 12. SSH のホスト鍵検証を導入する。まず Gateway と MKE ノードに適用し、VM ごとのホスト鍵の生成・保存・照合の方式（事前配布か TOFU か）を決める（共通の課題 10）。
 13. Gateway / VPN Gateway / ALB / NLB の共通フローを共通化する。現行の挙動をテストで固定したうえで、同一のブロックから段階的に進め、共通の課題 4、8、9、10 の修正を共通部分に入れる（共通の課題 11）。

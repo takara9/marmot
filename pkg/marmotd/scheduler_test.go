@@ -139,7 +139,7 @@ var _ = Describe("スケジューラー", func() {
 			It("IscsiServer=true のホストが非アクティブなら、そのホストは候補外になりフォールバックする", func() {
 				statuses := []api.HostStatus{
 					newHostStatusWithIscsi("hv1", "00000010", 60, true), // 非アクティブ
-					newHostStatus("hv2", "00000005", 5, 5),              // hostId 最小
+					newHostStatus("hv2", "00000005", 5, 5),              // リーダー（選挙で選出）
 					newHostStatus("hv3", "00000030", 5, 5),
 				}
 				// IscsiServer=true を持つアクティブなホストが存在しないため、リーダーの hv2 が担当
