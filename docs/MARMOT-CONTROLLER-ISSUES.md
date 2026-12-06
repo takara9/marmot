@@ -158,6 +158,8 @@
 
 ### Scheduler コントローラー
 
+ロジックの全体は [MEMO-scheduler.md](MEMO-scheduler.md) を参照。
+
 - **対応状況 — Server 変更の検知**: `/marmot/server/` の etcd watch を通知に使い、変更時と watch の開始・再作成時に、リーダー判定と未割当 `PENDING` Server の割り当てを含む全件 reconcile を要求します。通知は集約し、watch 起因の実行は前回の処理完了から1秒以上空けます。5秒周期と直列処理は維持し、watch の終了・エラーはログに記録して再試行します。停止時は watch の終了を待ちます。`/marmot/hoststatus/` はハートビートで定期更新されるため watch せず、リーダーの交代は5秒周期で検知します。VM コントローラーによる Server の状態更新や自身の割り当て書き込みでも通知されますが、実行は1秒以上空けるため、非リーダーのノードは `hoststatus` の取得のみ、リーダーは Server の全件取得が増えます。単体テストは [image-scheduler-watch_test.go](../pkg/controller/image-scheduler-watch_test.go) に追加しました。
 - **中 — ノード負荷を Server 台数だけで評価する**: `buildNodeLoads` は削除中でない Server の数を数え、最少台数のノードへ割り当てます（[scheduler-controller.go](../pkg/controller/scheduler-controller.go#L167)、[scheduler-controller.go](../pkg/controller/scheduler-controller.go#L193)）。CPU / メモリ / ストレージ容量や Server 要求量を考慮しないため、ノードごとの容量差が大きい環境では偏りが残ります。まず配置制約と容量の情報源を明文化し、容量を考慮したスコアリングを検討します。
 - **対応状況（対応済み）— リーダーは etcd の選挙で決まる**: 以前はアクティブな HostStatus から毎周期リーダーを決めていたため、ホスト状態の更新遅延で二重実行が起こり得ました。現在は、起動時に `LeaderElector` が選挙を開始し、各周期の確認は選挙結果を参照します（[scheduler-controller.go](../pkg/controller/scheduler-controller.go#L46)、[scheduler.go](../pkg/marmotd/scheduler.go#L35)）。**制約**: フェンシングトークンは未導入です（共通の課題 7）。
