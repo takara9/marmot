@@ -146,11 +146,23 @@ func (e *LeaderElector) runSession(ctx context.Context) error {
 	sessionCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
+	// リーダー値の公開と無効化を同期する。無効化後は旧リーダー名を保存しない。
+	var mu sync.Mutex
+	expired := false
+	invalidate := func() {
+		mu.Lock()
+		expired = true
+		e.leader.Store("")
+		mu.Unlock()
+	}
+	// ブロッキングするリース取消しより前に必ずリーダー情報を無効化する（defer は LIFO）。
+	defer invalidate()
+
 	// セッション失効時は即座にリーダー情報を破棄する（分断された旧リーダーが動き続けないようにする）
 	go func() {
 		select {
 		case <-session.Done():
-			e.leader.Store("")
+			invalidate()
 			cancel()
 		case <-sessionCtx.Done():
 		}
@@ -175,10 +187,16 @@ func (e *LeaderElector) runSession(ctx context.Context) error {
 				continue
 			}
 			next := string(resp.Kvs[0].Value)
+			mu.Lock()
+			if expired || sessionCtx.Err() != nil {
+				mu.Unlock()
+				continue
+			}
 			if prev, _ := e.leader.Load().(string); prev != next {
 				slog.Info("scheduler leader changed", "from", prev, "to", next, "node", e.nodeName)
 			}
 			e.leader.Store(next)
+			mu.Unlock()
 		case err := <-campaignErr:
 			if err != nil && sessionCtx.Err() == nil {
 				return err
