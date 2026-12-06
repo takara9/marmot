@@ -369,7 +369,15 @@ func (m *Marmot) resolveISCSIDiskAttachment(nodeName string, disk api.Volume) (t
 		return "", "", "", "", err
 	}
 
-	iscsiServerNode := resolveISCSIServerNode(statuses)
+	// 既存ボリュームのターゲットは所有ノードに残るため、metadata.nodeName を優先する。
+	// 選挙結果などによる既定の解決は、所有ノードが不明な場合にのみ使う。
+	iscsiServerNode := ""
+	if disk.Metadata != nil && disk.Metadata.NodeName != nil {
+		iscsiServerNode = strings.TrimSpace(*disk.Metadata.NodeName)
+	}
+	if iscsiServerNode == "" {
+		iscsiServerNode = resolveISCSIServerNode(statuses)
+	}
 	if iscsiServerNode == "" {
 		return "", "", "", "", errors.New("failed to resolve iscsi server node")
 	}
