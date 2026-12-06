@@ -130,13 +130,17 @@ func (e *LeaderElector) run(ctx context.Context) {
 
 // runSession は1つの etcd セッションの間、立候補とリーダー監視を行う。
 func (e *LeaderElector) runSession(ctx context.Context) error {
-	// Stop() でコンテキストが取り消された後も、Close() がリースを取り消せるよう Background で作る
-	session, err := concurrency.NewSession(e.cli, concurrency.WithTTL(e.ttl))
+	// セッション生成は Stop() で中断し、リース取消しは独立した期限付きコンテキストで行う。
+	session, err := concurrency.NewSession(e.cli, concurrency.WithTTL(e.ttl), concurrency.WithContext(ctx))
 	if err != nil {
 		return err
 	}
-	// Close はリースを取り消し、リーダーのキーを即時に削除する
-	defer func() { _ = session.Close() }()
+	defer func() {
+		session.Orphan()
+		revokeCtx, revokeCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer revokeCancel()
+		_, _ = e.cli.Revoke(revokeCtx, session.Lease())
+	}()
 
 	election := concurrency.NewElection(session, e.key)
 	sessionCtx, cancel := context.WithCancel(ctx)
