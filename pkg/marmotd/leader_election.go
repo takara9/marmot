@@ -156,10 +156,16 @@ func (e *LeaderElector) runSession(ctx context.Context) error {
 		mu.Unlock()
 	}
 	// ブロッキングするリース取消しより前に必ずリーダー情報を無効化する（defer は LIFO）。
-	defer invalidate()
+	sessionMonitorDone := make(chan struct{})
+	defer func() {
+		invalidate()
+		cancel()
+		<-sessionMonitorDone
+	}()
 
 	// セッション失効時は即座にリーダー情報を破棄する（分断された旧リーダーが動き続けないようにする）
 	go func() {
+		defer close(sessionMonitorDone)
 		select {
 		case <-session.Done():
 			invalidate()
