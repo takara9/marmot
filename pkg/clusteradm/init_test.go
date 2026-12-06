@@ -32,6 +32,7 @@ type fakeStore struct {
 
 	hosts            []api.HostStatus
 	ovnCentral       *db.OvnCentral
+	candidates       []string
 	servers          []ServerRef
 	stopped          []string
 	deletedSrv       []string
@@ -76,6 +77,9 @@ func (s *fakeStore) GetOvnCentral() (*db.OvnCentral, error) {
 		return nil, db.ErrNotFound
 	}
 	return s.ovnCentral, nil
+}
+func (s *fakeStore) ListSchedulerElectionCandidates() ([]string, error) {
+	return append([]string(nil), s.candidates...), nil
 }
 func (s *fakeStore) ListManagedObjects() ([]string, error) { return s.managed, nil }
 func (s *fakeStore) ListServersOnNode(string) ([]ServerRef, error) {

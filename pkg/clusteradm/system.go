@@ -40,6 +40,8 @@ type ClusterStore interface {
 	ListHostStatus() ([]api.HostStatus, error)
 	// OVN central（ovn-remote の接続先）のノード。未登録なら db.ErrNotFound を返す
 	GetOvnCentral() (*db.OvnCentral, error)
+	// スケジューラーの選挙に立候補中のノード名。選挙方式に対応済みのノードだけが含まれる
+	ListSchedulerElectionCandidates() ([]string, error)
 	DeleteHostStatus(nodeName string) error
 	// 離脱ノードが mgmt ネットワークの head なら、remainingNodes のいずれかへ head を引き継ぐ。
 	// 引き継がないと、残りのノードに 10.245.0.1 (DNS/apt-cacher) を提供する head が不在になる
@@ -245,6 +247,10 @@ func (s *dbStore) DeleteClusterInfo() error {
 func (s *dbStore) ListHostStatus() ([]api.HostStatus, error) { return s.d.GetAllHostStatus() }
 
 func (s *dbStore) GetOvnCentral() (*db.OvnCentral, error) { return s.d.GetOvnCentral() }
+
+func (s *dbStore) ListSchedulerElectionCandidates() ([]string, error) {
+	return s.d.ListSchedulerElectionCandidates()
+}
 
 func (s *dbStore) CordonNode(nodeName string) error {
 	return s.d.SetHostUnschedulable(nodeName, true)

@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -12,6 +13,9 @@ import (
 // OVN central（ovn-remote の接続先）を担当するノードの保存先。
 // リーダー選挙や HOSTID とは無関係に、明示的に変更されない限り同じノードを指し続ける
 const OvnCentralKey = "/marmot/ovn/central"
+
+// SchedulerElectionPrefix はスケジューラーリーダー選出に使う etcd のキープレフィックス
+const SchedulerElectionPrefix = "/marmot/election/scheduler"
 
 type OvnCentral struct {
 	NodeName  string `json:"nodeName"`
@@ -56,4 +60,20 @@ func (d *Database) RegisterOvnCentralIfAbsent(central OvnCentral) (*OvnCentral, 
 		return nil, false, fmt.Errorf("json unmarshal failed: %w", err)
 	}
 	return &current, false, nil
+}
+
+// ListSchedulerElectionCandidates は、スケジューラーの選挙に立候補中のノード名を返す。
+// etcd の選挙方式に対応したノードだけが立候補するため、未更新のノードは含まれない
+func (d *Database) ListSchedulerElectionCandidates() ([]string, error) {
+	resp, err := d.GetByPrefix(SchedulerElectionPrefix + "/")
+	if errors.Is(err, ErrNotFound) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	nodes := make([]string, 0, len(resp.Kvs))
+	for _, kv := range resp.Kvs {
+		nodes = append(nodes, string(kv.Value))
+	}
+	return nodes, nil
 }

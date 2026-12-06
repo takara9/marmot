@@ -9,13 +9,14 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/takara9/marmot/pkg/db"
 	etcd "go.etcd.io/etcd/client/v3"
 	"go.etcd.io/etcd/client/v3/concurrency"
 )
 
 const (
 	// SchedulerElectionKey はスケジューラーリーダー選出に使う etcd のキープレフィックス
-	SchedulerElectionKey = "/marmot/election/scheduler"
+	SchedulerElectionKey = db.SchedulerElectionPrefix
 
 	// LeaderElectionTTLSeconds はリーダーのリース TTL。リーダー異常時のフェイルオーバーまでの最大時間になる。
 	LeaderElectionTTLSeconds = 15

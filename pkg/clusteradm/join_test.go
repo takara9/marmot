@@ -39,6 +39,7 @@ func newJoinFixture(t *testing.T) *joinFixture {
 	f.master = &fakeStore{
 		info:       &api.ClusterInfo{ClusterId: testClusterID, MasterNode: testMasterNode},
 		ovnCentral: &db.OvnCentral{NodeName: testMasterNode, IpAddress: testMasterIP},
+		candidates: []string{testMasterNode},
 		hosts:      []api.HostStatus{{NodeName: strp(testMasterNode), HostId: strp("11111111"), IpAddress: strp(testMasterIP), LastUpdated: &lastUpdated}},
 	}
 	f.env.OpenStore = func(url string) (ClusterStore, error) {
@@ -174,6 +175,17 @@ func TestJoinAllowsNodeWithSmallerHostIDThanExistingMembers(t *testing.T) {
 func TestJoinRejectsWhenOVNCentralIsNotRegistered(t *testing.T) {
 	f := newJoinFixture(t)
 	f.master.ovnCentral = nil
+	if err := Join(context.Background(), f.env, f.opts(), &bytes.Buffer{}); err == nil {
+		t.Fatal("expected join to be rejected")
+	}
+	if f.config(t) != testConfig || len(f.calls) != 0 {
+		t.Fatalf("state changed: calls=%v", f.calls)
+	}
+}
+
+func TestJoinRejectsWhenActiveMemberIsNotInElection(t *testing.T) {
+	f := newJoinFixture(t)
+	f.master.candidates = nil
 	if err := Join(context.Background(), f.env, f.opts(), &bytes.Buffer{}); err == nil {
 		t.Fatal("expected join to be rejected")
 	}

@@ -7,6 +7,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/takara9/marmot/api"
 )
@@ -128,6 +129,14 @@ func Join(ctx context.Context, env *Env, opts JoinOptions, out io.Writer) error 
 		return fmt.Errorf("マスター (%s) に OVN central が登録されていないため、クラスタへ参加できません。既存ノードの marmotd を更新して再起動してから実行してください", masterNode)
 	} else if err != nil {
 		return fmt.Errorf("マスターの OVN central 情報を取得できません: %w", err)
+	}
+	// 未更新のノードは従来の最小 HOSTID 判定で ovn-remote を変更するため、全稼働ノードの対応を確認する
+	candidates, err := master.ListSchedulerElectionCandidates()
+	if err != nil {
+		return fmt.Errorf("マスターのリーダー選挙の参加ノードを取得できません: %w", err)
+	}
+	if legacy := legacyActiveMembers(members, candidates, time.Now()); len(legacy) > 0 {
+		return fmt.Errorf("リーダー選挙に未対応のノードがあるため、クラスタへ参加できません。全ノードの marmotd を更新して再起動してから実行してください: %s", strings.Join(legacy, ", "))
 	}
 
 	summary := fmt.Sprintf(`以下の変更を行います。
@@ -259,4 +268,22 @@ func killMarmot(env *Env) error {
 	// 既に終了していて kill できない場合があるため、結果は最後の stop で確認する
 	_ = env.Systemctl("kill", "-s", "SIGKILL", MarmotUnit)
 	return env.Systemctl("stop", MarmotUnit)
+}
+
+// legacyActiveMembers は、稼働中でリーダー選挙に立候補していないノード名を返す。
+func legacyActiveMembers(members []api.HostStatus, candidates []string, now time.Time) []string {
+	elected := make(map[string]bool, len(candidates))
+	for _, c := range candidates {
+		elected[strings.TrimSpace(c)] = true
+	}
+	var legacy []string
+	for _, m := range members {
+		name := strings.TrimSpace(derefString(m.NodeName))
+		if name == "" || m.LastUpdated == nil || !m.LastUpdated.After(now.Add(-30*time.Second)) || elected[name] {
+			continue
+		}
+		legacy = append(legacy, name)
+	}
+	sort.Strings(legacy)
+	return legacy
 }
