@@ -164,4 +164,15 @@ var _ = Describe("network controller overlay membership reconciliation", func() 
 		Expect(calls).To(BeZero())
 		Expect(c.lastNetworkMemberSignature).To(Equal("hv0,hv1"))
 	})
+
+	It("reconciles once on gaining leadership even when the membership signature is unchanged", func() {
+		Expect(c.reconcileMemberChange("hv0,hv1", false, reconcileWith(true, nil))).To(BeFalse())
+		Expect(c.reconcileMemberChange("hv0,hv1", false, reconcileWith(true, nil))).To(BeFalse())
+		Expect(calls).To(BeZero())
+
+		Expect(c.reconcileMemberChange("hv0,hv1", true, reconcileWith(true, nil))).To(BeTrue())
+		Expect(calls).To(Equal(1))
+		Expect(c.reconcileMemberChange("hv0,hv1", true, reconcileWith(true, nil))).To(BeFalse())
+		Expect(calls).To(Equal(1))
+	})
 })

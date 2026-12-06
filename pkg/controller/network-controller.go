@@ -430,7 +430,9 @@ func (c *networkController) reconcileMemberChange(signature string, isLeader boo
 	}
 	slog.Debug("cluster membership changed", "controllerNode", c.marmot.NodeName, "previous", c.lastNetworkMemberSignature, "current", signature)
 	if !isLeader {
+		// 非リーダー中に確定した変更は、リーダー獲得後に同じ署名でも一度再調整する。
 		c.lastNetworkMemberSignature = signature
+		c.memberReconcilePending = true
 		return false
 	}
 

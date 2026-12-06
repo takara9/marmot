@@ -31,6 +31,8 @@ type fakeStore struct {
 	openCount int
 
 	hosts            []api.HostStatus
+	ovnCentral       *db.OvnCentral
+	candidates       []string
 	servers          []ServerRef
 	stopped          []string
 	deletedSrv       []string
@@ -70,7 +72,16 @@ func (s *fakeStore) DeleteClusterInfo() error { s.deleted = true; s.info = nil; 
 func (s *fakeStore) Close() error             { return nil }
 
 func (s *fakeStore) ListHostStatus() ([]api.HostStatus, error) { return s.hosts, nil }
-func (s *fakeStore) ListManagedObjects() ([]string, error)     { return s.managed, nil }
+func (s *fakeStore) GetOvnCentral() (*db.OvnCentral, error) {
+	if s.ovnCentral == nil {
+		return nil, db.ErrNotFound
+	}
+	return s.ovnCentral, nil
+}
+func (s *fakeStore) ListSchedulerElectionCandidates() ([]string, error) {
+	return append([]string(nil), s.candidates...), nil
+}
+func (s *fakeStore) ListManagedObjects() ([]string, error) { return s.managed, nil }
 func (s *fakeStore) ListServersOnNode(string) ([]ServerRef, error) {
 	return append([]ServerRef(nil), s.servers...), nil
 }

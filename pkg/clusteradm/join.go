@@ -6,7 +6,6 @@ import (
 	"io"
 	"os"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -134,8 +133,18 @@ func Join(ctx context.Context, env *Env, opts JoinOptions, out io.Writer) error 
 			return fmt.Errorf("HOSTID %s は、クラスタ内のノード %q と重複しています（/etc/hostid を変更してください）", hostID, derefString(m.NodeName))
 		}
 	}
-	if joiningNodeWouldBecomeSchedulerLeader(cfg.NodeName, hostID, members, time.Now()) {
-		return fmt.Errorf("HOSTID %s のノード %q では既存の OVN central 接続先を安全に維持できないため、クラスタへ参加できません。OVN DB とゲスト論理ポートを移行してから実行してください", hostID, cfg.NodeName)
+	if _, err := master.GetOvnCentral(); isNotFound(err) {
+		return fmt.Errorf("マスター (%s) に OVN central が登録されていないため、クラスタへ参加できません。既存ノードの marmotd を更新して再起動してから実行してください", masterNode)
+	} else if err != nil {
+		return fmt.Errorf("マスターの OVN central 情報を取得できません: %w", err)
+	}
+	// 未更新のノードは従来の最小 HOSTID 判定で ovn-remote を変更するため、全稼働ノードの対応を確認する
+	candidates, err := master.ListSchedulerElectionCandidates()
+	if err != nil {
+		return fmt.Errorf("マスターのリーダー選挙の参加ノードを取得できません: %w", err)
+	}
+	if legacy := legacyActiveMembers(members, candidates, time.Now()); len(legacy) > 0 {
+		return fmt.Errorf("リーダー選挙に未対応のノードがあるため、クラスタへ参加できません。全ノードの marmotd を更新して再起動してから実行してください: %s", strings.Join(legacy, ", "))
 	}
 
 	summary := fmt.Sprintf(`以下の変更を行います。
@@ -270,45 +279,20 @@ func killMarmot(env *Env) error {
 	return env.Systemctl("stop", MarmotUnit)
 }
 
-func joiningNodeWouldBecomeSchedulerLeader(nodeName, hostID string, members []api.HostStatus, now time.Time) bool {
-	joiningID, err := parseClusterHostID(hostID)
-	if err != nil {
-		return false
+// legacyActiveMembers は、稼働中でリーダー選挙に立候補していないノード名を返す。
+func legacyActiveMembers(members []api.HostStatus, candidates []string, now time.Time) []string {
+	elected := make(map[string]bool, len(candidates))
+	for _, c := range candidates {
+		elected[strings.TrimSpace(c)] = true
 	}
-
-	leaderName, leaderID := schedulerLeader(members, now)
-	return leaderName == "" ||
-		joiningID < leaderID || (joiningID == leaderID && strings.TrimSpace(nodeName) < leaderName)
-}
-
-// schedulerLeader は、稼働中のノードのうち最小の HOSTID を持つノード（OVN central の接続先）を返す。
-func schedulerLeader(members []api.HostStatus, now time.Time) (string, uint64) {
-	var leaderID uint64
-	leaderName := ""
-	for _, member := range members {
-		if member.NodeName == nil || strings.TrimSpace(*member.NodeName) == "" ||
-			member.HostId == nil || member.LastUpdated == nil ||
-			!member.LastUpdated.After(now.Add(-30*time.Second)) {
+	var legacy []string
+	for _, m := range members {
+		name := strings.TrimSpace(derefString(m.NodeName))
+		if name == "" || m.LastUpdated == nil || !m.LastUpdated.After(now.Add(-30*time.Second)) || elected[name] {
 			continue
 		}
-		memberID, err := parseClusterHostID(*member.HostId)
-		if err != nil {
-			continue
-		}
-		memberName := strings.TrimSpace(*member.NodeName)
-		if leaderName == "" || memberID < leaderID || (memberID == leaderID && memberName < leaderName) {
-			leaderID = memberID
-			leaderName = memberName
-		}
+		legacy = append(legacy, name)
 	}
-	return leaderName, leaderID
-}
-
-func parseClusterHostID(hostID string) (uint64, error) {
-	value := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(hostID)), "0x")
-	id, err := strconv.ParseUint(value, 16, 32)
-	if err != nil || id == 0 {
-		return 0, fmt.Errorf("invalid HOSTID %q", hostID)
-	}
-	return id, nil
+	sort.Strings(legacy)
+	return legacy
 }

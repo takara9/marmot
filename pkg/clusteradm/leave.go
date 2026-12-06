@@ -396,12 +396,14 @@ func Leave(ctx context.Context, env *Env, opts LeaveOptions, out io.Writer) erro
 		if info.MasterNode == cfg.NodeName {
 			return fmt.Errorf("ノード %s は etcd を稼働させているマスターノードのため、離脱できません（mactl cluster の LEADER 列とは別の概念です）。先に他のノードを離脱させてください", cfg.NodeName)
 		}
-		members, err := store.ListHostStatus()
-		if err != nil {
-			return fmt.Errorf("クラスタのノード一覧を取得できません: %w", err)
+		central, err := store.GetOvnCentral()
+		if isNotFound(err) {
+			return fmt.Errorf("OVN central が登録されていないため、このノードが central かを判断できず、離脱しません。既存ノードの marmotd を更新して再起動してから実行してください")
+		} else if err != nil {
+			return fmt.Errorf("OVN central 情報を取得できません: %w", err)
 		}
-		if leaderName, _ := schedulerLeader(members, time.Now()); leaderName == strings.TrimSpace(cfg.NodeName) {
-			return fmt.Errorf("ノード %s は OVN central の接続先（最小の HOSTID）のため、離脱できません。OVN DB とゲスト論理ポートを移行してから実行してください", cfg.NodeName)
+		if central.NodeName == strings.TrimSpace(cfg.NodeName) {
+			return fmt.Errorf("ノード %s は OVN central の接続先のため、離脱できません。OVN DB とゲスト論理ポートを移行してから実行してください", cfg.NodeName)
 		}
 
 		servers, err := store.ListServersOnNode(cfg.NodeName)

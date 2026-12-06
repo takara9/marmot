@@ -175,7 +175,7 @@ type MarmotdConfig struct {
 
 	// このホストが iSCSI ターゲットサーバーを担当するかどうか
 	// true の場合、このホストの volumeコントローラーが iSCSI ターゲットを管理する。
-	// false（省略時）の場合、クラスタ内で HostId が最小のホストが自動的に担当する。
+	// false（省略時）の場合、クラスタ内でスケジューラーリーダー（etcd の選挙で決まる）が自動的に担当する。
 	IscsiServer bool `json:"iscsi_server"`
 
 	// 起動時に自動ダウンロード・登録する OS イメージの一覧

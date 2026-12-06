@@ -325,34 +325,19 @@ func resolveISCSIServerNode(statuses []api.HostStatus) string {
 		return ""
 	}
 
-	// 明示設定がある場合はその中から決定的に1つ選ぶ
-	type candidate struct {
-		nodeName string
-		hostID   uint32
-	}
-	var explicits []candidate
+	// 明示設定がある場合は、NodeName 昇順で決定的に1つ選ぶ
+	var explicits []string
 	for _, s := range active {
-		if s.IscsiServer == nil || !*s.IscsiServer || s.NodeName == nil || s.HostId == nil {
+		if s.IscsiServer == nil || !*s.IscsiServer || s.NodeName == nil {
 			continue
 		}
-		node := strings.TrimSpace(*s.NodeName)
-		if node == "" {
-			continue
+		if node := strings.TrimSpace(*s.NodeName); node != "" {
+			explicits = append(explicits, node)
 		}
-		hid, ok := parseHostIDHex(*s.HostId)
-		if !ok {
-			continue
-		}
-		explicits = append(explicits, candidate{nodeName: node, hostID: hid})
 	}
 	if len(explicits) > 0 {
-		sort.Slice(explicits, func(i, j int) bool {
-			if explicits[i].hostID != explicits[j].hostID {
-				return explicits[i].hostID < explicits[j].hostID
-			}
-			return explicits[i].nodeName < explicits[j].nodeName
-		})
-		return explicits[0].nodeName
+		sort.Strings(explicits)
+		return explicits[0]
 	}
 
 	for _, s := range active {
@@ -384,7 +369,15 @@ func (m *Marmot) resolveISCSIDiskAttachment(nodeName string, disk api.Volume) (t
 		return "", "", "", "", err
 	}
 
-	iscsiServerNode := resolveISCSIServerNode(statuses)
+	// 既存ボリュームのターゲットは所有ノードに残るため、metadata.nodeName を優先する。
+	// 選挙結果などによる既定の解決は、所有ノードが不明な場合にのみ使う。
+	iscsiServerNode := ""
+	if disk.Metadata.NodeName != nil {
+		iscsiServerNode = strings.TrimSpace(*disk.Metadata.NodeName)
+	}
+	if iscsiServerNode == "" {
+		iscsiServerNode = resolveISCSIServerNode(statuses)
+	}
 	if iscsiServerNode == "" {
 		return "", "", "", "", errors.New("failed to resolve iscsi server node")
 	}
