@@ -375,7 +375,9 @@ func TestParseDNSUpstreamAllowCIDRs(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			allowed, err := parseDNSUpstreamAllowCIDRs(&marmotd.MarmotdConfig{DNSListenAddr: tt.listenAddr})
+			cfg := &marmotd.MarmotdConfig{}
+			cfg.DNSListenAddr = tt.listenAddr
+			allowed, err := parseDNSUpstreamAllowCIDRs(cfg)
 			if err != nil {
 				t.Fatalf("parseDNSUpstreamAllowCIDRs() error = %v", err)
 			}

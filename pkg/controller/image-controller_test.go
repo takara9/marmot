@@ -91,7 +91,9 @@ var _ = Describe("retryOrphanedFollowerSync", func() {
 var _ = Describe("downloadImageFromHeadWithContext", func() {
 	It("tries HTTPS first regardless of the follower's own TLS configuration", func() {
 		orig := marmotd.CurrentConfig()
-		marmotd.SetRuntimeConfig(&marmotd.MarmotdConfig{APIListenAddr: "0.0.0.0:9443"})
+		runtimeConfig := &marmotd.MarmotdConfig{}
+		runtimeConfig.APIListenAddr = "0.0.0.0:9443"
+		marmotd.SetRuntimeConfig(runtimeConfig)
 		defer marmotd.SetRuntimeConfig(orig)
 
 		Expect(buildHeadImageDownloadURL("10.0.0.2", "image-123")).To(Equal("https://10.0.0.2:9443/api/v1/image/image-123/qcow2"))
@@ -112,7 +114,9 @@ var _ = Describe("downloadImageFromHeadWithContext", func() {
 
 	It("falls back to HTTP when the head node only serves HTTP and is explicitly allowed", func() {
 		orig := marmotd.CurrentConfig()
-		marmotd.SetRuntimeConfig(&marmotd.MarmotdConfig{ImageSyncHTTPAllowedHeads: []string{"127.0.0.1"}})
+		runtimeConfig := &marmotd.MarmotdConfig{}
+		runtimeConfig.ImageSyncHTTPAllowedHeads = []string{"127.0.0.1"}
+		marmotd.SetRuntimeConfig(runtimeConfig)
 		defer marmotd.SetRuntimeConfig(orig)
 
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
