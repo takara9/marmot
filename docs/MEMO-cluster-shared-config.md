@@ -51,7 +51,7 @@ JSON のキー `storage_classes` は、ノード側と共有側で、別の構�
 3. **起動時のマージ**: `LoadConfig` の後、etcd 接続の後に適用し、既存の `SetRuntimeConfig` へ渡す。ロガーの初期化（`loki_push_url` は共有項目）は、この後に行う。
     - **クラスタ参加の判定**: `marmotd.json` の `etcd_url` がローカル以外（`127.0.0.1` 以外）のときを、クラスタ参加の印とする（`maadm cluster leave` の `isLocalURL` と同じ基準）。新しい印は設けない。
     - **クラスタ有効時**（`/marmot/cluster` が etcd に存在するとき）: 共有項目は、etcd の共有値に、そのノードの `node_overrides` を適用した値とする。`node_overrides` は、共有項目だけを上書きできる（ノード固有項目と、`host-bridge-ip-net-addr`、`host-bridge-ip-addr-start/end`、`host-bridge-default` は上書きできず、`push` で拒否する）。ローカルファイルにある共有項目は無視して、警告をログに出す。
-    - **クラスタ有効時に etcd から読めない場合**: `etcd_url` がローカル以外のときは、キャッシュ（設計 7）で起動する。キャッシュが無いときは、既定値で動作することを避けるため、起動に失敗させる。`etcd_url` がローカルのときは、単独ノードとして扱う。
+    - **etcd から共有設定を読めない場合**（クラスタが有効かどうかは、読めなければ判定できない）: `etcd_url` がローカル以外のときは、キャッシュ（設計 7）で起動する。キャッシュが無いときは、既定値で動作することを避けるため、起動に失敗させる。`etcd_url` がローカルのときは、単独ノードとして扱う。
     - **クラスタ無効時（単独ノード）**: 現行どおりファイルだけを使う。`host-bridge-*` を含む全項目を、完全な `marmotd.json` から読む。etcd の共有設定は読まず、`cluster-config.json` も不要である。`MarmotdConfig` の構造とキー名は変えないので、単独運用の既存環境に変更は不要である。
     - **`node_overrides` の照合名**: marmotd が実際に使うノード名（起動時に、OS のホスト名で `node_name` が上書きされた後の値）を使う。ただし、「未確定事項」の 1 を参照。
 4. **配布のタイミング**:
@@ -67,9 +67,9 @@ JSON のキー `storage_classes` は、ノード側と共有側で、別の構�
     - **変更元（source of truth）**: 管理ノードの `/etc/marmot/cluster-config.json`。共有項目だけを持つ。`node_overrides` と TLS の指定も、このファイルに書く。管理者は Git などで版管理できる。
     - **実行時の正**: etcd の `/marmot/cluster/config`。marmotd は etcd だけを参照し、`cluster-config.json` は読まない。
     - **コマンド**:
-        - `maadm cluster config push [-f FILE] [--dry-run]`: ファイルを検証して etcd へ反映する。`--dry-run` は、etcd との差分だけを表示する。
-        - `maadm cluster config diff [-f FILE]`: ファイルと etcd の差分を表示する。
-        - `maadm cluster config pull [-f FILE]`: etcd の現在値をファイルへ書き出す。ファイルを失ったときや、他ノードで編集するときに使う。TLS 鍵は書き出さない。
+        - `maadm cluster config push [-f FILE] [--dry-run]`: ファイルを検証して etcd へ反映する。`--dry-run` は、etcd との差分だけを表示する。`push` は、etcd の共有設定と `node_overrides` を、ファイルの内容と一致させる。ファイルに無いノードの `node_overrides`（`/marmot/cluster/config/nodes/<node_name>`）は、etcd から削除する。
+        - `maadm cluster config diff [-f FILE]`: ファイルと etcd の差分を表示する。`node_overrides` も対象とする。
+        - `maadm cluster config pull [-f FILE]`: etcd の現在値（共有設定と、すべてのノードの `node_overrides`）をファイルへ書き出す。ファイルを失ったときや、他ノードで編集するときに使う。TLS 鍵は書き出さない。
     - **検証と競合**: `push` は `normalizeConfig` とバリデーションを通し、ファイルに含まれるノード固有項目（`etcd_url` を除く）と、`node_overrides` に含まれる、上書きできない項目（ノード固有項目、`host-bridge-ip-net-addr`、`host-bridge-ip-addr-start/end`、`host-bridge-default`）は、エラーにする。更新は、`push` が etcd を読んでから書くまでの間の競合を、ModRevision の Txn で検出する。
     - **乖離の防止**: ファイルには `revision` を持たない。`push` の前に、`diff` で etcd との差分を確認する。`push` は、etcd の最終更新時刻と更新者のホスト名を表示し、別ノードで更新されていた場合に気付けるようにする。
     - **TLS**: ファイルの `tls_cert_file` と `tls_key_file` は、`push` を実行するノードで読む元のパスである。`push` は中身を `/marmot/cluster/tls` へ保存し、etcd 上の `tls_cert_file` と `tls_key_file` は、各ノードの書き出し先（`/etc/marmot/tls/…`）へ書き換える。etcd には、中身の SHA-256 も保存する。
@@ -92,7 +92,7 @@ JSON のキー `storage_classes` は、ノード側と共有側で、別の構�
 | 1 | 変更前に `marmotd.json.bak` へ退避する。 | 存在しない場合は、作成する。すでに存在する場合（クラスタを作り直す場面で、前回のファイルが残っている場合）は、`cluster-config.json.<YYYYMMDDhhmmss>.bak` へ退避してから作成する。 | |
 | 2 | `marmotd.json` から共有項目を取り出す。 | 取り出した共有項目を書き出す（0600）。`tls_cert_file` と `tls_key_file` は、元の `marmotd.json` に書かれていたパスを入れる。`etcd_url` は、`--etcd-ip` で公開する URL にする。 | |
 | 3 | | | `cluster-config.json` を検証して `/marmot/cluster/config` へ投入する。TLS の証明書と鍵の中身は、`/marmot/cluster/tls` へ保存する。 |
-| 4 | 共有項目を取り除く。残すのは、ノード固有の項目（`node_name`、`default_underlay_interface`、`os_volume_group`、`data_volume_group`、`storage_classes` の `name` と `volume_group`）と、`etcd_url`（`http://<etcd-ip>:2379` に変更する）だけである。 | | |
+| 4 | 共有項目を取り除く。残すのは、「全項目の割り当て」のノード固有の項目（`storage_classes` は `name` と `volume_group`）と、`etcd_url`（`http://<etcd-ip>:2379` に変更する）だけである。 | | |
 | 5 | | | CLUSTER-ID を `/marmot/cluster` へ保存して、marmotd を再起動する。 |
 
 - すでにクラスタが有効な場合は、現行どおり CLUSTER-ID を表示して正常終了する。このとき、どちらのファイルも変更せず、`cluster-config.json` も再作成しない。
@@ -105,16 +105,82 @@ JSON のキー `storage_classes` は、ノード側と共有側で、別の構�
 |---|---|---|---|
 | 1 | 変更前に `marmotd.json.bak` へ退避する。 | 作成しない。参加ノードには不要である。 | 読み取りのみ（マスターの `/marmot/cluster` と、登録済みノードの確認）。 |
 | 2 | ノード固有の項目と、`etcd_url` だけを残して、書き直す。 | | |
-| 3 | `etcd_url` を、マスターの etcd の URL にする。`default_underlay_interface` を、`--underlay-interface` の値にする。`node_name`、`os_volume_group`、`data_volume_group`、`storage_classes` の `volume_group` は、元の値を残す。 | | |
+| 3 | `etcd_url` を、マスターの etcd の URL にする。`default_underlay_interface` を、`--underlay-interface` の値にする。それ以外のノード固有の項目（「全項目の割り当て」を参照。`node_name`、`os_volume_group`、`data_volume_group`、`iscsi_server`、`storage_classes` の `volume_group`）は、元の値を残す。 | | |
 | 4 | | | marmotd の起動時に、`/marmot/cluster/config` と `/marmot/cluster/tls` を読み、共有項目を適用する。 |
 
 - 参加ノードの `marmotd.json` にあった共有項目の値は、クラスタの共有値で置き換わる。元の値は、`marmotd.json.bak` に残る。
-- ノードのローカル値を維持したい場合は、管理者が `cluster-config.json` の `node_overrides` に書き、`push` で反映する。`join` が `node_overrides` へ自動で移す処理は、行わない。
+- `host-bridge-ip-net-addr`、`host-bridge-ip-addr-start/end`、`host-bridge-default` は、`node_overrides` で上書きできないため、ノードのローカル値を維持できない。`join` は、元の `marmotd.json` のこれらの値が、クラスタの共有値と異なる場合に、警告を表示し、確認プロンプトを出す（`--force` で省略できる）。異なる値のまま参加すると、ローカルの値が捨てられるためである。
+- 上書きできる共有項目（`dns_listen_addr` など）のローカル値を維持したい場合は、管理者が `cluster-config.json` の `node_overrides` に書き、`push` で反映する。`join` が `node_overrides` へ自動で移す処理は、行わない。
 - `cluster-config.json` が必要な場合（別ノードで編集するときなど）は、`maadm cluster config pull` で作成する。
 
 ### `leave` との対応（参考）
 
 `leave` は、`.bak` からではなく、etcd の現在の共有項目を `marmotd.json` に書き戻して、元のシングルノード構成へ戻す（「設計 4」を参照）。`cluster-config.json` は、`leave` では削除しない。マスターは `leave` できないため、`cluster-config.json` を持つのは、`init` を実行したノードか、`pull` を実行したノードである。
+
+## `node_overrides` の記述例
+
+キーは、marmotd が実際に使うノード名である（現状は OS のホスト名。「未確定事項」の 1 を参照）。書いたキーだけが上書きされ、書かないキーは共有値のままである。
+
+### `cluster-config.json`
+
+```json
+{
+  "dns_listen_addr": "192.168.1.8:53",
+  "dns_upstream": "8.8.8.8:53",
+  "overlay_mtu": 1442,
+  "loki_push_url": "http://192.168.1.9:3100/loki/api/v1/push",
+
+  "node_overrides": {
+    "hv3": {
+      "dns_listen_addr": "0.0.0.0:53"
+    },
+    "hv4": {
+      "dns_upstream": "10.245.0.1:53",
+      "loki_push_url": "http://192.168.2.9:3100/loki/api/v1/push"
+    }
+  }
+}
+```
+
+- `hv3` は、共有の `dns_listen_addr`（`192.168.1.8:53`、VIP を想定）の IP を持たないため、ワイルドカードで待ち受ける。
+- `hv4` は、`dns_upstream` と `loki_push_url` だけを変える。
+- `hv1` と `hv2` は、記載が無いので、共有値のままである。
+
+### 適用後の実効値
+
+| ノード | `dns_listen_addr` | `dns_upstream` | `loki_push_url` |
+|---|---|---|---|
+| hv1、hv2 | `192.168.1.8:53` | `8.8.8.8:53` | `http://192.168.1.9:3100/…` |
+| hv3 | `0.0.0.0:53`（上書き） | `8.8.8.8:53` | `http://192.168.1.9:3100/…` |
+| hv4 | `192.168.1.8:53` | `10.245.0.1:53`（上書き） | `http://192.168.2.9:3100/…`（上書き） |
+
+### etcd での保存
+
+`push` は、ノードごとに別のキーへ保存する。
+
+```
+/marmot/cluster/config               … 共有設定（ClusterConfig と updated_at、updated_by）
+/marmot/cluster/config/nodes/hv3     … {"dns_listen_addr": "0.0.0.0:53"}
+/marmot/cluster/config/nodes/hv4     … {"dns_upstream": "10.245.0.1:53", "loki_push_url": "http://192.168.2.9:3100/loki/api/v1/push"}
+```
+
+ファイルから `hv4` の記載を削除して `push` すると、`/marmot/cluster/config/nodes/hv4` も、etcd から削除される（`push` は、`node_overrides` をファイルの内容と一致させるため）。
+
+### `push` が拒否する例
+
+```json
+"node_overrides": {
+  "hv3": {
+    "default_underlay_interface": "br1",
+    "host-bridge-ip-addr-start": "192.168.1.200"
+  }
+}
+```
+
+- `default_underlay_interface` は、ノード固有の項目であり、`marmotd.json` に書く。
+- `host-bridge-ip-addr-start` は、同じ IP ネットワークのオブジェクトを、ノードごとに異なる範囲で更新して競合するため、上書きできない。
+
+どちらも、`push` でエラーになる。
 
 ## 個別項目の決定事項
 
