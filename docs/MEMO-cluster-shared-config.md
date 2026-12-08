@@ -14,57 +14,142 @@ marmot をクラスタ化したとき、ノード固有の設定を除く `marmo
 
 | 区分 | 項目 | 保存先 |
 |---|---|---|
-| ノード固有 | `node_name`、`default_underlay_interface`、`os_volume_group`、`data_volume_group`、`storage_classes[].volume_group`（VG 名）、起動用の `etcd_url` | `/etc/marmot/marmotd.json` |
-| クラスタ共有 | 上記以外すべて。`api_listen_addr`、`api-advertise-host-bridge-address`、`dns_listen_addr`、`etcd_url`（共有値）、`domain`、`dns_upstream`、`dns_client_allow_cidrs`、`overlay_mtu`、各種タイムアウト、`os_images`、`loki_push_url`、`ceph_*`、`management_network_acl_allow`、`apt_cacher_ng_enabled`、`session_idle_timeout`、`host-bridge-*`、`storage_classes` のクラス名と有効フラグ | etcd `/marmot/cluster/config` |
+| ノード固有 | 下の「全項目の割り当て」を参照 | `/etc/marmot/marmotd.json` |
+| ブートストラップ（両方に持つ） | `etcd_url` | `marmotd.json`（起動用）と、etcd `/marmot/cluster/config`（クラスタの公式エンドポイントの参照値） |
+| クラスタ共有 | 下の「全項目の割り当て」を参照 | etcd `/marmot/cluster/config` |
 | TLS 証明書・鍵 | `tls_cert_file`、`tls_key_file` の指す証明書と鍵の中身 | etcd `/marmot/cluster/tls` |
 | ノードごとの上書き | 共有項目のうち、特定ノードだけ値を変えたいもの | etcd `/marmot/cluster/config/nodes/<node_name>` |
+| 共有項目の変更元 | 共有項目と、`node_overrides`、TLS の指定（管理者が編集し、`maadm cluster config push` で etcd へ反映する） | 管理ノードの `/etc/marmot/cluster-config.json` |
 
-`storage_classes` は分割する。クラス名と有効フラグは共有し、クラスから VG への対応だけをノードごとに持たせる。
+### 全項目の割り当て
+
+`MarmotdConfig` のすべての JSON キーを、次のいずれかに割り当てる。「それ以外は共有」という定義は使わない。新しいキーを追加したときに分類を忘れないよう、全キーが分類済みであることを単体テストで検証する。
+
+| 区分 | キー |
+|---|---|
+| ノード固有 | `node_name`、`default_underlay_interface`、`os_volume_group`、`data_volume_group`、`iscsi_server`、`storage_classes[].volume_group` |
+| ブートストラップ | `etcd_url` |
+| 共有 | `domain`、`api_listen_addr`、`api-advertise-host-bridge-address`、`dns_listen_addr`、`dns_upstream`、`dns_client_allow_cidrs`、`overlay_mtu`、`host-bridge-ip-net-addr`、`host-bridge-ip-addr-start`、`host-bridge-ip-addr-end`、`host-bridge-default`、`deletion_delay_seconds`、`session_idle_timeout`、`image_create_from_vm_timeout_seconds`、`image_create_from_url_timeout_seconds`、`image_download_timeout_seconds`、`image_resize_timeout_seconds`、`image_delete_timeout_seconds`、`ceph_volume_operation_timeout_seconds`、`os_images`、`loki_push_url`、`tls_cert_file`、`tls_key_file`、`image_sync_http_allowed_heads`、`ceph_enabled`（全ノードで Ceph を使う前提）、`storage_classes_enabled`、`storage_classes[].name`、`ceph_crush_rule_by_class`、`ceph_pool_by_class`、`management_network_acl_allow`、`apt_cacher_ng_enabled`（クラスタ全体で同じ） |
+
+- `iscsi_server` は、「このホストが iSCSI ターゲットを担当するか」を示すノードごとの役割なので、ノード固有とする（`marmotd-config.go` のコメントによる）。
+- `etcd_url` は、`push` の「ノード固有項目はエラー」の例外とし、`cluster-config.json` に書ける。etcd に保存した値は参照値であり、各ノードの起動には使わない。起動時にローカルの値と比較し、差異があれば警告する。
+
+### `storage_classes` の分割
+
+JSON のキー `storage_classes` は、ノード側と共有側で、別の構造体として持つ。
+
+- **共有側**（etcd）: `{ "name": "…" }` の一覧。名前は空でなく、重複しない。`storage_classes_enabled` もここに置く。
+- **ノード側**（`marmotd.json`）: `{ "name": "…", "volume_group": "…" }` の一覧。既存の `validateStorageClasses` は、ノード側にだけ適用する（`name` と `volume_group` が必須）。
+- **結合**: クラス名で結合する。共有側に無いクラス名がノード側にあれば、無視して警告を出す。
+- **ノードに `volume_group` の定義が無いクラス**: そのノードは、起動を継続し、警告を出す。そのクラスは、そのノードでは利用不可とし、そのクラスを要求する VM は、そのノードにスケジュールしない。スケジューラが、ノードごとの利用可能なクラスを判断できる仕組み（ホスト情報への反映など）は、現行の実装を調査したうえで、実装時に設計する。
+- **単独ノード**: 従来どおり、ファイルの `storage_classes`（`name` と `volume_group`）だけを使う。
 
 ## 設計
 
-1. **構造体の分割**: `NodeConfig` と `ClusterConfig` に分ける。JSON のキー名は現行のままにし、既存の `marmotd.json` をそのまま読めるようにする。`DisallowUnknownFields` も維持する。
-2. **etcd のデータ**: `/marmot/cluster/config` に `ClusterConfig` と `revision` を JSON で保存する。更新は etcd の Txn（ModRevision の比較）で行い、同時編集を防ぐ。
-3. **起動時のマージ**: `LoadConfig` の後、etcd 接続の後に適用し、既存の `SetRuntimeConfig` へ渡す。
-    - クラスタ有効時（`/marmot/cluster` が存在するとき）の優先順位は、`node_overrides` > etcd の共有値 > ローカルファイルの共有項目、とする。ローカルファイルの共有項目は無視して、警告をログに出す。
-    - クラスタ無効時（単独ノード）は、現行どおりファイルだけを使う。
+1. **構造体の分割**: `NodeConfig` と `ClusterConfig` に分け、`MarmotdConfig` がその両方を埋め込む（JSON は平坦なまま）。JSON のキー名は現行のままにし、既存の `marmotd.json` をそのまま読めるようにする。`DisallowUnknownFields` も維持する。現行の `MarmotdConfig.UnmarshalJSON` は、旧キー（`dns_upstream_allow_cidrs`）と綴りの誤り（`dns_client_allow_ciders`）を受け付けるため、`cluster-config.json` と etcd の値を読む処理も、同じ処理を通す。
+2. **etcd のデータ**: `/marmot/cluster/config` に、`ClusterConfig` と更新メタデータ（`updated_at`、`updated_by`＝`push` を実行したホスト名）を JSON で保存する。楽観ロックには、etcd の ModRevision を使い、JSON には `revision` を持たない。更新は etcd の Txn（ModRevision の比較）で行い、同時編集を防ぐ。`node_overrides` は、別キー `/marmot/cluster/config/nodes/<node_name>` に保存する。`/marmot/cluster/config` を prefix で watch するとき、`nodes/` 配下も対象になる。TLS の `/marmot/cluster/tls` は、このプレフィックスの外に置く。
+3. **起動時のマージ**: `LoadConfig` の後、etcd 接続の後に適用し、既存の `SetRuntimeConfig` へ渡す。ロガーの初期化（`loki_push_url` は共有項目）は、この後に行う。
+    - **クラスタ参加の判定**: `marmotd.json` の `etcd_url` がローカル以外（`127.0.0.1` 以外）のときを、クラスタ参加の印とする（`maadm cluster leave` の `isLocalURL` と同じ基準）。新しい印は設けない。
+    - **クラスタ有効時**（`/marmot/cluster` が etcd に存在するとき）: 共有項目は、etcd の共有値に、そのノードの `node_overrides` を適用した値とする。`node_overrides` は、共有項目だけを上書きできる（ノード固有項目と、`host-bridge-ip-net-addr`、`host-bridge-ip-addr-start/end`、`host-bridge-default` は上書きできず、`push` で拒否する）。ローカルファイルにある共有項目は無視して、警告をログに出す。
+    - **クラスタ有効時に etcd から読めない場合**: `etcd_url` がローカル以外のときは、キャッシュ（設計 7）で起動する。キャッシュが無いときは、既定値で動作することを避けるため、起動に失敗させる。`etcd_url` がローカルのときは、単独ノードとして扱う。
+    - **クラスタ無効時（単独ノード）**: 現行どおりファイルだけを使う。`host-bridge-*` を含む全項目を、完全な `marmotd.json` から読む。etcd の共有設定は読まず、`cluster-config.json` も不要である。`MarmotdConfig` の構造とキー名は変えないので、単独運用の既存環境に変更は不要である。
+    - **`node_overrides` の照合名**: marmotd が実際に使うノード名（起動時に、OS のホスト名で `node_name` が上書きされた後の値）を使う。ただし、「未確定事項」の 1 を参照。
 4. **配布のタイミング**:
-    - `maadm cluster init` は、マスターの現在の共有項目を etcd へ初期投入する。投入後の正は etcd であり、マスターのファイルは参照しない。
-    - `maadm cluster join` は、ローカルの `marmotd.json` に、ノード固有の項目と `etcd_url` だけを書く。
-5. **変更の反映**: marmotd が `/marmot/cluster/config` を watch する。
-    - 即時反映できる項目: タイムアウト、`session_idle_timeout`、ACL、`apt_cacher_ng_enabled`、`os_images`。
-    - 再起動が必要な項目: DNS 上流、Loki、`overlay_mtu`、`host-bridge-*`。ログと `mactl` の表示で「要再起動」と示す。
-6. **編集手段**: `mactl cluster config get|set|edit` を追加する。`api/marmot-api-v1.yaml` に API を追加してコードを再生成する。更新前に、`normalizeConfig` とバリデーションを通す。
-7. **etcd 障害対策**: 取得した共有設定を `/var/lib/marmot/cluster-config.cache.json` にキャッシュする。起動時に etcd から読めない場合は、このキャッシュで起動する。
+    - `maadm cluster init` は、マスターの現在の共有項目を `cluster-config.json`（設計 6 を参照）として書き出し、etcd へ初期投入する。投入後、マスターの `marmotd.json` から共有項目を取り除く（元のファイルは `.bak` に保存する）。取り除かないと、「ローカルの共有項目は無視」の警告が毎回出るためである。
+    - `maadm cluster join` は、元の `marmotd.json` を `.bak` に保存し、ローカルの `marmotd.json` に、ノード固有の項目と `etcd_url` だけを書く。
+    - `maadm cluster leave` は、etcd の現在の共有項目に、そのノードの `node_overrides` を適用した値（実効値）を、`marmotd.json` に書き戻し、元のシングルノード構成に戻す。そのノードの `node_overrides`（`/marmot/cluster/config/nodes/<node_name>`）は、etcd から削除する。`prune-node` も、対象ノードの `node_overrides` を削除する。TLS 鍵は、`/etc/marmot/tls/` の書き出し済みのファイルを指す。現行の `leave` は `etcd_url` だけを戻すため、この書き戻しがないと、`host-bridge-*` などを失った設定ファイルになる。
+    - `push` は、共有側に無いと動作に支障が出る項目（`host-bridge-*` など）を必須項目として検証する。
+5. **変更の反映**: marmotd が `/marmot/cluster/config` を watch する。変更を受け取ったら、`normalizeConfig` とバリデーションを先に通し、失敗した場合は、現在の設定を保持してエラーをログに出す（`SetRuntimeConfig` は、不正な `session_idle_timeout` などで `panic` するため、検証前に呼ばない）。以下は、現行コードの読み取り方に基づく初期の分類であり、段階 3 で、項目ごとに確認して確定する。
+    - 呼び出しのたびに `CurrentConfig()` を読むため、次の処理から反映できる見込みの項目: 各種タイムアウト、`session_idle_timeout`、`api-advertise-host-bridge-address`、`ceph_*`、`deletion_delay_seconds`。
+    - 反映の契機の確認が必要な項目: `management_network_acl_allow`、`apt_cacher_ng_enabled`（mgmt ネットワークの controller が読む。既存のネットワークへの再適用が必要か確認する）。
+    - 再起動が必要な項目: `os_images`（起動時に取得する）、`api_listen_addr`、`dns_listen_addr`、`dns_upstream`、`dns_client_allow_cidrs`、`tls_*`、`loki_push_url`、`overlay_mtu`、`host-bridge-*`。ログに「要再起動」と示す。
+6. **編集手段（設定ファイル + `maadm cluster config push`）**: 一般ユーザー向けの `mactl` には、編集手段を持たせない。管理者用の `maadm`（root 権限で etcd を直接操作する）で行う。
+    - **変更元（source of truth）**: 管理ノードの `/etc/marmot/cluster-config.json`。共有項目だけを持つ。`node_overrides` と TLS の指定も、このファイルに書く。管理者は Git などで版管理できる。
+    - **実行時の正**: etcd の `/marmot/cluster/config`。marmotd は etcd だけを参照し、`cluster-config.json` は読まない。
+    - **コマンド**:
+        - `maadm cluster config push [-f FILE] [--dry-run]`: ファイルを検証して etcd へ反映する。`--dry-run` は、etcd との差分だけを表示する。
+        - `maadm cluster config diff [-f FILE]`: ファイルと etcd の差分を表示する。
+        - `maadm cluster config pull [-f FILE]`: etcd の現在値をファイルへ書き出す。ファイルを失ったときや、他ノードで編集するときに使う。TLS 鍵は書き出さない。
+    - **検証と競合**: `push` は `normalizeConfig` とバリデーションを通し、ファイルに含まれるノード固有項目（`etcd_url` を除く）と、`node_overrides` に含まれる、上書きできない項目（ノード固有項目、`host-bridge-ip-net-addr`、`host-bridge-ip-addr-start/end`、`host-bridge-default`）は、エラーにする。更新は、`push` が etcd を読んでから書くまでの間の競合を、ModRevision の Txn で検出する。
+    - **乖離の防止**: ファイルには `revision` を持たない。`push` の前に、`diff` で etcd との差分を確認する。`push` は、etcd の最終更新時刻と更新者のホスト名を表示し、別ノードで更新されていた場合に気付けるようにする。
+    - **TLS**: ファイルの `tls_cert_file` と `tls_key_file` は、`push` を実行するノードで読む元のパスである。`push` は中身を `/marmot/cluster/tls` へ保存し、etcd 上の `tls_cert_file` と `tls_key_file` は、各ノードの書き出し先（`/etc/marmot/tls/…`）へ書き換える。etcd には、中身の SHA-256 も保存する。
+        - ファイルで `tls_cert_file` と `tls_key_file` が省略または空のときは、「変更しない」を意味する。TLS の削除（HTTP への切り替え）は、`push --clear-tls` で明示する。
+        - `pull` は、`tls_cert_file` と `tls_key_file` を書き出さない（省略する）。
+        - `diff` は、パスではなく、ファイルの指す中身の SHA-256 と、etcd に保存した値を比較する。パスの違い（元のパスと書き出し先）は、差分としない。
+7. **etcd 障害対策**: 取得した共有設定（`node_overrides` 適用後の実効値）を `/var/lib/marmot/cluster-config.cache.json` にキャッシュする。TLS の中身は含めない。キャッシュは、marmotd が共有設定を取得するたびに更新し、`maadm cluster init` と `join` が、初回の内容を書く（起動時に etcd に届かない場合に備えるため）。`leave` は、キャッシュを削除する。
+8. **設定取得の一本化**: 共有設定を適用済みの設定を返す関数（例: `LoadEffectiveConfig`）を設け、`LoadConfig` を直接呼んでいる箇所を、これに置き換える。現行の呼び出し元は、`cmd/marmotd/marmotd-main.go`、`pkg/internal-dns/dns-server.go`（`cfg` が `nil` のとき）、`cmd/mactl/test-helper.go` である。置き換えないと、DNS サーバーなどが、共有設定を持たないファイルだけの設定を読む。
+
+## `maadm cluster init` / `join` での `marmotd.json` と `cluster-config.json` の扱い
+
+変更対象のファイルは、現行の `maadm` と同じく、変更前に `*.bak` へ退避する。いずれかの手順で失敗した場合は、`.bak` から復元し、元のシングルノード構成へ戻す。`cluster-config.json` を作成済みの場合は削除する。`init` が etcd へ投入済みの `/marmot/cluster/config` と `/marmot/cluster/tls` がある場合も削除する（`/marmot/cluster` の CLUSTER-ID は、最後の手順で保存するため、それ以前の失敗では存在しない）。
+
+以降の表は、現行の `init` と `join` の手順（etcd の外部公開、marmotd の再起動、OVN の設定など。[MEMO-maadm-cluster-command.md](./MEMO-maadm-cluster-command.md) を参照）への、`marmotd.json` と `cluster-config.json` に関する差分だけを示す。
+
+### `init`（マスターノード）
+
+| 手順 | `marmotd.json` | `cluster-config.json` | etcd |
+|---|---|---|---|
+| 1 | 変更前に `marmotd.json.bak` へ退避する。 | 存在しない場合は、作成する。すでに存在する場合（クラスタを作り直す場面で、前回のファイルが残っている場合）は、`cluster-config.json.<YYYYMMDDhhmmss>.bak` へ退避してから作成する。 | |
+| 2 | `marmotd.json` から共有項目を取り出す。 | 取り出した共有項目を書き出す（0600）。`tls_cert_file` と `tls_key_file` は、元の `marmotd.json` に書かれていたパスを入れる。`etcd_url` は、`--etcd-ip` で公開する URL にする。 | |
+| 3 | | | `cluster-config.json` を検証して `/marmot/cluster/config` へ投入する。TLS の証明書と鍵の中身は、`/marmot/cluster/tls` へ保存する。 |
+| 4 | 共有項目を取り除く。残すのは、ノード固有の項目（`node_name`、`default_underlay_interface`、`os_volume_group`、`data_volume_group`、`storage_classes` の `name` と `volume_group`）と、`etcd_url`（`http://<etcd-ip>:2379` に変更する）だけである。 | | |
+| 5 | | | CLUSTER-ID を `/marmot/cluster` へ保存して、marmotd を再起動する。 |
+
+- すでにクラスタが有効な場合は、現行どおり CLUSTER-ID を表示して正常終了する。このとき、どちらのファイルも変更せず、`cluster-config.json` も再作成しない。
+- 手順 4 で共有項目を取り除かないと、「ローカルの共有項目は無視」の警告が、毎回の起動で出る。
+- `host-bridge-*` など、共有側に無いと支障が出る項目が `marmotd.json` に無い場合は、手順 3 で必須項目の検証に失敗して、エラーで終了する。
+
+### `join`（参加ノード）
+
+| 手順 | `marmotd.json` | `cluster-config.json` | etcd |
+|---|---|---|---|
+| 1 | 変更前に `marmotd.json.bak` へ退避する。 | 作成しない。参加ノードには不要である。 | 読み取りのみ（マスターの `/marmot/cluster` と、登録済みノードの確認）。 |
+| 2 | ノード固有の項目と、`etcd_url` だけを残して、書き直す。 | | |
+| 3 | `etcd_url` を、マスターの etcd の URL にする。`default_underlay_interface` を、`--underlay-interface` の値にする。`node_name`、`os_volume_group`、`data_volume_group`、`storage_classes` の `volume_group` は、元の値を残す。 | | |
+| 4 | | | marmotd の起動時に、`/marmot/cluster/config` と `/marmot/cluster/tls` を読み、共有項目を適用する。 |
+
+- 参加ノードの `marmotd.json` にあった共有項目の値は、クラスタの共有値で置き換わる。元の値は、`marmotd.json.bak` に残る。
+- ノードのローカル値を維持したい場合は、管理者が `cluster-config.json` の `node_overrides` に書き、`push` で反映する。`join` が `node_overrides` へ自動で移す処理は、行わない。
+- `cluster-config.json` が必要な場合（別ノードで編集するときなど）は、`maadm cluster config pull` で作成する。
+
+### `leave` との対応（参考）
+
+`leave` は、`.bak` からではなく、etcd の現在の共有項目を `marmotd.json` に書き戻して、元のシングルノード構成へ戻す（「設計 4」を参照）。`cluster-config.json` は、`leave` では削除しない。マスターは `leave` できないため、`cluster-config.json` を持つのは、`init` を実行したノードか、`pull` を実行したノードである。
 
 ## 個別項目の決定事項
 
-| 項目 | 決定 |
+| 個別項目 | 決定 |
 |---|---|
-| `etcd_url` | ローカルはブートストラップ用に残し、etcd にも共有値として保存する。起動時に両者を比較し、差異があれば警告する。`maadm cluster join` が書く共有項目は、この値だけである。 |
+| `etcd_url` | ローカルはブートストラップ用に残し、etcd にも参照値として保存する。起動時に両者を比較し、差異があれば警告する。`push` の「ノード固有項目はエラー」の例外とする（「全項目の割り当て」を参照）。 |
 | `api-advertise-host-bridge-address` | マスターまたは VIP を指す、単一の公開エンドポイントとして共有する。MKE のロードバランサ URL の構築に使われる。 |
 | `dns_listen_addr` | IP 指定のまま共有する。全ノードがその IP（VIP など）を持つ前提とする。持たないノードでは bind に失敗するため、起動時に検出してエラーメッセージを出す。そのノードだけ `node_overrides` で回避できる。 |
 | `api_listen_addr` | `0.0.0.0:8750` のようなワイルドカードなら、そのまま共有できる。 |
-| `tls_cert_file`、`tls_key_file` | 証明書と鍵の中身を etcd の `/marmot/cluster/tls` に保存して配布する。各ノードは起動時に `/etc/marmot/tls/` へ 0600 で書き出し、`tls_cert_file` と `tls_key_file` はそのパスを指す。 |
+| `tls_cert_file`、`tls_key_file` | 証明書と鍵の中身を etcd の `/marmot/cluster/tls` に保存して配布する。各ノードは起動時に `/etc/marmot/tls/` へ 0600 で書き出し、`tls_cert_file` と `tls_key_file` はそのパスを指す。全ノードで同じ証明書を使うため、証明書の SAN には、全ノードのアドレスまたは名前と、`api-advertise-host-bridge-address` の指す名前または IP を含める。 |
+| `host-bridge-*` | 共有する。全ノードが同じ L2 セグメントに接続している前提とする。host-bridge の IP ネットワークは、etcd 上のオブジェクトとして管理され、割り当て済みアドレスも etcd で調整される（`pkg/db/db-ipam.go` の `ReconcileHostBridgeIPNetwork`）ため、共有により、ノード間で IP が重複しない。`host-bridge-ip-net-addr`、`host-bridge-ip-addr-start/end`、`host-bridge-default` は、`node_overrides` で上書きできない（`push` で拒否する）。ノードごとに値を変えると、同じ IP ネットワークのオブジェクトを、ノードが異なる範囲で更新しようとして競合するためである。セグメントが異なるノードを扱うには、別の仮想ネットワークが必要であり、この設計の対象外とする。単独ノードでは、`marmotd.json` に書く。 |
 | `node_overrides` | 導入する。ノードごとの上書きに使う。 |
+
+## 未確定事項
+
+1. **ノード名の優先順位（`node_name` と OS のホスト名）**: 現行の marmotd は、OS のホスト名を取得できれば、`marmotd.json` の `node_name` を常に上書きする（`cmd/marmotd/marmotd-main.go`。コメントは「クラスタ構成では設定ファイルより OS のホスト名を優先する」）。一方、`maadm cluster init/join/leave` と `HOWTO-install-marmot-cluster.md` は、`marmotd.json` の `node_name` を使う前提である。両者が異なる環境では、etcd に登録される名前と、`maadm` が使う名前が食い違う。この設計では、現行のコードを維持し、`node_overrides` のキーを、marmotd が実際に使うノード名（OS のホスト名）とする。`node_name` を優先する方針への変更や、`maadm` とドキュメントの整合は、この設計の外で決める。決定までは、`node_name` が OS のホスト名と一致する環境を前提とする。
 
 ## セキュリティ上の注意
 
 秘密鍵を etcd に置くため、次を守る。
 
-- 鍵は、`mactl cluster config get` の出力にも、API のレスポンスにも含めない。
+- 鍵は、`maadm cluster config pull` の出力にも、API のレスポンスにも含めない。`mactl` には、共有設定の編集手段も参照手段も追加しない。
+- `cluster-config.json` は、`tls_key_file` が指す鍵ファイルとは別に、root のみ読める権限（0600）で管理する。鍵ファイル自体は、Git に含めない。
 - etcd の通信は TLS と認証で保護することを推奨する。現状は `http://` の平文であり、導入ドキュメントに注意を記載する。
-- 鍵の更新は、専用のコマンドで行う。
+- [HOWTO-dump-etcd-entry.md](./HOWTO-dump-etcd-entry.md) の手順（`etcdctl get /marmot --prefix`）では、`/marmot/cluster/tls` の秘密鍵が表示される。実装時に、この手順書へ、鍵が表示される旨と、`/marmot/cluster/tls` を除く方法の注意を追記する。
+- 鍵の更新は、`maadm cluster config push` で行う。
 - etcd から読めずキャッシュで起動する場合、キャッシュには鍵を含めない。`/etc/marmot/tls/` に書き出し済みのファイルを使う。
 
 ## 実装の段階（各段階 1 PR）
 
-1. **共有設定の読み込み**: `NodeConfig` と `ClusterConfig` の分割、etcd の get/put、起動時のマージ、キャッシュ。
-    - 変更範囲: `pkg/marmotd/marmotd-config.go`、`pkg/db/db-cluster-config.go`（新規）、`cmd/marmotd/marmotd-main.go`。
-    - 完了条件: `go build ./...` の成功、マージ処理と db の単体テスト（優先順位、クラスタ無効時の現行互換）の成功、既存の `marmotd-config` のテストが回帰しないこと。
-2. **maadm の対応**: `maadm cluster init` と `join` の対応、`node_overrides` の保存。
-3. **TLS の配布**: `/marmot/cluster/tls` への保存と、起動時の書き出し。
-4. **動的反映と編集手段**: watch による動的反映、`mactl cluster config`、API の追加。
+1. **共有設定の読み込み**: `NodeConfig` と `ClusterConfig` の分割（`storage_classes` の分割を含む）、全キーの分類テスト、etcd の get/put、起動時のマージ、キャッシュ、設定取得の一本化（設計 8）、TLS の中身の書き出し（`/etc/marmot/tls/` へ 0600）。
+    - 変更範囲（着手時に、運用ルールの範囲（最大 3 つ）に収まるか再確認し、収まらない場合は分割する）: `pkg/marmotd/marmotd-config.go`、`pkg/db/db-cluster-config.go`（新規）、`cmd/marmotd/marmotd-main.go`、`pkg/internal-dns/dns-server.go`、`cmd/mactl/test-helper.go`。
+    - 完了条件: `go build ./...` の成功、マージ処理と db の単体テスト（`node_overrides` の適用、クラスタ無効時の現行互換、etcd に届かない場合の動作）の成功、既存の `marmotd-config` のテストが回帰しないこと。
+2. **maadm の対応**: `maadm cluster init`、`join`、`leave`、`prune-node` の対応（`marmotd.json` の書き換えと `.bak` の保存、`leave` での共有項目の書き戻し、`init` の etcd 側のロールバック、`leave` と `prune-node` での `node_overrides` の削除を含む）、`maadm cluster config push|diff|pull`（`cluster-config.json` の読み書き、`node_overrides` の保存、TLS の中身の `/marmot/cluster/tls` への保存を含む）。TLS を、この段階に含める。`maadm` の既存の JSON 更新関数（`pkg/clusteradm/config.go` の `updateJSONStrings` など）は、キーの更新と追加だけで、削除できないため、`join` と `init` での共有項目の取り除きには、キーの削除に対応する関数を追加する。`init` が `marmotd.json` から `tls_*` を取り除くため、etcd への TLS の保存を後の段階に回すと、マスターの API が HTTP に変わってしまうためである。
+3. **動的反映**: marmotd による `/marmot/cluster/config` の watch。`mactl` と REST API には、変更を加えない。
 
 ## 関連ドキュメント
 
