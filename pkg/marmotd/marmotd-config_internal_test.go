@@ -60,7 +60,7 @@ func TestNormalizeConfig_DNSListenAddrEmpty_FallsBackToDefaultWhenUnresolved(t *
 		return nil, nil
 	}
 
-	cfg := normalizeConfig(&MarmotdConfig{DNSListenAddr: ""})
+	cfg := normalizeConfig(&MarmotdConfig{})
 	if cfg.DNSListenAddr != "0.0.0.0:53" {
 		t.Fatalf("expected default dns listen addr, got: %s", cfg.DNSListenAddr)
 	}
@@ -84,7 +84,7 @@ func TestNormalizeConfig_DNSListenAddrEmpty_UsesInterfaceIPv4(t *testing.T) {
 		return nil, nil
 	}
 
-	cfg := normalizeConfig(&MarmotdConfig{DNSListenAddr: ""})
+	cfg := normalizeConfig(&MarmotdConfig{})
 	if cfg.DNSListenAddr != "10.10.0.5:53" {
 		t.Fatalf("expected interface-based dns listen addr, got: %s", cfg.DNSListenAddr)
 	}
