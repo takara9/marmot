@@ -390,6 +390,28 @@ func TestResolveClusterConfig_DoesNotUseCacheWhenStoredConfigIsMalformed(t *test
 	}
 }
 
+func TestResolveClusterConfig_MissingConfigFieldIsAnErrorNotAFallback(t *testing.T) {
+	cachePath := filepath.Join(t.TempDir(), "cache.json")
+	good := enabledClusterSource(`{"domain":"labo.local"}`, "")
+	if _, err := ResolveClusterConfig(good, clusterNodeConfig(), nil, cachePath); err != nil {
+		t.Fatal(err)
+	}
+
+	tests := map[string]*db.ClusterConfigRecord{
+		"nil record":   nil,
+		"empty config": {},
+		"null config":  {Config: json.RawMessage(`null`)},
+	}
+	for name, record := range tests {
+		t.Run(name, func(t *testing.T) {
+			src := &fakeClusterSource{info: &api.ClusterInfo{}, record: record}
+			if _, err := ResolveClusterConfig(src, clusterNodeConfig(), nil, cachePath); err == nil {
+				t.Fatal("a record without config must be reported, not hidden by the cache or local config")
+			}
+		})
+	}
+}
+
 func TestResolveClusterConfig_FailsWhenEtcdAndCacheAreUnavailable(t *testing.T) {
 	unreachable := &fakeClusterSource{infoErr: errors.New("connection refused")}
 	dir := t.TempDir()
