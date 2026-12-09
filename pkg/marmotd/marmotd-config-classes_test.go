@@ -187,6 +187,19 @@ func TestLoadConfig_DecodesNodeAndClusterKeys(t *testing.T) {
 		t.Fatalf("WriteFile() error = %v", err)
 	}
 
+	originalConfPath, originalKeyringPath := cephConfPathForRuntime, cephKeyringPathForRuntime
+	t.Cleanup(func() {
+		cephConfPathForRuntime = originalConfPath
+		cephKeyringPathForRuntime = originalKeyringPath
+	})
+	cephDir := t.TempDir()
+	cephConfPathForRuntime = filepath.Join(cephDir, "ceph.conf")
+	cephKeyringPathForRuntime = filepath.Join(cephDir, "ceph.client.admin.keyring")
+	for _, fixturePath := range []string{cephConfPathForRuntime, cephKeyringPathForRuntime} {
+		if err := os.WriteFile(fixturePath, nil, 0o600); err != nil {
+			t.Fatalf("WriteFile() error = %v", err)
+		}
+	}
 	cfg, err := LoadConfig(path)
 	if err != nil {
 		t.Fatalf("LoadConfig() error = %v", err)
