@@ -79,20 +79,46 @@ type cephPoolByClassEntry struct {
 	Pool         string `json:"pool"`
 }
 
-// MarmotdConfig は /etc/marmot/marmotd.json で設定可能なパラメータを保持します。
-type MarmotdConfig struct {
+// NodeConfig は、ノードごとに異なる値を保持する marmotd.json の項目です（クラスタで共有しません）。
+// etcd_url は、起動時に etcd へ接続するための値であり、クラスタ構成でもローカルに残します。
+// storage_classes は、クラス名と Volume Group の対応であり、ノードごとに持ちます。
+type NodeConfig struct {
 	// ハイパーバイザーのノード名
 	// 例: "hv1"
 	NodeName string `json:"node_name"`
 
+	// etcd のエンドポイント URL
+	// 例: "http://127.0.0.1:2379"
+	EtcdURL string `json:"etcd_url"`
+
+	// Geneve 利用時に underlayInterface が省略された場合の既定インターフェース名
+	DefaultUnderlayInterface string `json:"default_underlay_interface"`
+
+	// OS ボリューム用の LVM Volume Group 名
+	// 例: "vg1"
+	OSVolumeGroup string `json:"os_volume_group"`
+
+	// DATA ボリューム用の LVM Volume Group 名
+	// 例: "vg2"
+	DataVolumeGroup string `json:"data_volume_group"`
+
+	// このホストが iSCSI ターゲットサーバーを担当するかどうか
+	// true の場合、このホストの volumeコントローラーが iSCSI ターゲットを管理する。
+	// false（省略時）の場合、クラスタ内でスケジューラーリーダー（etcd の選挙で決まる）が自動的に担当する。
+	IscsiServer bool `json:"iscsi_server"`
+
+	// LVM ストレージクラスの定義。ボリュームの spec.storageClass に name を指定すると、
+	// 対応する volume_group の LVM Volume Group からデータボリュームを確保する。
+	// 例: [{"name":"fast-nvme","volume_group":"vg-nvme"},{"name":"mirror","volume_group":"vg-mirror"}]
+	StorageClasses []StorageClassEntry `json:"storage_classes"`
+}
+
+// ClusterConfig は、クラスタ内の全ノードで共有する marmotd.json の項目です。
+type ClusterConfig struct {
 	// marmot が管理する自己ドメイン。内部DNSはこの配下で etcd に無い名前を
 	// 上位DNSへ転送せず NXDOMAIN で応答する。空の場合は従来どおり転送する。
 	// 例: "labo.local"
 	Domain string `json:"domain"`
-
-	// etcd のエンドポイント URL
-	// 例: "http://127.0.0.1:2379"
-	EtcdURL string `json:"etcd_url"`
 
 	// marmot-API サーバーのバインドアドレスとポート番号
 	// 例: "0.0.0.0:8750"
@@ -116,20 +142,9 @@ type MarmotdConfig struct {
 	// 例: ["192.168.1.0/24", "fd00::/64"]
 	DNSUpstreamAllowCIDRs []string `json:"dns_client_allow_cidrs"`
 
-	// Geneve 利用時に underlayInterface が省略された場合の既定インターフェース名
-	DefaultUnderlayInterface string `json:"default_underlay_interface"`
-
 	// Geneve オーバーレイのネットワークへ接続する VM の NIC に設定する MTU（libvirt XML の <mtu>）。
 	// maadm cluster join が underlay インターフェースの MTU から計測して設定する。0 の場合は設定しない
 	OverlayMTU int `json:"overlay_mtu"`
-
-	// OS ボリューム用の LVM Volume Group 名
-	// 例: "vg1"
-	OSVolumeGroup string `json:"os_volume_group"`
-
-	// DATA ボリューム用の LVM Volume Group 名
-	// 例: "vg2"
-	DataVolumeGroup string `json:"data_volume_group"`
 
 	// host-bridge の IP アドレス範囲を表す CIDR
 	// 例: "192.168.1.0/24"
@@ -173,11 +188,6 @@ type MarmotdConfig struct {
 	// Ceph ボリューム作成・削除処理のタイムアウト秒数
 	CephVolumeOperationTimeoutSeconds int `json:"ceph_volume_operation_timeout_seconds"`
 
-	// このホストが iSCSI ターゲットサーバーを担当するかどうか
-	// true の場合、このホストの volumeコントローラーが iSCSI ターゲットを管理する。
-	// false（省略時）の場合、クラスタ内でスケジューラーリーダー（etcd の選挙で決まる）が自動的に担当する。
-	IscsiServer bool `json:"iscsi_server"`
-
 	// 起動時に自動ダウンロード・登録する OS イメージの一覧
 	// marmotd 起動時に各イメージをチェックし、存在しなければ登録する
 	OSImages []OSImage `json:"os_images"`
@@ -211,11 +221,6 @@ type MarmotdConfig struct {
 	// ceph 以外のボリュームに storageClass が指定された作成要求をエラーにする。
 	StorageClassesEnabled bool `json:"storage_classes_enabled"`
 
-	// LVM ストレージクラスの定義。ボリュームの spec.storageClass に name を指定すると、
-	// 対応する volume_group の LVM Volume Group からデータボリュームを確保する。
-	// 例: [{"name":"fast-nvme","volume_group":"vg-nvme"},{"name":"mirror","volume_group":"vg-mirror"}]
-	StorageClasses []StorageClassEntry `json:"storage_classes"`
-
 	// storageClass から Ceph CRUSH rule への対応マップ。
 	// キーは storageClass (hdd, ssd, nvme など)、値は CRUSH rule 名。
 	// 例: {"hdd": "rule-hdd", "ssd": "rule-ssd", "nvme": "rule-nvme"}
@@ -238,6 +243,15 @@ type MarmotdConfig struct {
 	// 環境(パッケージインストール済み、ACL許可リストにも登録済み)でのみ有効化すること。
 	// false（省略時）の場合、ゲストのAPT設定には一切手を加えない。
 	AptCacherNGEnabled bool `json:"apt_cacher_ng_enabled"`
+}
+
+// MarmotdConfig は /etc/marmot/marmotd.json で設定可能なパラメータを保持します。
+// JSON は平坦なままで、NodeConfig と ClusterConfig のキーを同じ階層に置きます。
+// 新しいキーは、必ず、どちらかの構造体に追加してください
+// （どちらに属するかは marmotd-config-classes_test.go で固定されています）。
+type MarmotdConfig struct {
+	NodeConfig
+	ClusterConfig
 }
 
 // StorageClassEntry は LVM ストレージクラス名と Volume Group 名の対応を表す。
@@ -356,31 +370,35 @@ var listInterfaceAddrs = func(iface net.Interface) ([]net.Addr, error) {
 // 指定されていない場合に使用されるデフォルト値を返します。
 func defaultConfig() *MarmotdConfig {
 	return &MarmotdConfig{
-		NodeName:                          "hv1",
-		EtcdURL:                           "http://127.0.0.1:2379",
-		APIListenAddr:                     "0.0.0.0:8750",
-		DNSListenAddr:                     "0.0.0.0:53",
-		DNSUpstream:                       "8.8.8.8:53",
-		DNSUpstreamAllowCIDRs:             nil,
-		DefaultUnderlayInterface:          "",
-		OSVolumeGroup:                     db.DefaultOSVolumeGroup,
-		DataVolumeGroup:                   db.DefaultDataVolumeGroup,
-		DeletionDelaySeconds:              10,
-		SessionIdleTimeout:                "1h",
-		ImageCreateFromVMTimeoutSeconds:   600,
-		ImageCreateFromURLTimeoutSeconds:  1800,
-		ImageDownloadTimeoutSeconds:       1800,
-		ImageResizeTimeoutSeconds:         600,
-		ImageDeleteTimeoutSeconds:         120,
-		CephVolumeOperationTimeoutSeconds: 120,
-		LokiPushURL:                       "",
-		TLSCertFile:                       "",
-		TLSKeyFile:                        "",
-		CephEnabled:                       false,
-		CephCrushRuleByClass:              make(map[string]string),
-		CephPoolByClass:                   make(map[string]string),
-		ManagementNetworkACLAllow:         []ManagementNetworkACLAllowEntry{},
-		AptCacherNGEnabled:                false,
+		NodeConfig: NodeConfig{
+			NodeName:                 "hv1",
+			EtcdURL:                  "http://127.0.0.1:2379",
+			DefaultUnderlayInterface: "",
+			OSVolumeGroup:            db.DefaultOSVolumeGroup,
+			DataVolumeGroup:          db.DefaultDataVolumeGroup,
+		},
+		ClusterConfig: ClusterConfig{
+			APIListenAddr:                     "0.0.0.0:8750",
+			DNSListenAddr:                     "0.0.0.0:53",
+			DNSUpstream:                       "8.8.8.8:53",
+			DNSUpstreamAllowCIDRs:             nil,
+			DeletionDelaySeconds:              10,
+			SessionIdleTimeout:                "1h",
+			ImageCreateFromVMTimeoutSeconds:   600,
+			ImageCreateFromURLTimeoutSeconds:  1800,
+			ImageDownloadTimeoutSeconds:       1800,
+			ImageResizeTimeoutSeconds:         600,
+			ImageDeleteTimeoutSeconds:         120,
+			CephVolumeOperationTimeoutSeconds: 120,
+			LokiPushURL:                       "",
+			TLSCertFile:                       "",
+			TLSKeyFile:                        "",
+			CephEnabled:                       false,
+			CephCrushRuleByClass:              make(map[string]string),
+			CephPoolByClass:                   make(map[string]string),
+			ManagementNetworkACLAllow:         []ManagementNetworkACLAllowEntry{},
+			AptCacherNGEnabled:                false,
+		},
 	}
 }
 
