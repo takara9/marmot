@@ -71,23 +71,32 @@ func main() {
 	configPath := flag.String("config", marmotd.DefaultConfigPath, "Path to JSON config file")
 	flag.Parse()
 
-	// コンフィグファイルの読み込み
-	cfg, err := marmotd.LoadConfig(*configPath)
+	// クラスタ構成では設定ファイルより OS のホスト名を優先する。
+	// node_overrides の照合にも、このノード名を使うため、設定の読み込み前に決める。
+	nodeName, err := os.Hostname()
+	if err != nil {
+		slog.Warn("Failed to get OS hostname, fallback to configured node name", "err", err)
+		nodeName = ""
+	}
+
+	// コンフィグファイルの読み込み（クラスタの共有設定を適用する）
+	loaded, err := marmotd.LoadEffectiveConfig(*configPath, nodeName)
 	if err != nil {
 		slog.Error("Failed to load config file", "path", *configPath, "err", err)
 		return
 	}
-	// クラスタ構成では設定ファイルより OS のホスト名を優先する。
-	hostname, err := os.Hostname()
-	if err != nil {
-		slog.Warn("Failed to get OS hostname, fallback to configured node name", "configured_node_name", cfg.NodeName, "err", err)
-	} else if hostname != "" {
-		cfg.NodeName = hostname
-	}
+	cfg := loaded.Config
 	marmotd.SetRuntimeConfig(cfg)
 	logShutdown, err := marmotd.SetupDefaultLogger(cfg)
 	if err != nil {
 		slog.Warn("Failed to initialize Loki logger; continuing with stderr logger", "err", err)
+	}
+	slog.Info("Config loaded", "source", loaded.Source, "node_name", cfg.NodeName)
+	for _, w := range loaded.Warnings {
+		slog.Warn("Cluster config", "warning", w)
+	}
+	if len(loaded.UnavailableStorageClasses) > 0 {
+		slog.Warn("Storage classes without a volume group on this node are unavailable", "classes", loaded.UnavailableStorageClasses)
 	}
 	defer func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
