@@ -456,3 +456,22 @@ func TestClusterConfigCache_RoundTripAndNoTLSMaterial(t *testing.T) {
 		t.Errorf("temporary files were left behind: %v", entries)
 	}
 }
+
+func TestApplyClusterConfig_NodeOverridesReplaceArraysWithoutInheritingSharedElementFields(t *testing.T) {
+	shared := `{"management_network_acl_allow":[{"description":"shared","cidr":"0.0.0.0/0","protocol":"tcp","port":443}],` +
+		`"os_images":[{"name":"shared","url":"http://example/shared.img","osName":"ubuntu","osVersion":"22.04"}]}`
+	overrides := `{"management_network_acl_allow":[{"protocol":"tcp","port":9090}],"os_images":[{"name":"node"}]}`
+
+	result, err := ApplyClusterConfig(clusterNodeConfig(), nil, json.RawMessage(shared), json.RawMessage(overrides))
+	if err != nil {
+		t.Fatalf("ApplyClusterConfig() error = %v", err)
+	}
+	wantACL := []ManagementNetworkACLAllowEntry{{Protocol: "tcp", Port: 9090}}
+	if got := result.Config.ManagementNetworkACLAllow; !reflect.DeepEqual(got, wantACL) {
+		t.Errorf("ManagementNetworkACLAllow = %+v, want %+v", got, wantACL)
+	}
+	wantImages := []OSImage{{Name: "node"}}
+	if got := result.Config.OSImages; !reflect.DeepEqual(got, wantImages) {
+		t.Errorf("OSImages = %+v, want %+v", got, wantImages)
+	}
+}
