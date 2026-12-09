@@ -214,6 +214,12 @@ JSON のキー `storage_classes` は、ノード側と共有側で、別の構�
 1. **共有設定の読み込み**: `NodeConfig` と `ClusterConfig` の分割（`storage_classes` の分割を含む）、全キーの分類テスト、etcd の get/put、起動時のマージ、キャッシュ、設定取得の一本化（設計 8）、TLS の中身の書き出し（`/etc/marmot/tls/` へ 0600）。
     - 変更範囲（着手時に、運用ルールの範囲（最大 3 つ）に収まるか再確認し、収まらない場合は分割する）: `pkg/marmotd/marmotd-config.go`、`pkg/db/db-cluster-config.go`（新規）、`cmd/marmotd/marmotd-main.go`、`pkg/internal-dns/dns-server.go`、`cmd/mactl/test-helper.go`。
     - 完了条件: `go build ./...` の成功、マージ処理と db の単体テスト（`node_overrides` の適用、クラスタ無効時の現行互換、etcd に届かない場合の動作）の成功、既存の `marmotd-config` のテストが回帰しないこと。
+    - **手順 1-1（構造体の分割）の分割**: `MarmotdConfig` を、埋め込みにすると、複合リテラル（`MarmotdConfig{NodeName: …}`）では、埋め込み先のフィールドを直接指定できず、現行の 9 ファイル・17 箇所のテストのリテラルが、コンパイルエラーになる。1 つの変更セットの範囲（最大 3 ファイル）に収めるため、先にテストのリテラルを、分割の前後どちらでもコンパイルできる代入形式に書き換え、最後に構造体を変更する。
+        - 1-1a: `pkg/internal-dns/dns-server_test.go`、`pkg/controller/kubernetes-engine-cloudprovider-provision_test.go`、`pkg/controller/image-controller_test.go`
+        - 1-1b: `pkg/marmotd/ceph_integration_test.go`、`network_management_acl_test.go`、`network_management_aptcacher_test.go`
+        - 1-1c: `pkg/marmotd/network_management_dns_test.go`、`server_spice_listen_test.go`、`marmotd-config_internal_test.go`
+        - 1-1d: `pkg/marmotd/marmotd-config.go`（`NodeConfig` と `ClusterConfig` への分割と、埋め込み）、`pkg/marmotd/marmotd-config-classes_test.go`（新規。全キーの分類テスト）
+        - 1-1a〜1-1c は、テストの書き換えだけで、動作を変えない。
 2. **maadm の対応**: `maadm cluster init`、`join`、`leave`、`prune-node` の対応（`marmotd.json` の書き換えと `.bak` の保存、`leave` での共有項目の書き戻し、`init` の etcd 側のロールバック、`leave` と `prune-node` での `node_overrides` の削除を含む）、`maadm cluster config push|diff|pull`（`cluster-config.json` の読み書き、`node_overrides` の保存、TLS の中身の `/marmot/cluster/tls` への保存を含む）。TLS を、この段階に含める。`maadm` の既存の JSON 更新関数（`pkg/clusteradm/config.go` の `updateJSONStrings` など）は、キーの更新と追加だけで、削除できないため、`join` と `init` での共有項目の取り除きには、キーの削除に対応する関数を追加する。`init` が `marmotd.json` から `tls_*` を取り除くため、etcd への TLS の保存を後の段階に回すと、マスターの API が HTTP に変わってしまうためである。
 3. **動的反映**: marmotd による `/marmot/cluster/config` の watch。`mactl` と REST API には、変更を加えない。
 

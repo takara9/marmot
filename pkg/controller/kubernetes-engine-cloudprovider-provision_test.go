@@ -67,10 +67,10 @@ func TestProvisionKubernetesEngineCloudControllerManager(t *testing.T) {
 	}
 
 	origConfig := marmotd.CurrentConfig()
-	marmotd.SetRuntimeConfig(&marmotd.MarmotdConfig{
-		APIListenAddr:                 "0.0.0.0:8750",
-		APIAdvertiseHostBridgeAddress: "192.168.1.10",
-	})
+	runtimeConfig := &marmotd.MarmotdConfig{}
+	runtimeConfig.APIListenAddr = "0.0.0.0:8750"
+	runtimeConfig.APIAdvertiseHostBridgeAddress = "192.168.1.10"
+	marmotd.SetRuntimeConfig(runtimeConfig)
 	t.Cleanup(func() { marmotd.SetRuntimeConfig(origConfig) })
 
 	recorder := &fakeSystemdRecorder{}
@@ -173,10 +173,10 @@ func TestProvisionKubernetesEngineCloudControllerManagerRegionZone(t *testing.T)
 	}
 
 	origConfig := marmotd.CurrentConfig()
-	marmotd.SetRuntimeConfig(&marmotd.MarmotdConfig{
-		APIListenAddr:                 "0.0.0.0:8750",
-		APIAdvertiseHostBridgeAddress: "192.168.1.10",
-	})
+	runtimeConfig := &marmotd.MarmotdConfig{}
+	runtimeConfig.APIListenAddr = "0.0.0.0:8750"
+	runtimeConfig.APIAdvertiseHostBridgeAddress = "192.168.1.10"
+	marmotd.SetRuntimeConfig(runtimeConfig)
 	t.Cleanup(func() { marmotd.SetRuntimeConfig(origConfig) })
 
 	recorder := &fakeSystemdRecorder{}
