@@ -18,7 +18,10 @@ func TestResolveSpiceListenAddress(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := resolveSpiceListenAddress(&MarmotdConfig{APIAdvertiseHostBridgeAddress: tt.adv, DNSListenAddr: tt.dns})
+			cfg := &MarmotdConfig{}
+			cfg.APIAdvertiseHostBridgeAddress = tt.adv
+			cfg.DNSListenAddr = tt.dns
+			got, err := resolveSpiceListenAddress(cfg)
 			if (err != nil) != tt.wantErr || got != tt.want {
 				t.Fatalf("got %q err=%v, want %q wantErr=%v", got, err, tt.want, tt.wantErr)
 			}

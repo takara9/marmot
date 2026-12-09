@@ -70,7 +70,7 @@ func TestStartUDPDNSForwarder_InvalidListenAddrReturnsError(t *testing.T) {
 }
 
 func TestEnsureManagementDNSForwarder_EmptyDNSListenAddrReturnsError(t *testing.T) {
-	cfg := &MarmotdConfig{DNSListenAddr: ""}
+	cfg := &MarmotdConfig{}
 	if err := EnsureManagementDNSForwarder(cfg); err == nil {
 		t.Fatal("EnsureManagementDNSForwarder() error = nil, want error for empty dns_listen_addr")
 	}
