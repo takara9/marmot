@@ -41,11 +41,14 @@ func (c *controller) Done() <-chan struct{} {
 // cfg に nil を渡した場合はデフォルト設定が使用されます。
 func StartInternalDNSServer(ctx context.Context, node string, etcdUrl string, cfg *marmotd.MarmotdConfig) (*controller, error) {
 	if cfg == nil {
-		var err error
-		cfg, err = marmotd.LoadConfig(marmotd.DefaultConfigPath)
+		loaded, err := marmotd.LoadEffectiveConfig(marmotd.DefaultConfigPath, node)
 		if err != nil {
 			return nil, fmt.Errorf("load config: %w", err)
 		}
+		for _, w := range loaded.Warnings {
+			slog.Warn("Cluster config", "warning", w)
+		}
+		cfg = loaded.Config
 	}
 
 	allowedUpstreamCIDRs, err := parseDNSUpstreamAllowCIDRs(cfg)
