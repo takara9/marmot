@@ -342,6 +342,9 @@ func ResolveClusterConfig(src ClusterConfigSource, local *MarmotdConfig, localRa
 		return result, nil
 	}
 
+	if errors.Is(readErr, errStoredConfigInvalid) {
+		return nil, readErr
+	}
 	slog.Warn("failed to read the cluster config from etcd; trying the cache", "err", readErr)
 	if cachePath == "" {
 		return nil, fmt.Errorf("cannot read the cluster config from etcd and no cache is configured: %w", readErr)
@@ -382,13 +385,26 @@ func readClusterConfig(src ClusterConfigSource, node string) (shared, overrides 
 	if errors.Is(err, db.ErrNotFound) {
 		return nil, nil, nil
 	} else if err != nil {
-		return nil, nil, err
+		return nil, nil, markIfDecodeError(err)
 	}
 	overrides, err = src.GetNodeOverrides(node)
 	if errors.Is(err, db.ErrNotFound) {
 		overrides = nil
 	} else if err != nil {
-		return nil, nil, err
+		return nil, nil, markIfDecodeError(err)
 	}
 	return record.Config, overrides, nil
+}
+
+// errStoredConfigInvalid は、etcd の保存値が JSON として不正であることを示す。
+// 取得不能（接続断など）と違い、キャッシュで隠さずにエラーとして返す。
+var errStoredConfigInvalid = errors.New("the stored cluster config is invalid")
+
+func markIfDecodeError(err error) error {
+	var syntaxErr *json.SyntaxError
+	var typeErr *json.UnmarshalTypeError
+	if errors.As(err, &syntaxErr) || errors.As(err, &typeErr) {
+		return fmt.Errorf("%w: %w", errStoredConfigInvalid, err)
+	}
+	return err
 }

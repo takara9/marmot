@@ -3,6 +3,7 @@ package marmotd
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -365,6 +366,27 @@ func TestResolveClusterConfig_FallsBackToCacheWhenEtcdIsUnreachable(t *testing.T
 	}
 	if _, err := ResolveClusterConfig(nil, clusterNodeConfig(), nil, cachePath); err != nil {
 		t.Errorf("a nil source must fall back to the cache: %v", err)
+	}
+}
+
+func TestResolveClusterConfig_DoesNotUseCacheWhenStoredConfigIsMalformed(t *testing.T) {
+	cachePath := filepath.Join(t.TempDir(), "cache.json")
+	good := enabledClusterSource(`{"domain":"labo.local"}`, "")
+	if _, err := ResolveClusterConfig(good, clusterNodeConfig(), nil, cachePath); err != nil {
+		t.Fatalf("ResolveClusterConfig() error = %v", err)
+	}
+
+	decodeErr := fmt.Errorf("json unmarshal failed: %w", &json.SyntaxError{})
+	tests := map[string]*fakeClusterSource{
+		"shared config":  {info: &api.ClusterInfo{}, recordErr: decodeErr},
+		"node overrides": {info: &api.ClusterInfo{}, record: &db.ClusterConfigRecord{Config: json.RawMessage(`{}`)}, overridesErr: decodeErr},
+	}
+	for name, src := range tests {
+		t.Run(name, func(t *testing.T) {
+			if _, err := ResolveClusterConfig(src, clusterNodeConfig(), nil, cachePath); err == nil {
+				t.Fatal("a malformed stored config must not be hidden by the cache")
+			}
+		})
 	}
 }
 
