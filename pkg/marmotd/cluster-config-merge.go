@@ -163,6 +163,12 @@ func overlayConfigJSON(cfg *MarmotdConfig, object map[string]json.RawMessage) er
 	}
 	stashed := cfg.StorageClasses
 	cfg.StorageClasses = nil
+	if _, ok := object["management_network_acl_allow"]; ok {
+		cfg.ManagementNetworkACLAllow = nil
+	}
+	if _, ok := object["os_images"]; ok {
+		cfg.OSImages = nil
+	}
 	err = json.Unmarshal(data, cfg)
 	cfg.StorageClasses = stashed
 	return err
