@@ -393,6 +393,10 @@ func readClusterConfig(src ClusterConfigSource, node string) (shared, overrides 
 	} else if err != nil {
 		return nil, nil, markIfDecodeError(err)
 	}
+	if record == nil || len(record.Config) == 0 {
+		// 未登録とは区別し、ApplyClusterConfig の検証でエラーにする。
+		return json.RawMessage("null"), overrides, nil
+	}
 	return record.Config, overrides, nil
 }
 
