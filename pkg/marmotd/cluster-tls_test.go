@@ -1,11 +1,19 @@
 package marmotd
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"errors"
+	"math/big"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/takara9/marmot/pkg/db"
 )
@@ -22,10 +30,31 @@ func (f *fakeTLSSource) GetClusterTLS() (*db.ClusterTLS, error) {
 	return f.tls, nil
 }
 
-const (
-	testTLSCert = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
-	testTLSKey  = "-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----\n"
-)
+func newTestTLSPair() (string, string) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		panic(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "marmot-test"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		panic(err)
+	}
+	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		panic(err)
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})),
+		string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}))
+}
+
+var testTLSCert, testTLSKey = newTestTLSPair()
+var renewedTLSCert, renewedTLSKey = newTestTLSPair()
 
 func tlsSource() *fakeTLSSource {
 	return &fakeTLSSource{tls: &db.ClusterTLS{CertPEM: testTLSCert, KeyPEM: testTLSKey}}
@@ -99,13 +128,13 @@ func TestMaterializeClusterTLS_UpdatesChangedContent(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	renewed := &fakeTLSSource{tls: &db.ClusterTLS{CertPEM: testTLSCert + "# renewed\n", KeyPEM: testTLSKey}}
+	renewed := &fakeTLSSource{tls: &db.ClusterTLS{CertPEM: renewedTLSCert, KeyPEM: renewedTLSKey}}
 	result, err := MaterializeClusterTLS(renewed, dir)
 	if err != nil || !result.Written {
 		t.Fatalf("result=%+v err=%v, want a rewrite", result, err)
 	}
 	got, _ := os.ReadFile(result.CertFile)
-	if !strings.HasSuffix(string(got), "# renewed\n") {
+	if string(got) != renewedTLSCert {
 		t.Errorf("the certificate was not updated: %q", got)
 	}
 }
@@ -313,5 +342,39 @@ func TestSetupClusterTLS_WhenEtcdIsUnavailableAndNoFilesExist(t *testing.T) {
 	}
 	if noTLS.TLSCertFile != "" {
 		t.Errorf("cert = %q, want it unchanged", noTLS.TLSCertFile)
+	}
+}
+
+func TestMaterializeClusterTLS_RejectsMismatchedPair(t *testing.T) {
+	dir := t.TempDir()
+	src := &fakeTLSSource{tls: &db.ClusterTLS{CertPEM: testTLSCert, KeyPEM: renewedTLSKey}}
+	if _, err := MaterializeClusterTLS(src, dir); err == nil {
+		t.Fatal("a mismatched certificate and key must be rejected")
+	}
+	if _, ok := ClusterTLSFilesExist(dir); ok {
+		t.Error("nothing must be written for a mismatched pair")
+	}
+}
+
+func TestMaterializeClusterTLS_KeepsOldPairWhenCertWriteFails(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := MaterializeClusterTLS(tlsSource(), dir); err != nil {
+		t.Fatal(err)
+	}
+	// 証明書の置き換え先をディレクトリにして、書き込みを失敗させる
+	certPath := filepath.Join(dir, clusterTLSCertFileName)
+	if err := os.Remove(certPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(certPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	renewed := &fakeTLSSource{tls: &db.ClusterTLS{CertPEM: renewedTLSCert, KeyPEM: renewedTLSKey}}
+	if _, err := MaterializeClusterTLS(renewed, dir); err == nil {
+		t.Fatal("want an error")
+	}
+	got, _ := os.ReadFile(filepath.Join(dir, clusterTLSKeyFileName))
+	if string(got) != testTLSKey {
+		t.Error("the old key must be restored when the certificate cannot be written")
 	}
 }

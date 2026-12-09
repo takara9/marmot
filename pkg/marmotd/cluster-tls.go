@@ -2,6 +2,7 @@ package marmotd
 
 import (
 	"bytes"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"os"
@@ -123,14 +124,18 @@ func MaterializeClusterTLS(src ClusterTLSSource, dir string) (*ClusterTLSResult,
 	if src == nil {
 		return nil, errors.New("no etcd connection")
 	}
-	tls, err := src.GetClusterTLS()
+	shared, err := src.GetClusterTLS()
 	if errors.Is(err, db.ErrNotFound) {
 		return nil, nil
 	} else if err != nil {
 		return nil, fmt.Errorf("failed to read the cluster TLS from etcd: %w: %w", errClusterTLSUnreadable, err)
 	}
-	if tls.CertPEM == "" || tls.KeyPEM == "" {
+	if shared.CertPEM == "" || shared.KeyPEM == "" {
 		return nil, errors.New("the cluster TLS in etcd has no certificate or key")
+	}
+
+	if _, err := tls.X509KeyPair([]byte(shared.CertPEM), []byte(shared.KeyPEM)); err != nil {
+		return nil, errors.New("the cluster TLS in etcd is not a valid certificate and key pair")
 	}
 
 	if err := os.MkdirAll(dir, clusterTLSDirPermission); err != nil {
@@ -140,20 +145,15 @@ func MaterializeClusterTLS(src ClusterTLSSource, dir string) (*ClusterTLSResult,
 		CertFile: filepath.Join(dir, clusterTLSCertFileName),
 		KeyFile:  filepath.Join(dir, clusterTLSKeyFileName),
 	}
-	// 鍵を先に書く。証明書だけが新しい状態で、API サーバーが起動することを避ける
-	keyWritten, err := writeFileIfChanged(result.KeyFile, []byte(tls.KeyPEM), clusterTLSKeyPermission)
+	written, err := writeTLSPair(result, []byte(shared.CertPEM), []byte(shared.KeyPEM))
 	if err != nil {
-		return nil, fmt.Errorf("failed to write the TLS key: %w", err)
+		return nil, err
 	}
-	certWritten, err := writeFileIfChanged(result.CertFile, []byte(tls.CertPEM), clusterTLSCertPermission)
-	if err != nil {
-		return nil, fmt.Errorf("failed to write the TLS certificate: %w", err)
-	}
-	result.Written = keyWritten || certWritten
+	result.Written = written
 	return result, nil
 }
 
-// ClusterTLSFilesExist は、dir 配下に、書き出し済みの証明書と秘密鍵があれば、そのパスを返す。
+// ClusterTLSFilesExist は、dir 配下に、書き出し済みの、対応する証明書と秘密鍵があれば、そのパスを返す。
 func ClusterTLSFilesExist(dir string) (*ClusterTLSResult, bool) {
 	result := &ClusterTLSResult{
 		CertFile: filepath.Join(dir, clusterTLSCertFileName),
@@ -163,6 +163,9 @@ func ClusterTLSFilesExist(dir string) (*ClusterTLSResult, bool) {
 		if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
 			return nil, false
 		}
+	}
+	if _, err := tls.LoadX509KeyPair(result.CertFile, result.KeyFile); err != nil {
+		return nil, false
 	}
 	return result, true
 }
@@ -176,36 +179,76 @@ func ApplyClusterTLSPaths(cfg *MarmotdConfig, tls *ClusterTLSResult) {
 	cfg.TLSKeyFile = tls.KeyFile
 }
 
-// writeFileIfChanged は、内容が異なるときだけ、一時ファイルを経由して path へ書き込む。
-// 既存のファイルの権限が perm と異なる場合は、内容が同じでも、権限を直す。
-func writeFileIfChanged(path string, data []byte, perm os.FileMode) (bool, error) {
-	if current, err := os.ReadFile(path); err == nil && bytes.Equal(current, data) {
-		if info, err := os.Stat(path); err == nil && info.Mode().Perm() != perm {
-			if err := os.Chmod(path, perm); err != nil {
-				return false, err
+// writeTLSPair は、証明書と鍵の両方を一時ファイルへ用意してから、置き換える。
+// 置き換えの途中で失敗したときは、鍵を元に戻し、旧ペアを保持する。
+func writeTLSPair(result *ClusterTLSResult, certPEM, keyPEM []byte) (bool, error) {
+	certSame := fileHasContent(result.CertFile, certPEM)
+	keySame := fileHasContent(result.KeyFile, keyPEM)
+	if certSame && keySame {
+		for path, perm := range map[string]os.FileMode{result.CertFile: clusterTLSCertPermission, result.KeyFile: clusterTLSKeyPermission} {
+			if info, err := os.Stat(path); err == nil && info.Mode().Perm() != perm {
+				if err := os.Chmod(path, perm); err != nil {
+					return false, fmt.Errorf("failed to set permissions of %s: %w", path, err)
+				}
 			}
 		}
 		return false, nil
 	}
 
-	tmp, err := os.CreateTemp(filepath.Dir(path), clusterTLSTempFilePattern)
+	dir := filepath.Dir(result.KeyFile)
+	newKey, err := stageFile(dir, keyPEM, clusterTLSKeyPermission)
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("failed to write the TLS key: %w", err)
 	}
-	defer func() { _ = os.Remove(tmp.Name()) }()
-	if err := tmp.Chmod(perm); err != nil {
-		_ = tmp.Close()
-		return false, err
+	defer func() { _ = os.Remove(newKey) }()
+	newCert, err := stageFile(dir, certPEM, clusterTLSCertPermission)
+	if err != nil {
+		return false, fmt.Errorf("failed to write the TLS certificate: %w", err)
 	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return false, err
+	defer func() { _ = os.Remove(newCert) }()
+
+	oldKey, oldKeyErr := os.ReadFile(result.KeyFile)
+	if err := os.Rename(newKey, result.KeyFile); err != nil {
+		return false, fmt.Errorf("failed to write the TLS key: %w", err)
 	}
-	if err := tmp.Close(); err != nil {
-		return false, err
-	}
-	if err := os.Rename(tmp.Name(), path); err != nil {
-		return false, err
+	if err := os.Rename(newCert, result.CertFile); err != nil {
+		if oldKeyErr == nil {
+			if restore, rerr := stageFile(dir, oldKey, clusterTLSKeyPermission); rerr == nil {
+				if rerr = os.Rename(restore, result.KeyFile); rerr != nil {
+					_ = os.Remove(restore)
+				}
+			}
+		}
+		return false, fmt.Errorf("failed to write the TLS certificate: %w", err)
 	}
 	return true, nil
+}
+
+func fileHasContent(path string, data []byte) bool {
+	current, err := os.ReadFile(path)
+	return err == nil && bytes.Equal(current, data)
+}
+
+// stageFile は、dir に、perm の一時ファイルを作り、data を書いて、そのパスを返す。
+func stageFile(dir string, data []byte, perm os.FileMode) (string, error) {
+	tmp, err := os.CreateTemp(dir, clusterTLSTempFilePattern)
+	if err != nil {
+		return "", err
+	}
+	fail := func(err error) (string, error) {
+		_ = tmp.Close()
+		_ = os.Remove(tmp.Name())
+		return "", err
+	}
+	if err := tmp.Chmod(perm); err != nil {
+		return fail(err)
+	}
+	if _, err := tmp.Write(data); err != nil {
+		return fail(err)
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmp.Name())
+		return "", err
+	}
+	return tmp.Name(), nil
 }
