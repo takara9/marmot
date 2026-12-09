@@ -33,7 +33,8 @@ func stubAptCacherSystemctl(t *testing.T, active, enabled bool, changeErr error)
 }
 
 func TestEnsureManagementAptCacher(t *testing.T) {
-	enabledCfg := &MarmotdConfig{AptCacherNGEnabled: true}
+	enabledCfg := &MarmotdConfig{}
+	enabledCfg.AptCacherNGEnabled = true
 
 	tests := []struct {
 		name            string
@@ -67,7 +68,9 @@ func TestEnsureManagementAptCacher(t *testing.T) {
 
 func TestEnsureManagementAptCacher_PropagatesSystemctlError(t *testing.T) {
 	stubAptCacherSystemctl(t, false, false, fmt.Errorf("boom"))
-	if err := EnsureManagementAptCacher(&MarmotdConfig{AptCacherNGEnabled: true}, true); err == nil {
+	errCfg := &MarmotdConfig{}
+	errCfg.AptCacherNGEnabled = true
+	if err := EnsureManagementAptCacher(errCfg, true); err == nil {
 		t.Fatal("EnsureManagementAptCacher() error = nil, want error when systemctl fails")
 	}
 }

@@ -41,13 +41,12 @@ var _ = Describe("Ceph integration helpers", Ordered, func() {
 		cephConfPathForRuntime = confFilePath
 		cephKeyringPathForRuntime = keyFilePath
 
-		cephTestConfig = &MarmotdConfig{
-			NodeName:    "hv1",
-			EtcdURL:     "http://127.0.0.1:2379",
-			CephEnabled: true,
-			CephPoolByClass: map[string]string{
-				"ssd": "marmot-ssd",
-			},
+		cephTestConfig = &MarmotdConfig{}
+		cephTestConfig.NodeName = "hv1"
+		cephTestConfig.EtcdURL = "http://127.0.0.1:2379"
+		cephTestConfig.CephEnabled = true
+		cephTestConfig.CephPoolByClass = map[string]string{
+			"ssd": "marmot-ssd",
 		}
 		SetRuntimeConfig(cephTestConfig)
 	})
