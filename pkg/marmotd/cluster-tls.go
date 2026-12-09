@@ -26,6 +26,9 @@ type ClusterTLSSource interface {
 	GetClusterTLS() (*db.ClusterTLS, error)
 }
 
+// errClusterTLSUnreadable は、etcd から共有 TLS を取得できなかったことを表す。
+var errClusterTLSUnreadable = errors.New("cluster TLS is unreadable")
+
 var _ ClusterTLSSource = (*db.Database)(nil)
 
 // SetupClusterTLS は、クラスタ構成のノードで、共有の TLS を書き出し、cfg のパスを書き出し先にする。
@@ -81,6 +84,10 @@ func setupClusterTLS(cfg *MarmotdConfig, loaded *ClusterConfigResult, dir string
 			}
 			return "cluster TLS is up to date", nil
 		}
+		if !errors.Is(err, errClusterTLSUnreadable) {
+			// 取得できた TLS の検証・書き出しの失敗は、tls_* の値にかかわらず起動エラーにする
+			return "", fmt.Errorf("the cluster TLS cannot be set up: %w", err)
+		}
 		readErr = err
 	}
 
@@ -120,7 +127,7 @@ func MaterializeClusterTLS(src ClusterTLSSource, dir string) (*ClusterTLSResult,
 	if errors.Is(err, db.ErrNotFound) {
 		return nil, nil
 	} else if err != nil {
-		return nil, fmt.Errorf("failed to read the cluster TLS from etcd: %w", err)
+		return nil, fmt.Errorf("failed to read the cluster TLS from etcd: %w: %w", errClusterTLSUnreadable, err)
 	}
 	if tls.CertPEM == "" || tls.KeyPEM == "" {
 		return nil, errors.New("the cluster TLS in etcd has no certificate or key")
