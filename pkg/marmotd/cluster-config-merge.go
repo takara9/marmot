@@ -226,6 +226,23 @@ func sharedStorageClassNames(object map[string]json.RawMessage) ([]string, error
 	return names, nil
 }
 
+// validateSharedConfig は、共有設定の構造、許可キー、storage_classes の型を検証する。
+func validateSharedConfig(shared json.RawMessage) (map[string]json.RawMessage, []string, error) {
+	sharedObject, err := decodeJSONObject("cluster config", shared)
+	if err != nil {
+		return nil, nil, err
+	}
+	allowedShared := keySet(configJSONKeys(reflect.TypeOf(ClusterConfig{})), legacyClusterConfigKeys, []string{sharedKeyStorageClasses, sharedKeyEtcdURL})
+	if err := validateOverlayKeys("cluster config", sharedObject, allowedShared); err != nil {
+		return nil, nil, err
+	}
+	sharedNames, err := sharedStorageClassNames(sharedObject)
+	if err != nil {
+		return nil, nil, fmt.Errorf("cluster config: %w", err)
+	}
+	return sharedObject, sharedNames, nil
+}
+
 // ApplyClusterConfig は、ローカルのノード固有項目に、共有設定と node_overrides を適用した設定を返す。
 //
 // 共有項目の値は、ローカルのファイルの値を使わず、既定値に、共有設定、node_overrides の順に重ねて決める。
@@ -234,17 +251,9 @@ func sharedStorageClassNames(object map[string]json.RawMessage) ([]string, error
 func ApplyClusterConfig(local *MarmotdConfig, nodeStorageClasses []StorageClassEntry, shared, overrides json.RawMessage) (*ClusterConfigResult, error) {
 	clusterKeys := configJSONKeys(reflect.TypeOf(ClusterConfig{}))
 
-	sharedObject, err := decodeJSONObject("cluster config", shared)
+	sharedObject, sharedNames, err := validateSharedConfig(shared)
 	if err != nil {
 		return nil, err
-	}
-	allowedShared := keySet(clusterKeys, legacyClusterConfigKeys, []string{sharedKeyStorageClasses, sharedKeyEtcdURL})
-	if err := validateOverlayKeys("cluster config", sharedObject, allowedShared); err != nil {
-		return nil, err
-	}
-	sharedNames, err := sharedStorageClassNames(sharedObject)
-	if err != nil {
-		return nil, fmt.Errorf("cluster config: %w", err)
 	}
 
 	var overridesObject map[string]json.RawMessage
@@ -392,6 +401,12 @@ func readClusterConfig(src ClusterConfigSource, node string) (shared, overrides 
 		return nil, nil, nil
 	} else if err != nil {
 		return nil, nil, markIfDecodeError(err)
+	}
+	if record != nil && len(record.Config) > 0 {
+		// 後続の読み取りが失敗しても、不正な共有設定をキャッシュで隠さない。
+		if _, _, err := validateSharedConfig(record.Config); err != nil {
+			return nil, nil, fmt.Errorf("%w: %w", errStoredConfigInvalid, err)
+		}
 	}
 	overrides, err = src.GetNodeOverrides(node)
 	if errors.Is(err, db.ErrNotFound) {

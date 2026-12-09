@@ -412,6 +412,28 @@ func TestResolveClusterConfig_MissingConfigFieldIsAnErrorNotAFallback(t *testing
 	}
 }
 
+func TestResolveClusterConfig_InvalidSharedConfigIsNotHiddenByCacheWhenOverridesReadFails(t *testing.T) {
+	cachePath := filepath.Join(t.TempDir(), "cache.json")
+	good := enabledClusterSource(`{"domain":"labo.local"}`, "")
+	if _, err := ResolveClusterConfig(good, clusterNodeConfig(), nil, cachePath); err != nil {
+		t.Fatal(err)
+	}
+
+	for name, shared := range map[string]string{
+		"non-shared key": `{"node_name":"hv9"}`,
+		"wrong type":     `{"storage_classes":"hdd"}`,
+		"not an object":  `[]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			src := enabledClusterSource(shared, "")
+			src.overridesErr = errors.New("context deadline exceeded")
+			if _, err := ResolveClusterConfig(src, clusterNodeConfig(), nil, cachePath); err == nil {
+				t.Fatal("an invalid shared config must not be hidden by the cache")
+			}
+		})
+	}
+}
+
 func TestResolveClusterConfig_FailsWhenEtcdAndCacheAreUnavailable(t *testing.T) {
 	unreachable := &fakeClusterSource{infoErr: errors.New("connection refused")}
 	dir := t.TempDir()
