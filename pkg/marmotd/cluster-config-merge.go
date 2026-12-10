@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/takara9/marmot/api"
 	"github.com/takara9/marmot/pkg/db"
@@ -428,7 +429,8 @@ var errStoredConfigInvalid = errors.New("the stored cluster config is invalid")
 func markIfDecodeError(err error) error {
 	var syntaxErr *json.SyntaxError
 	var typeErr *json.UnmarshalTypeError
-	if errors.As(err, &syntaxErr) || errors.As(err, &typeErr) {
+	var timeErr *time.ParseError
+	if errors.Is(err, db.ErrDecode) || errors.As(err, &syntaxErr) || errors.As(err, &typeErr) || errors.As(err, &timeErr) {
 		return fmt.Errorf("%w: %w", errStoredConfigInvalid, err)
 	}
 	return err

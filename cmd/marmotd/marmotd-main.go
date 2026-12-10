@@ -86,12 +86,21 @@ func main() {
 		return
 	}
 	cfg := loaded.Config
+	// クラスタ共有の TLS を書き出し、tls_cert_file と tls_key_file を、その場所にする
+	tlsMessage, err := marmotd.SetupClusterTLS(cfg, loaded)
+	if err != nil {
+		slog.Error("Failed to set up the cluster TLS", "err", err)
+		return
+	}
 	marmotd.SetRuntimeConfig(cfg)
 	logShutdown, err := marmotd.SetupDefaultLogger(cfg)
 	if err != nil {
 		slog.Warn("Failed to initialize Loki logger; continuing with stderr logger", "err", err)
 	}
 	slog.Info("Config loaded", "source", loaded.Source, "node_name", cfg.NodeName)
+	if tlsMessage != "" {
+		slog.Info("Cluster TLS", "status", tlsMessage)
+	}
 	for _, w := range loaded.Warnings {
 		slog.Warn("Cluster config", "warning", w)
 	}
