@@ -153,6 +153,9 @@ func MaterializeClusterTLS(src ClusterTLSSource, dir string) (*ClusterTLSResult,
 	if err := os.MkdirAll(dir, clusterTLSDirPermission); err != nil {
 		return nil, fmt.Errorf("failed to create %s: %w", dir, err)
 	}
+	if err := os.Chmod(dir, clusterTLSDirPermission); err != nil {
+		return nil, fmt.Errorf("failed to set permissions of %s: %w", dir, err)
+	}
 	result := &ClusterTLSResult{
 		CertFile: filepath.Join(dir, clusterTLSCertFileName),
 		KeyFile:  filepath.Join(dir, clusterTLSKeyFileName),
