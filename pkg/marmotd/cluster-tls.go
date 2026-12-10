@@ -137,6 +137,9 @@ func MaterializeClusterTLS(src ClusterTLSSource, dir string) (*ClusterTLSResult,
 	if errors.Is(err, db.ErrNotFound) {
 		return nil, nil
 	} else if err != nil {
+		if errors.Is(markIfDecodeError(err), errStoredConfigInvalid) {
+			return nil, errors.New("the cluster TLS in etcd could not be decoded")
+		}
 		return nil, fmt.Errorf("failed to read the cluster TLS from etcd: %w: %w", errClusterTLSUnreadable, err)
 	}
 	if shared.CertPEM == "" || shared.KeyPEM == "" {
