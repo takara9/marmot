@@ -37,6 +37,7 @@ const (
 
 var (
 	ErrNotFound       = errors.New("not found")
+	ErrDecode         = errors.New("stored value could not be decoded")
 	ErrUpdateConflict = errors.New("update conflict")
 	ErrFound          = errors.New("found")
 	// ErrInvalidStorageClass は、storageClass の指定がボリュームの種別や設定と整合しないことを表す。
@@ -270,7 +271,7 @@ func (d *Database) GetJSON(key string, out interface{}) (*etcd.GetResponse, erro
 		return nil, err
 	}
 	if err := json.Unmarshal(resp.Kvs[0].Value, out); err != nil {
-		return nil, fmt.Errorf("json unmarshal failed: %w", err)
+		return nil, fmt.Errorf("json unmarshal failed: %w: %w", ErrDecode, err)
 	}
 	return resp, nil
 }

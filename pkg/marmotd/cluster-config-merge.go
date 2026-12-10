@@ -430,7 +430,7 @@ func markIfDecodeError(err error) error {
 	var syntaxErr *json.SyntaxError
 	var typeErr *json.UnmarshalTypeError
 	var timeErr *time.ParseError
-	if errors.As(err, &syntaxErr) || errors.As(err, &typeErr) || errors.As(err, &timeErr) {
+	if errors.Is(err, db.ErrDecode) || errors.As(err, &syntaxErr) || errors.As(err, &typeErr) || errors.As(err, &timeErr) {
 		return fmt.Errorf("%w: %w", errStoredConfigInvalid, err)
 	}
 	return err

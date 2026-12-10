@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -391,5 +392,22 @@ func TestSetupClusterTLS_InvalidUpdatedAtIsNotTreatedAsUnavailable(t *testing.T)
 	_, err := setupClusterTLS(cfg, loaded, t.TempDir(), tlsConnector(&fakeTLSSource{err: timeErr}, nil))
 	if err == nil {
 		t.Error("an undecodable updated_at must fail the startup")
+	}
+}
+
+func TestSetupClusterTLS_NonStringUpdatedAtIsNotTreatedAsUnavailable(t *testing.T) {
+	for _, body := range []string{`{"updated_at":123}`, `{"updated_at":true}`} {
+		var shared db.ClusterTLS
+		rawErr := json.Unmarshal([]byte(body), &shared)
+		if rawErr == nil {
+			t.Fatal("expected a decode error")
+		}
+		decodeErr := fmt.Errorf("json unmarshal failed: %w: %w", db.ErrDecode, rawErr)
+		loaded := &ClusterConfigResult{Source: ClusterConfigSourceEtcd}
+		cfg := clusterTLSTestConfig("", "")
+		_, err := setupClusterTLS(cfg, loaded, t.TempDir(), tlsConnector(&fakeTLSSource{err: decodeErr}, nil))
+		if err == nil {
+			t.Errorf("%s: an undecodable updated_at must fail the startup", body)
+		}
 	}
 }
