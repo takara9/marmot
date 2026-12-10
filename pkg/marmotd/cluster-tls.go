@@ -93,6 +93,15 @@ func setupClusterTLS(cfg *MarmotdConfig, loaded *ClusterConfigResult, dir string
 	}
 
 	if existing, ok := ClusterTLSFilesExist(dir); ok {
+		if err := os.Chmod(dir, clusterTLSDirPermission); err != nil {
+			return "", fmt.Errorf("failed to set permissions of %s: %w", dir, err)
+		}
+		if err := os.Chmod(existing.KeyFile, clusterTLSKeyPermission); err != nil {
+			return "", fmt.Errorf("failed to set permissions of %s: %w", existing.KeyFile, err)
+		}
+		if err := os.Chmod(existing.CertFile, clusterTLSCertPermission); err != nil {
+			return "", fmt.Errorf("failed to set permissions of %s: %w", existing.CertFile, err)
+		}
 		ApplyClusterTLSPaths(cfg, existing)
 		return fmt.Sprintf("using the cluster TLS files written earlier because etcd is unavailable: %v", readErr), nil
 	}
