@@ -464,7 +464,7 @@ func reconcileSplitHorizonFlows(bridgeName string) error {
 
 	// 現在のフローセットと比較して変化がなければスキップする。
 	current, err := getCurrentSplitHorizonFlows(bridgeName)
-	if err == nil && flowSetsEqual(current, desired) {
+	if err == nil && flowSetsEqual(normalizeFlows(current), normalizeFlows(desired)) {
 		slog.Debug("split-horizon flows unchanged, skipping", "bridge", bridgeName)
 		return nil
 	}
@@ -484,23 +484,31 @@ func reconcileSplitHorizonFlows(bridgeName string) error {
 // 「フローが空になる瞬間」がなくなり、その間のパケットロスを防ぐ。
 func syncFlowsAtomically(bridgeName string, flows []string) error {
 	// bundle スクリプトを組み立てる:
-	//   del_flows cookie=<cookie>/-1   (既存フロー全削除)
-	//   add_flow <flow1>
-	//   add_flow <flow2>  ...
-	var sb strings.Builder
-	fmt.Fprintf(&sb, "del_flows cookie=%s/-1\n", splitHorizonCookie)
-	for _, f := range flows {
-		fmt.Fprintf(&sb, "add_flow %s\n", f)
-	}
+	//   flow delete cookie=<cookie>/-1   (既存フロー全削除)
+	//   flow add <flow1>
+	//   flow add <flow2>  ...
+	sb := buildFlowBundleScript(flows)
 
 	cmd := exec.Command("ovs-ofctl", "-O", "OpenFlow13", "bundle", bridgeName, "-")
-	cmd.Stdin = strings.NewReader(sb.String())
+	cmd.Stdin = strings.NewReader(sb)
 	if output, err := cmd.CombinedOutput(); err != nil {
-		// bundle が利用できない古い OVS へのフォールバック
-		slog.Warn("ovs-ofctl bundle not supported, falling back to non-atomic update", "bridge", bridgeName, "err", err, "output", strings.TrimSpace(string(output)))
+		// bundle が失敗した場合の非アトミック更新へのフォールバック
+		slog.Warn("ovs-ofctl bundle failed, falling back to non-atomic update", "bridge", bridgeName, "err", err, "output", strings.TrimSpace(string(output)))
 		return syncFlowsFallback(bridgeName, flows)
 	}
 	return nil
+}
+
+// buildFlowBundleScript は ovs-ofctl bundle に渡すスクリプトを組み立てる。
+// bundle の各行は "flow add" / "flow delete" のようにメッセージ種別で始める
+// 必要がある（del_flows/add_flow はサブコマンド名、add/delete 単独も不可）。
+func buildFlowBundleScript(flows []string) string {
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "flow delete cookie=%s/-1\n", splitHorizonCookie)
+	for _, f := range flows {
+		fmt.Fprintf(&sb, "flow add %s\n", f)
+	}
+	return sb.String()
 }
 
 // syncFlowsFallback は bundle 非対応環境向けの非アトミック差し替え。
@@ -537,6 +545,25 @@ func getCurrentSplitHorizonFlows(bridgeName string) ([]string, error) {
 		}
 	}
 	return result, nil
+}
+
+// normalizeFlows は dump-flows 由来の表現（"priority=0 actions=NORMAL"）と
+// 投入用の表現（"cookie=...,priority=0,actions=NORMAL"）を同じ形式にそろえる。
+func normalizeFlows(flows []string) []string {
+	out := make([]string, 0, len(flows))
+	for _, f := range flows {
+		f = strings.ReplaceAll(f, " actions=", ",actions=")
+		var parts []string
+		for _, tok := range strings.Split(f, ",") {
+			tok = strings.TrimSpace(tok)
+			if tok == "" || strings.HasPrefix(tok, "cookie=") {
+				continue
+			}
+			parts = append(parts, tok)
+		}
+		out = append(out, strings.Join(parts, ","))
+	}
+	return out
 }
 
 // flowSetsEqual は2つのフロー記述リストが同じ内容かを順序非依存で比較する。
