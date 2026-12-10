@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"math/big"
@@ -376,5 +377,19 @@ func TestMaterializeClusterTLS_KeepsOldPairWhenCertWriteFails(t *testing.T) {
 	got, _ := os.ReadFile(filepath.Join(dir, clusterTLSKeyFileName))
 	if string(got) != testTLSKey {
 		t.Error("the old key must be restored when the certificate cannot be written")
+	}
+}
+
+func TestSetupClusterTLS_InvalidUpdatedAtIsNotTreatedAsUnavailable(t *testing.T) {
+	var shared db.ClusterTLS
+	timeErr := json.Unmarshal([]byte(`{"updated_at":"invalid"}`), &shared)
+	if timeErr == nil {
+		t.Fatal("expected a decode error")
+	}
+	loaded := &ClusterConfigResult{Source: ClusterConfigSourceEtcd}
+	cfg := clusterTLSTestConfig("", "")
+	_, err := setupClusterTLS(cfg, loaded, t.TempDir(), tlsConnector(&fakeTLSSource{err: timeErr}, nil))
+	if err == nil {
+		t.Error("an undecodable updated_at must fail the startup")
 	}
 }
