@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	etcd "go.etcd.io/etcd/client/v3"
 	"go.etcd.io/etcd/client/v3/concurrency"
 )
 
@@ -65,6 +66,40 @@ func validateNodeName(node string) error {
 	return nil
 }
 
+// writeClusterConfig は、共有設定・node_overrides・TLS への書き込みを、1 つの Txn で行う。
+// LockClusterConfig のロックを保持している間は、ロックのリースが失効して所有権を失った書き込みを拒否するため、
+// mutex.IsOwner() の比較を Txn の条件に加える。所有権を失っていれば ErrUpdateConflict を返す。
+func (d *Database) writeClusterConfig(cmps []etcd.Cmp, op etcd.Op) error {
+	ctx, cancel := context.WithTimeout(d.Ctx, 5*time.Second)
+	defer cancel()
+	d.clusterConfigMu.Lock()
+	lock := d.clusterConfigLock
+	d.clusterConfigMu.Unlock()
+	if lock != nil {
+		cmps = append(cmps, lock.IsOwner())
+	}
+	resp, err := d.Cli.Txn(ctx).If(cmps...).Then(op).Commit()
+	if err != nil {
+		return fmt.Errorf("etcd txn failed: %w", err)
+	}
+	if !resp.Succeeded {
+		return ErrUpdateConflict
+	}
+	return nil
+}
+
+func (d *Database) putClusterConfigJSON(key string, v interface{}, cmps ...etcd.Cmp) error {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return fmt.Errorf("json marshal failed: %w", err)
+	}
+	return d.writeClusterConfig(cmps, etcd.OpPut(key, string(data)))
+}
+
+func (d *Database) deleteClusterConfigKey(key string) error {
+	return d.writeClusterConfig(nil, etcd.OpDelete(key))
+}
+
 func nodeOverridesKey(node string) string {
 	return ClusterConfigNodePrefix + node
 }
@@ -87,16 +122,16 @@ func (d *Database) PutClusterConfig(config json.RawMessage, updatedBy string, ex
 	if err := validateJSONObject("cluster config", config); err != nil {
 		return err
 	}
-	return d.PutJSONCAS(ClusterConfigKey, expectedRev, ClusterConfigRecord{
+	return d.putClusterConfigJSON(ClusterConfigKey, ClusterConfigRecord{
 		Config:    config,
 		UpdatedAt: time.Now().UTC(),
 		UpdatedBy: updatedBy,
-	})
+	}, etcd.Compare(etcd.ModRevision(ClusterConfigKey), "=", expectedRev))
 }
 
 // DeleteClusterConfig は、共有設定を削除する。ノードごとの上書きと TLS は削除しない。
 func (d *Database) DeleteClusterConfig() error {
-	return d.DeleteJSON(ClusterConfigKey)
+	return d.deleteClusterConfigKey(ClusterConfigKey)
 }
 
 // GetNodeOverrides は、ノードごとの上書き（共有項目のうち、上書きするキーだけの JSON オブジェクト）を返す。
@@ -120,7 +155,7 @@ func (d *Database) PutNodeOverrides(node string, overrides json.RawMessage) erro
 	if err := validateJSONObject("node overrides", overrides); err != nil {
 		return err
 	}
-	return d.PutJSON(nodeOverridesKey(node), overrides)
+	return d.putClusterConfigJSON(nodeOverridesKey(node), overrides)
 }
 
 // DeleteNodeOverrides は、ノードごとの上書きを削除する。存在しなくてもエラーにしない。
@@ -128,7 +163,7 @@ func (d *Database) DeleteNodeOverrides(node string) error {
 	if err := validateNodeName(node); err != nil {
 		return err
 	}
-	return d.DeleteJSON(nodeOverridesKey(node))
+	return d.deleteClusterConfigKey(nodeOverridesKey(node))
 }
 
 // ListNodeOverrides は、すべてのノードの上書きを、ノード名をキーにして返す。1 件も無ければ空のマップを返す。
@@ -161,7 +196,7 @@ func (d *Database) PutClusterTLS(certPEM, keyPEM []byte, updatedBy string) error
 	if len(bytes.TrimSpace(certPEM)) == 0 || len(bytes.TrimSpace(keyPEM)) == 0 {
 		return errors.New("tls certificate and key must not be empty")
 	}
-	return d.PutJSON(ClusterTLSKey, ClusterTLS{
+	return d.putClusterConfigJSON(ClusterTLSKey, ClusterTLS{
 		CertPEM:    string(certPEM),
 		KeyPEM:     string(keyPEM),
 		CertSHA256: SHA256Hex(certPEM),
@@ -173,7 +208,7 @@ func (d *Database) PutClusterTLS(certPEM, keyPEM []byte, updatedBy string) error
 
 // DeleteClusterTLS は、TLS の証明書と秘密鍵を削除する。存在しなくてもエラーにしない。
 func (d *Database) DeleteClusterTLS() error {
-	return d.DeleteJSON(ClusterTLSKey)
+	return d.deleteClusterConfigKey(ClusterTLSKey)
 }
 
 // LockClusterConfig は、共有設定、node_overrides、TLS を更新する操作を直列化する etcd のロックを取得する。
@@ -191,7 +226,15 @@ func (d *Database) LockClusterConfig() (func(), error) {
 		_ = session.Close()
 		return nil, fmt.Errorf("failed to acquire lock %s: %w", lockName, err)
 	}
+	d.clusterConfigMu.Lock()
+	d.clusterConfigLock = mutex
+	d.clusterConfigMu.Unlock()
 	return func() {
+		d.clusterConfigMu.Lock()
+		if d.clusterConfigLock == mutex {
+			d.clusterConfigLock = nil
+		}
+		d.clusterConfigMu.Unlock()
 		_ = mutex.Unlock(d.Ctx)
 		_ = session.Close()
 	}, nil
