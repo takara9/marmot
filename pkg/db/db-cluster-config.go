@@ -2,6 +2,7 @@ package db
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -9,6 +10,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"go.etcd.io/etcd/client/v3/concurrency"
 )
 
 // クラスタ共有設定の保存先。
@@ -171,4 +174,25 @@ func (d *Database) PutClusterTLS(certPEM, keyPEM []byte, updatedBy string) error
 // DeleteClusterTLS は、TLS の証明書と秘密鍵を削除する。存在しなくてもエラーにしない。
 func (d *Database) DeleteClusterTLS() error {
 	return d.DeleteJSON(ClusterTLSKey)
+}
+
+// LockClusterConfig は、共有設定、node_overrides、TLS を更新する操作を直列化する etcd のロックを取得する。
+// 戻り値の関数でロックを解放する。
+func (d *Database) LockClusterConfig() (func(), error) {
+	session, err := concurrency.NewSession(d.Cli, concurrency.WithContext(d.Ctx))
+	if err != nil {
+		return nil, fmt.Errorf("failed to create etcd session: %w", err)
+	}
+	lockName := "/marmot/lock/cluster-config"
+	mutex := concurrency.NewMutex(session, lockName)
+	ctx, cancel := context.WithTimeout(d.Ctx, 5*time.Second)
+	defer cancel()
+	if err := mutex.Lock(ctx); err != nil {
+		_ = session.Close()
+		return nil, fmt.Errorf("failed to acquire lock %s: %w", lockName, err)
+	}
+	return func() {
+		_ = mutex.Unlock(d.Ctx)
+		_ = session.Close()
+	}, nil
 }

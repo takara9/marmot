@@ -123,6 +123,8 @@ func (s *fakeStore) PutClusterTLS(certPEM, keyPEM []byte, updatedBy string) erro
 	return nil
 }
 
+func (s *fakeStore) LockClusterConfig() (func(), error) { return func() {}, nil }
+
 func (s *fakeStore) DeleteClusterTLS() error {
 	s.clusterTLS = nil
 	s.configWrites = append(s.configWrites, "delete-tls")

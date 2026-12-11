@@ -469,7 +469,8 @@ func ClusterConfigDiff(ctx context.Context, env *Env, opts ClusterConfigDiffOpti
 // ClusterConfigPush は、ファイルの内容を、etcd の共有設定と node_overrides に反映する。
 //
 // 反映の順序は、TLS、node_overrides、共有設定の順である。marmotd は、共有設定を読んで、TLS を使うため、
-// TLS を先に書く。共有設定は、読んでから書くまでの間に、別の更新があれば、競合として失敗する。
+// TLS を先に書く。書き込みは、etcd のロックで直列化し、ロック取得後に差分を再計算して、
+// 確認時と異なれば、何も書かずに競合として失敗する。共有設定は、書き込み時にも ModRevision で競合を検出する。
 // 途中で失敗しても、再度 push すれば、同じ状態に収束する。
 func ClusterConfigPush(ctx context.Context, env *Env, opts ClusterConfigPushOptions, out io.Writer) error {
 	path := filePath(opts.File)
@@ -504,6 +505,20 @@ func ClusterConfigPush(ctx context.Context, env *Env, opts ClusterConfigPushOpti
 	}
 	if opts.Confirm != nil && !opts.Confirm(summary) {
 		return fmt.Errorf("中止しました")
+	}
+
+	// 全 push を etcd のロックで直列化し、ロック取得後に計画全体を再検証してから、書き込みを始める
+	unlock, err := store.LockClusterConfig()
+	if err != nil {
+		return fmt.Errorf("クラスタ共有設定のロックを取得できません: %w", err)
+	}
+	defer unlock()
+	latest, err := planClusterConfigChange(file, store, opts.ClearTLS)
+	if err != nil {
+		return err
+	}
+	if latest.baseRev != change.baseRev || latest.render() != summary {
+		return fmt.Errorf("etcd の設定が、読み込み後に別の更新で変更されました。maadm cluster config diff で差分を確認して、再度 push してください: %w", db.ErrUpdateConflict)
 	}
 
 	by := updatedBy(cfg)

@@ -332,6 +332,28 @@ func TestClusterConfigPush_DetectsConcurrentUpdate(t *testing.T) {
 	}
 }
 
+func TestClusterConfigPush_DetectsConcurrentOverridesUpdate(t *testing.T) {
+	f := newSyncFixture(t)
+	f.writeConfig(t, nil)
+	if _, err := f.push(ClusterConfigPushOptions{}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 共有設定が変わらない push でも、確認待ち中の別の更新を検出し、何も書かない
+	f.master.nodeOverrides = map[string]json.RawMessage{"hv9": json.RawMessage(`{"a":"b"}`)}
+	f.master.configWrites = nil
+	_, err := f.push(ClusterConfigPushOptions{Confirm: func(string) bool {
+		f.master.nodeOverrides["hv10"] = json.RawMessage(`{"a":"b"}`)
+		return true
+	}})
+	if !errors.Is(err, db.ErrUpdateConflict) {
+		t.Fatalf("error = %v, want a conflict", err)
+	}
+	if len(f.master.configWrites) != 0 {
+		t.Errorf("nothing must be written, got %v", f.master.configWrites)
+	}
+}
+
 func TestClusterConfigPush_ShowsLastUpdate(t *testing.T) {
 	f := newSyncFixture(t)
 	f.writeConfig(t, nil)
