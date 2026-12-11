@@ -360,10 +360,9 @@ func planOverrides(change *clusterConfigChange, file *ClusterConfigFile, store C
 }
 
 func planTLS(change *clusterConfigChange, tls *tlsMaterial, clearTLS bool, store ClusterStore) error {
+	// 未登録のとき、GetClusterTLS は nil と db.ErrNotFound を返す。stored が nil なら、未登録として扱う
 	stored, err := store.GetClusterTLS()
-	if errors.Is(err, db.ErrNotFound) {
-		stored, err = nil, nil
-	} else if err != nil {
+	if err != nil && !errors.Is(err, db.ErrNotFound) {
 		return fmt.Errorf("etcd の TLS を取得できません: %w", err)
 	}
 
