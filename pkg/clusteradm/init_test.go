@@ -50,6 +50,83 @@ type fakeStore struct {
 	handOverHeadsErr error
 	cordoned         []string
 	volumes          map[string]bool
+
+	// クラスタ共有設定。clusterConfigRev は ModRevision の代わりで、更新のたびに増える（0 は未登録）
+	clusterConfig    *db.ClusterConfigRecord
+	clusterConfigRev int64
+	clusterConfigErr error
+	nodeOverrides    map[string]json.RawMessage
+	clusterTLS       *db.ClusterTLS
+	// 書き込みの順序を、検証するための記録
+	configWrites []string
+}
+
+func (s *fakeStore) GetClusterConfig() (*db.ClusterConfigRecord, int64, error) {
+	if s.clusterConfigErr != nil {
+		return nil, 0, s.clusterConfigErr
+	}
+	if s.clusterConfig == nil {
+		return nil, 0, db.ErrNotFound
+	}
+	return s.clusterConfig, s.clusterConfigRev, nil
+}
+
+func (s *fakeStore) PutClusterConfig(config json.RawMessage, updatedBy string, expectedRev int64) error {
+	if s.clusterConfigErr != nil {
+		return s.clusterConfigErr
+	}
+	if expectedRev != s.clusterConfigRev {
+		return db.ErrUpdateConflict
+	}
+	s.clusterConfig = &db.ClusterConfigRecord{Config: config, UpdatedAt: time.Unix(1_700_000_000, 0).UTC(), UpdatedBy: updatedBy}
+	s.clusterConfigRev++
+	s.configWrites = append(s.configWrites, "config")
+	return nil
+}
+
+func (s *fakeStore) ListNodeOverrides() (map[string]json.RawMessage, error) {
+	out := make(map[string]json.RawMessage, len(s.nodeOverrides))
+	for node, overrides := range s.nodeOverrides {
+		out[node] = overrides
+	}
+	return out, nil
+}
+
+func (s *fakeStore) PutNodeOverrides(node string, overrides json.RawMessage) error {
+	if s.nodeOverrides == nil {
+		s.nodeOverrides = map[string]json.RawMessage{}
+	}
+	s.nodeOverrides[node] = overrides
+	s.configWrites = append(s.configWrites, "put-overrides:"+node)
+	return nil
+}
+
+func (s *fakeStore) DeleteNodeOverrides(node string) error {
+	delete(s.nodeOverrides, node)
+	s.configWrites = append(s.configWrites, "delete-overrides:"+node)
+	return nil
+}
+
+func (s *fakeStore) GetClusterTLS() (*db.ClusterTLS, error) {
+	if s.clusterTLS == nil {
+		return nil, db.ErrNotFound
+	}
+	return s.clusterTLS, nil
+}
+
+func (s *fakeStore) PutClusterTLS(certPEM, keyPEM []byte, updatedBy string) error {
+	s.clusterTLS = &db.ClusterTLS{
+		CertPEM: string(certPEM), KeyPEM: string(keyPEM),
+		CertSHA256: db.SHA256Hex(certPEM), KeySHA256: db.SHA256Hex(keyPEM), UpdatedBy: updatedBy,
+	}
+	s.configWrites = append(s.configWrites, "put-tls")
+	return nil
+}
+
+func (s *fakeStore) DeleteClusterTLS() error {
+	s.clusterTLS = nil
+	s.configWrites = append(s.configWrites, "delete-tls")
+	return nil
 }
 
 func (s *fakeStore) GetClusterInfo() (*api.ClusterInfo, error) {

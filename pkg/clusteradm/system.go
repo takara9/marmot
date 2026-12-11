@@ -78,6 +78,20 @@ type ClusterStore interface {
 	DeleteServer(id string) error
 	// 指定したボリュームのうち、etcd にまだ残っているものの ID を返す
 	ExistingVolumeIDs(ids []string) ([]string, error)
+
+	// クラスタ共有設定。GetClusterConfig は、楽観ロックに使う ModRevision も返す。未登録なら db.ErrNotFound。
+	// PutClusterConfig は、expectedRev が ModRevision と一致するときだけ更新する（未登録なら 0 を指定）。
+	// 一致しなければ db.ErrUpdateConflict を返す
+	GetClusterConfig() (*db.ClusterConfigRecord, int64, error)
+	PutClusterConfig(config json.RawMessage, updatedBy string, expectedRev int64) error
+	// ノードごとの上書き。ListNodeOverrides は、ノード名をキーにして返す（1 件も無ければ空のマップ）
+	ListNodeOverrides() (map[string]json.RawMessage, error)
+	PutNodeOverrides(node string, overrides json.RawMessage) error
+	DeleteNodeOverrides(node string) error
+	// クラスタ共有の TLS の証明書と鍵。未登録なら db.ErrNotFound
+	GetClusterTLS() (*db.ClusterTLS, error)
+	PutClusterTLS(certPEM, keyPEM []byte, updatedBy string) error
+	DeleteClusterTLS() error
 	Close() error
 }
 
@@ -261,6 +275,32 @@ func openDBStore(url string) (ClusterStore, error) {
 func (s *dbStore) GetClusterInfo() (*api.ClusterInfo, error) { return s.d.GetClusterInfo() }
 func (s *dbStore) PutClusterInfo(info api.ClusterInfo) error { return s.d.PutClusterInfo(info) }
 func (s *dbStore) Close() error                              { return s.d.Close() }
+
+func (s *dbStore) GetClusterConfig() (*db.ClusterConfigRecord, int64, error) {
+	return s.d.GetClusterConfig()
+}
+
+func (s *dbStore) PutClusterConfig(config json.RawMessage, updatedBy string, expectedRev int64) error {
+	return s.d.PutClusterConfig(config, updatedBy, expectedRev)
+}
+
+func (s *dbStore) ListNodeOverrides() (map[string]json.RawMessage, error) {
+	return s.d.ListNodeOverrides()
+}
+
+func (s *dbStore) PutNodeOverrides(node string, overrides json.RawMessage) error {
+	return s.d.PutNodeOverrides(node, overrides)
+}
+
+func (s *dbStore) DeleteNodeOverrides(node string) error { return s.d.DeleteNodeOverrides(node) }
+
+func (s *dbStore) GetClusterTLS() (*db.ClusterTLS, error) { return s.d.GetClusterTLS() }
+
+func (s *dbStore) PutClusterTLS(certPEM, keyPEM []byte, updatedBy string) error {
+	return s.d.PutClusterTLS(certPEM, keyPEM, updatedBy)
+}
+
+func (s *dbStore) DeleteClusterTLS() error { return s.d.DeleteClusterTLS() }
 
 func (s *dbStore) DeleteClusterInfo() error {
 	ctx, cancel := context.WithTimeout(s.d.Ctx, 5*time.Second)
