@@ -354,6 +354,56 @@ func TestClusterConfigPush_DetectsConcurrentOverridesUpdate(t *testing.T) {
 	}
 }
 
+func TestClusterConfigPush_DetectsConcurrentUpdateOfDeletedOverride(t *testing.T) {
+	f := newSyncFixture(t)
+	f.writeConfig(t, nil)
+	if _, err := f.push(ClusterConfigPushOptions{}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 削除対象のノードの値だけが、確認待ち中に更新される（削除の表示は変わらない）
+	f.master.nodeOverrides = map[string]json.RawMessage{"hv4": json.RawMessage(`{"a":"b"}`)}
+	f.master.configWrites = nil
+	_, err := f.push(ClusterConfigPushOptions{Confirm: func(string) bool {
+		f.master.nodeOverrides["hv4"] = json.RawMessage(`{"a":"c"}`)
+		return true
+	}})
+	if !errors.Is(err, db.ErrUpdateConflict) {
+		t.Fatalf("error = %v, want a conflict", err)
+	}
+	if got := string(f.master.nodeOverrides["hv4"]); got != `{"a":"c"}` {
+		t.Errorf("the updated override must be kept, got %s", got)
+	}
+	if len(f.master.configWrites) != 0 {
+		t.Errorf("nothing must be written, got %v", f.master.configWrites)
+	}
+}
+
+func TestClusterConfigPush_ClearTLSDetectsConcurrentTLSUpdate(t *testing.T) {
+	f := newSyncFixture(t)
+	f.writeConfig(t, f.tlsConfig())
+	if _, err := f.push(ClusterConfigPushOptions{}); err != nil {
+		t.Fatal(err)
+	}
+
+	f.writeConfig(t, nil)
+	f.master.configWrites = nil
+	_, err := f.push(ClusterConfigPushOptions{ClearTLS: true, Confirm: func(string) bool {
+		f.master.clusterTLS.CertPEM += "# renewed\n"
+		f.master.clusterTLS.CertSHA256 = db.SHA256Hex([]byte(f.master.clusterTLS.CertPEM))
+		return true
+	}})
+	if !errors.Is(err, db.ErrUpdateConflict) {
+		t.Fatalf("error = %v, want a conflict", err)
+	}
+	if f.master.clusterTLS == nil {
+		t.Error("the updated TLS must be kept")
+	}
+	if len(f.master.configWrites) != 0 {
+		t.Errorf("nothing must be written, got %v", f.master.configWrites)
+	}
+}
+
 func TestClusterConfigPush_ShowsLastUpdate(t *testing.T) {
 	f := newSyncFixture(t)
 	f.writeConfig(t, nil)

@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -86,6 +87,10 @@ type clusterConfigChange struct {
 	overridesToClear []string
 	tlsToPut         *tlsMaterial
 	tlsToDelete      bool
+
+	// 削除の比較元にした、node_overrides の値と TLS の完全な値のダイジェスト。
+	// 削除の表示は値によらず一定なので、確認後に値が更新されたことを、表示だけでは検出できない
+	deleteBase []string
 }
 
 func (c *clusterConfigChange) empty() bool {
@@ -340,6 +345,7 @@ func planOverrides(change *clusterConfigChange, file *ClusterConfigFile, store C
 		}
 		if !inFile {
 			change.overridesToClear = append(change.overridesToClear, node)
+			change.deleteBase = append(change.deleteBase, fmt.Sprintf("node_overrides[%s]:%s", node, db.SHA256Hex(haveRaw)))
 			change.overrides = append(change.overrides, fmt.Sprintf("- %s（etcd から削除）", node))
 			continue
 		}
@@ -374,6 +380,7 @@ func planTLS(change *clusterConfigChange, tls *tlsMaterial, clearTLS bool, store
 	case clearTLS:
 		if stored != nil {
 			change.tlsToDelete = true
+			change.deleteBase = append(change.deleteBase, fmt.Sprintf("tls:%s:%s", db.SHA256Hex([]byte(stored.CertPEM)), db.SHA256Hex([]byte(stored.KeyPEM))))
 			change.tls = "etcd から削除（HTTP へ切り替わります）"
 		}
 	case tls == nil:
@@ -517,7 +524,7 @@ func ClusterConfigPush(ctx context.Context, env *Env, opts ClusterConfigPushOpti
 	if err != nil {
 		return err
 	}
-	if latest.baseRev != change.baseRev || latest.render() != summary {
+	if latest.baseRev != change.baseRev || latest.render() != summary || !slices.Equal(latest.deleteBase, change.deleteBase) {
 		return fmt.Errorf("etcd の設定が、読み込み後に別の更新で変更されました。maadm cluster config diff で差分を確認して、再度 push してください: %w", db.ErrUpdateConflict)
 	}
 
