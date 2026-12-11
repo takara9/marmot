@@ -3,6 +3,7 @@ package clusteradm
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -140,6 +141,9 @@ func readTLSMaterial(shared map[string]json.RawMessage) (*tlsMaterial, error) {
 	}
 	if len(bytes.TrimSpace(cert)) == 0 || len(bytes.TrimSpace(key)) == 0 {
 		return nil, fmt.Errorf("TLS の証明書または秘密鍵のファイルが空です")
+	}
+	if _, err := tls.X509KeyPair(cert, key); err != nil {
+		return nil, errors.New("TLS の証明書と秘密鍵が、有効な PEM のペアではありません")
 	}
 	return &tlsMaterial{cert: cert, key: key}, nil
 }
