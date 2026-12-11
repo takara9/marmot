@@ -578,6 +578,12 @@ func ClusterConfigPull(ctx context.Context, env *Env, opts ClusterConfigPullOpti
 	}
 	defer func() { _ = store.Close() }()
 
+	unlock, err := store.LockClusterConfig()
+	if err != nil {
+		return fmt.Errorf("クラスタ共有設定のロックを取得できません: %w", err)
+	}
+	defer unlock()
+
 	record, _, err := store.GetClusterConfig()
 	if errors.Is(err, db.ErrNotFound) {
 		return fmt.Errorf("etcd に共有設定が登録されていません。cluster-config.json を作成して、maadm cluster config push で登録してください")
