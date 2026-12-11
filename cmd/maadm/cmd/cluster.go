@@ -107,6 +107,72 @@ func confirmPrompt(string) bool {
 	return answer == "y" || answer == "yes"
 }
 
+var (
+	clusterConfigFile     string
+	clusterConfigClearTLS bool
+)
+
+var clusterConfigCmd = &cobra.Command{
+	Use:   "config",
+	Short: "クラスタで共有する設定（etcd）を、設定ファイルと同期します",
+	Long: `クラスタの全ノードで共有する設定（共有設定と、ノードごとの上書き node_overrides、TLS の証明書と鍵）を、
+設定ファイル（既定: ` + clusteradm.DefaultClusterConfigPath + `）と etcd の間で同期します。root 権限が必要です。
+変更元は設定ファイルで、etcd は実行時の正です。marmotd は、起動時に etcd の共有設定を読みます。`,
+}
+
+var clusterConfigPushCmd = &cobra.Command{
+	Use:   "push",
+	Short: "設定ファイルを検証して、etcd へ反映します",
+	Long: `設定ファイルを検証して、etcd の共有設定と node_overrides を、ファイルの内容に一致させます。
+ファイルに無いノードの node_overrides は、etcd から削除します。
+tls_cert_file と tls_key_file は、このノードで読む元のファイルのパスです。中身を etcd へ保存します。
+両方を省略すると、etcd の TLS は変更しません。TLS を削除する（HTTP へ切り替える）ときは、--clear-tls を指定します。`,
+	Args: cobra.NoArgs,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		opts := clusteradm.ClusterConfigPushOptions{File: clusterConfigFile, DryRun: clusterDryRun, ClearTLS: clusterConfigClearTLS}
+		if !clusterForce {
+			opts.Confirm = confirmPrompt
+		}
+		return clusteradm.ClusterConfigPush(context.Background(), clusteradm.DefaultEnv(), opts, os.Stdout)
+	},
+}
+
+var clusterConfigDiffCmd = &cobra.Command{
+	Use:   "diff",
+	Short: "設定ファイルと etcd の差分を表示します",
+	Long:  `設定ファイルと etcd の差分を表示します。何も変更しません。TLS は、パスではなく、ファイルの指す中身の SHA-256 で比較します。`,
+	Args:  cobra.NoArgs,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		return clusteradm.ClusterConfigDiff(context.Background(), clusteradm.DefaultEnv(), clusteradm.ClusterConfigDiffOptions{File: clusterConfigFile}, os.Stdout)
+	},
+}
+
+var clusterConfigPullCmd = &cobra.Command{
+	Use:   "pull",
+	Short: "etcd の共有設定を、設定ファイルへ書き出します",
+	Long: `etcd の共有設定と、すべてのノードの node_overrides を、設定ファイルへ書き出します。
+設定ファイルを失ったときや、別のノードで編集するときに使います。
+TLS の証明書と秘密鍵は書き出しません（tls_cert_file と tls_key_file も書き出しません）。`,
+	Args: cobra.NoArgs,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		return clusteradm.ClusterConfigPull(context.Background(), clusteradm.DefaultEnv(), clusteradm.ClusterConfigPullOptions{File: clusterConfigFile, Force: clusterForce}, os.Stdout)
+	},
+}
+
+func init() {
+	clusterConfigCmd.PersistentFlags().StringVarP(&clusterConfigFile, "file", "f", "", "設定ファイルのパス（既定: "+clusteradm.DefaultClusterConfigPath+"）")
+
+	clusterConfigPushCmd.Flags().BoolVar(&clusterDryRun, "dry-run", false, "etcd との差分を表示するだけで、何も変更しない")
+	clusterConfigPushCmd.Flags().BoolVar(&clusterForce, "force", false, "確認プロンプトを省略する")
+	clusterConfigPushCmd.Flags().BoolVar(&clusterConfigClearTLS, "clear-tls", false, "etcd の TLS を削除する（HTTP へ切り替える）。ファイルの tls_cert_file と tls_key_file が空のときだけ指定できる")
+	clusterConfigPullCmd.Flags().BoolVar(&clusterForce, "force", false, "設定ファイルが既にある場合に、上書きする")
+
+	clusterConfigCmd.AddCommand(clusterConfigPushCmd)
+	clusterConfigCmd.AddCommand(clusterConfigDiffCmd)
+	clusterConfigCmd.AddCommand(clusterConfigPullCmd)
+	clusterCmd.AddCommand(clusterConfigCmd)
+}
+
 func init() {
 	clusterInitCmd.Flags().StringVar(&clusterEtcdIP, "etcd-ip", "", "etcd が待ち受け、他ノードへ公開する IPv4 アドレス（既定: --underlay-interface の IPv4 アドレス）")
 	clusterInitCmd.Flags().StringVar(&clusterUnderlayInterface, "underlay-interface", "", "ノード間のオーバーレイに使うインターフェース（既定: 現在の default_underlay_interface、未設定なら br0）")
