@@ -39,30 +39,9 @@ func updateJSONStrings(data []byte, updates map[string]string) ([]byte, error) {
 
 // updateJSONValues は updateJSONStrings と同じ方針で、文字列以外（整数など）も更新できる。
 func updateJSONValues(data []byte, updates map[string]any) ([]byte, error) {
-	dec := json.NewDecoder(bytes.NewReader(data))
-	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
-		return nil, fmt.Errorf("config is not a JSON object")
-	}
-
-	var keys []string
-	values := map[string]json.RawMessage{}
-	for dec.More() {
-		tok, err := dec.Token()
-		if err != nil {
-			return nil, err
-		}
-		key, ok := tok.(string)
-		if !ok {
-			return nil, fmt.Errorf("unexpected token %v", tok)
-		}
-		var raw json.RawMessage
-		if err := dec.Decode(&raw); err != nil {
-			return nil, err
-		}
-		if _, dup := values[key]; !dup {
-			keys = append(keys, key)
-		}
-		values[key] = raw
+	keys, values, err := parseJSONObject(data)
+	if err != nil {
+		return nil, err
 	}
 
 	for key, val := range updates {
@@ -75,7 +54,65 @@ func updateJSONValues(data []byte, updates map[string]any) ([]byte, error) {
 		}
 		values[key] = raw
 	}
+	return renderJSONObject(keys, values)
+}
 
+// removeJSONKeys は JSON オブジェクトから、指定したキーだけを削除する。
+// 他の項目の値とキーの並び順は保持し、存在しないキーは無視する。
+func removeJSONKeys(data []byte, remove []string) ([]byte, error) {
+	keys, values, err := parseJSONObject(data)
+	if err != nil {
+		return nil, err
+	}
+
+	drop := make(map[string]struct{}, len(remove))
+	for _, key := range remove {
+		drop[key] = struct{}{}
+	}
+	kept := keys[:0:0]
+	for _, key := range keys {
+		if _, ok := drop[key]; ok {
+			delete(values, key)
+			continue
+		}
+		kept = append(kept, key)
+	}
+	return renderJSONObject(kept, values)
+}
+
+// parseJSONObject は JSON オブジェクトを、キーの出現順と、キーごとの生の値に分解する。
+// 同じキーが複数ある場合は、最初の位置に、最後の値を使う。
+func parseJSONObject(data []byte) ([]string, map[string]json.RawMessage, error) {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return nil, nil, fmt.Errorf("config is not a JSON object")
+	}
+
+	var keys []string
+	values := map[string]json.RawMessage{}
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			return nil, nil, err
+		}
+		key, ok := tok.(string)
+		if !ok {
+			return nil, nil, fmt.Errorf("unexpected token %v", tok)
+		}
+		var raw json.RawMessage
+		if err := dec.Decode(&raw); err != nil {
+			return nil, nil, err
+		}
+		if _, dup := values[key]; !dup {
+			keys = append(keys, key)
+		}
+		values[key] = raw
+	}
+	return keys, values, nil
+}
+
+// renderJSONObject は、keys の順に、JSON オブジェクトを、インデント付きで書き出す（末尾に改行）。
+func renderJSONObject(keys []string, values map[string]json.RawMessage) ([]byte, error) {
 	var buf bytes.Buffer
 	buf.WriteByte('{')
 	for i, key := range keys {
