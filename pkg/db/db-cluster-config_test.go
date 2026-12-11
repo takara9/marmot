@@ -11,6 +11,7 @@ import (
 	. "github.com/onsi/gomega"
 	"github.com/takara9/marmot/api"
 	"github.com/takara9/marmot/pkg/db"
+	etcd "go.etcd.io/etcd/client/v3"
 )
 
 var _ = Describe("ClusterConfig", Ordered, func() {
@@ -222,6 +223,26 @@ var _ = Describe("ClusterConfig", Ordered, func() {
 			_, err := d.GetClusterTLS()
 			Expect(err).To(MatchError(db.ErrNotFound))
 			Expect(d.DeleteClusterTLS()).To(Succeed())
+		})
+	})
+	Describe("ロックの所有権", Ordered, func() {
+		It("ロックを失った書き込みは、何も書かずに ErrUpdateConflict になる", func() {
+			unlock, err := d.LockClusterConfig()
+			Expect(err).NotTo(HaveOccurred())
+			defer unlock()
+
+			Expect(d.PutNodeOverrides("hv9", json.RawMessage(`{"overlay_mtu":1400}`))).To(Succeed())
+
+			_, err = d.Cli.Delete(d.Ctx, "/marmot/lock/cluster-config", etcd.WithPrefix())
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect(d.PutNodeOverrides("hv9", json.RawMessage(`{"overlay_mtu":1500}`))).To(MatchError(db.ErrUpdateConflict))
+			Expect(d.DeleteNodeOverrides("hv9")).To(MatchError(db.ErrUpdateConflict))
+			Expect(d.DeleteClusterTLS()).To(MatchError(db.ErrUpdateConflict))
+
+			got, err := d.GetNodeOverrides("hv9")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(got).To(MatchJSON(`{"overlay_mtu":1400}`))
 		})
 	})
 })

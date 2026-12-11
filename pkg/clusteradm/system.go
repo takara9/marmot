@@ -92,6 +92,8 @@ type ClusterStore interface {
 	GetClusterTLS() (*db.ClusterTLS, error)
 	PutClusterTLS(certPEM, keyPEM []byte, updatedBy string) error
 	DeleteClusterTLS() error
+	// クラスタ共有設定、node_overrides、TLS を更新する操作（push）を直列化するロックを取得する
+	LockClusterConfig() (unlock func(), err error)
 	Close() error
 }
 
@@ -278,6 +280,10 @@ func (s *dbStore) Close() error                              { return s.d.Close(
 
 func (s *dbStore) GetClusterConfig() (*db.ClusterConfigRecord, int64, error) {
 	return s.d.GetClusterConfig()
+}
+
+func (s *dbStore) LockClusterConfig() (func(), error) {
+	return s.d.LockClusterConfig()
 }
 
 func (s *dbStore) PutClusterConfig(config json.RawMessage, updatedBy string, expectedRev int64) error {

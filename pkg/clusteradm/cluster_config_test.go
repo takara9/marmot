@@ -275,6 +275,8 @@ func TestClusterConfigFile_ValidateNodeOverrides(t *testing.T) {
 		"unknown key":               `{"no_such_key":1}`,
 		"invalid value":             `{"session_idle_timeout":"forever"}`,
 		"non-boolean ceph_enabled":  `{"ceph_enabled":"yes"}`,
+		"tls_cert_file":             `{"tls_cert_file":"/etc/marmot/x.crt"}`,
+		"tls_key_file":              `{"tls_key_file":"/etc/marmot/x.key"}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			file := mustParse(t, validClusterConfigJSON)

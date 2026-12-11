@@ -144,6 +144,11 @@ type Database struct {
 	Session   *concurrency.Session
 	Mutex     *concurrency.Mutex
 	sessionMu sync.Mutex
+
+	// LockClusterConfig で取得中のロック。保持している間、共有設定・node_overrides・TLS の書き込みは、
+	// このロックの所有権を条件にした etcd の Txn で行う。
+	clusterConfigMu   sync.Mutex
+	clusterConfigLock *concurrency.Mutex
 }
 
 func NewDatabase(url string) (*Database, error) {

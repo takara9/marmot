@@ -165,6 +165,11 @@ func (f *ClusterConfigFile) Validate() error {
 	}
 	sort.Strings(nodes)
 	for _, node := range nodes {
+		for _, key := range []string{tlsCertKey, tlsKeyKey} {
+			if _, ok := f.NodeOverrides[node][key]; ok {
+				return fmt.Errorf("%s[%q]: %s は指定できません（TLS は、共有設定の tls_cert_file / tls_key_file だけで配布します）", nodeOverridesKey, node, key)
+			}
+		}
 		override, err := withoutCephEnabled(f.NodeOverrides[node])
 		if err != nil {
 			return fmt.Errorf("%s[%q]: %w", nodeOverridesKey, node, err)
