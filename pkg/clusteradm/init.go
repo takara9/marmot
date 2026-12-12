@@ -413,6 +413,12 @@ func installSharedConfig(env *Env, url string, plan *sharedConfigPlan, undos *[]
 			return errors.Join(errs...)
 		}
 	}
+	// 既存の共有設定がある場合、TLS を上書きする前に中止する（元の TLS を失わないため）
+	_, _, getErr := store.GetClusterConfig()
+	existed := getErr == nil
+	if existed {
+		return fmt.Errorf("etcd に共有設定が既に存在するため、init を中止します（既存の共有設定と TLS は変更していません）")
+	}
 	if plan.tls != nil {
 		undoTLS := removeFromEtcd(func(s ClusterStore) error { return s.DeleteClusterTLS() })
 		if err := store.PutClusterTLS(plan.tls.cert, plan.tls.key, by); err != nil {
@@ -424,12 +430,9 @@ func installSharedConfig(env *Env, url string, plan *sharedConfigPlan, undos *[]
 		}
 		*undos = append(*undos, undoTLS)
 	}
-	// 既存の共有設定は、削除の対象にしない
-	_, _, getErr := store.GetClusterConfig()
-	existed := getErr == nil
 	undoConfig := removeFromEtcd(func(s ClusterStore) error { return s.DeleteClusterConfig() })
 	if err := store.PutClusterConfig(plan.sharedJSON, by, 0); err != nil {
-		if !existed && configStored(store, plan.sharedJSON) {
+		if configStored(store, plan.sharedJSON) {
 			*undos = append(*undos, undoConfig)
 		}
 		return fmt.Errorf("共有設定を保存できません: %w", err)

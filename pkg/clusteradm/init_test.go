@@ -986,6 +986,27 @@ func TestInitDoesNotDeleteExistingSharedConfigOnWriteError(t *testing.T) {
 	}
 }
 
+func TestInitKeepsExistingTLSWhenSharedConfigExists(t *testing.T) {
+	f := newInitFixture(t)
+	certPath, keyPath := filepath.Join(f.dir, "marmot.crt"), filepath.Join(f.dir, "marmot.key")
+	_ = os.WriteFile(certPath, []byte(syncCert), 0o600)
+	_ = os.WriteFile(keyPath, []byte(syncKey), 0o600)
+	cfg := strings.Replace(initTestConfig, `"domain"`, `"tls_cert_file": "`+certPath+`", "tls_key_file": "`+keyPath+`", "domain"`, 1)
+	_ = os.WriteFile(f.env.ConfigPath, []byte(cfg), 0o600)
+	f.store.clusterConfig = &db.ClusterConfigRecord{Config: json.RawMessage(`{"domain":"other"}`)}
+	f.store.clusterConfigRev = 1
+	f.store.clusterTLS = &db.ClusterTLS{CertPEM: "orig-cert", KeyPEM: "orig-key"}
+	if err := Init(context.Background(), f.env, InitOptions{}, &bytes.Buffer{}); err == nil {
+		t.Fatal("expected error")
+	}
+	if f.store.clusterConfig == nil {
+		t.Error("an existing shared config must not be deleted")
+	}
+	if f.store.clusterTLS == nil || f.store.clusterTLS.CertPEM != "orig-cert" || f.store.clusterTLS.KeyPEM != "orig-key" {
+		t.Errorf("existing TLS must be kept: %+v", f.store.clusterTLS)
+	}
+}
+
 func TestInitRestartsMarmotdExactlyOnce(t *testing.T) {
 	f := newInitFixture(t)
 	if err := Init(context.Background(), f.env, InitOptions{}, &bytes.Buffer{}); err != nil {
