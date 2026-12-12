@@ -435,7 +435,7 @@ func installSharedConfig(env *Env, url string, plan *sharedConfigPlan, undos *[]
 	}
 	undoConfig := removeFromEtcd(func(s ClusterStore) error { return s.DeleteClusterConfig() })
 	if err := store.PutClusterConfig(plan.sharedJSON, by, 0); err != nil {
-		if configStored(store, plan.sharedJSON) {
+		if !errors.Is(err, db.ErrUpdateConflict) && configStored(store, plan.sharedJSON) {
 			*undos = append(*undos, undoConfig)
 		}
 		return fmt.Errorf("共有設定を保存できません: %w", err)
