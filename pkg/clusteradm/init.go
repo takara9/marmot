@@ -161,6 +161,9 @@ func Init(ctx context.Context, env *Env, opts InitOptions, out io.Writer) error 
 
 	// 共有項目を、marmotd.json から取り出して、検証する。必須項目の欠落や、TLS ファイルの読み込みの失敗は、
 	// etcd の再起動などの変更を始める前に、検出する
+	if net.ParseIP(etcdIP).IsLoopback() {
+		return fmt.Errorf("--etcd-ip %q はループバックアドレスです。クラスタ共有設定を使うには、他ノードから到達できる IPv4 アドレスを指定してください", etcdIP)
+	}
 	shared, err := prepareSharedConfig(env, newURL)
 	if err != nil {
 		return err
