@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/takara9/marmot/api"
+	"github.com/takara9/marmot/pkg/db"
 )
 
 type InitOptions struct {
@@ -415,9 +416,11 @@ func installSharedConfig(env *Env, url string, plan *sharedConfigPlan, undos *[]
 	}
 	// 既存の共有設定がある場合、TLS を上書きする前に中止する（元の TLS を失わないため）
 	_, _, getErr := store.GetClusterConfig()
-	existed := getErr == nil
-	if existed {
+	if getErr == nil {
 		return fmt.Errorf("etcd に共有設定が既に存在するため、init を中止します（既存の共有設定と TLS は変更していません）")
+	}
+	if !errors.Is(getErr, db.ErrNotFound) {
+		return fmt.Errorf("etcd の共有設定を確認できないため、init を中止します（既存の共有設定と TLS は変更していません）: %w", getErr)
 	}
 	if plan.tls != nil {
 		undoTLS := removeFromEtcd(func(s ClusterStore) error { return s.DeleteClusterTLS() })
