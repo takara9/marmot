@@ -1,0 +1,376 @@
+package clusteradm
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/takara9/marmot/api"
+	"github.com/takara9/marmot/pkg/db"
+)
+
+const testConfig = `{
+  "node_name": "hv3",
+  "etcd_url": "http://127.0.0.1:2379",
+  "default_underlay_interface": "br0",
+  "os_images": [{"name": "ubuntu22.04"}],
+  "host-bridge-default": {"netmasklen": 24}
+}`
+
+// initTestConfig は、init のテスト用の marmotd.json。クラスタの共有設定に必須の host-bridge-ip-* と、
+// ノード固有項目、共有項目、storage_classes（名前と volume_group）を持つ。
+const initTestConfig = `{
+  "node_name": "hv3",
+  "etcd_url": "http://127.0.0.1:2379",
+  "default_underlay_interface": "br0",
+  "os_volume_group": "vg-os",
+  "data_volume_group": "vg-data",
+  "iscsi_server": true,
+  "storage_classes_enabled": true,
+  "storage_classes": [{"name": "fast", "volume_group": "vg-fast"}],
+  "domain": "labo.local",
+  "dns_listen_addr": "192.168.1.8:53",
+  "os_images": [{"name": "ubuntu22.04"}],
+  "host-bridge-ip-net-addr": "192.168.1.0/24",
+  "host-bridge-ip-addr-start": "192.168.1.170",
+  "host-bridge-ip-addr-end": "192.168.1.189",
+  "host-bridge-default": {"netmasklen": 24}
+}`
+
+// newInitFixture は、init のテスト用の fixture。marmotd.json は initTestConfig（共有項目を持つ）にする。
+func newInitFixture(t testT) *fixture {
+	t.Helper()
+	f := newFixture(t)
+	if err := os.WriteFile(f.env.ConfigPath, []byte(initTestConfig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+// testT は、共有部品が使う、テストのメソッドだけを持つインターフェース。
+// 標準の *testing.T も、Ginkgo の GinkgoT() も満たす（GinkgoT() は testing.TB を満たさないため、
+// 共有部品の引数に testing.TB は使えない）。
+type testT interface {
+	Helper()
+	TempDir() string
+	Fatal(args ...any)
+	Fatalf(format string, args ...any)
+}
+
+type fakeStore struct {
+	info      *api.ClusterInfo
+	putErr    error
+	deleted   bool
+	getErr    error
+	openCount int
+
+	hosts            []api.HostStatus
+	ovnCentral       *db.OvnCentral
+	candidates       []string
+	servers          []ServerRef
+	stopped          []string
+	deletedSrv       []string
+	neverStop        bool
+	stuckDelete      bool
+	managed          []string
+	deletedHosts     []string
+	deletedFollowers []string
+	followerNetworks []string
+	networks         []api.VirtualNetwork
+	allocatedIPs     []AllocatedIP
+	handedOver       []string
+	handOverErr      error
+	handedOverHeads  []string
+	handOverHeadsErr error
+	cordoned         []string
+	volumes          map[string]bool
+
+	// クラスタ共有設定。clusterConfigRev は ModRevision の代わりで、更新のたびに増える（0 は未登録）
+	clusterConfig    *db.ClusterConfigRecord
+	clusterConfigRev int64
+	clusterConfigErr error
+	// 保存した後に、応答を返せずエラーとなる状況を再現する
+	configPutAckErr error
+	tlsPutAckErr    error
+	nodeOverrides   map[string]json.RawMessage
+	clusterTLS      *db.ClusterTLS
+	// 書き込みの順序を、検証するための記録
+	configWrites []string
+}
+
+func (s *fakeStore) GetClusterConfig() (*db.ClusterConfigRecord, int64, error) {
+	if s.clusterConfigErr != nil {
+		return nil, 0, s.clusterConfigErr
+	}
+	if s.clusterConfig == nil {
+		return nil, 0, db.ErrNotFound
+	}
+	return s.clusterConfig, s.clusterConfigRev, nil
+}
+
+func (s *fakeStore) PutClusterConfig(config json.RawMessage, updatedBy string, expectedRev int64) error {
+	if s.clusterConfigErr != nil {
+		return s.clusterConfigErr
+	}
+	if expectedRev != s.clusterConfigRev {
+		return db.ErrUpdateConflict
+	}
+	s.clusterConfig = &db.ClusterConfigRecord{Config: config, UpdatedAt: time.Unix(1_700_000_000, 0).UTC(), UpdatedBy: updatedBy}
+	s.clusterConfigRev++
+	s.configWrites = append(s.configWrites, "config")
+	return s.configPutAckErr
+}
+
+func (s *fakeStore) DeleteClusterConfig() error {
+	s.clusterConfig = nil
+	s.clusterConfigRev = 0
+	s.configWrites = append(s.configWrites, "delete-config")
+	return nil
+}
+
+func (s *fakeStore) ListNodeOverrides() (map[string]json.RawMessage, error) {
+	out := make(map[string]json.RawMessage, len(s.nodeOverrides))
+	for node, overrides := range s.nodeOverrides {
+		out[node] = overrides
+	}
+	return out, nil
+}
+
+func (s *fakeStore) PutNodeOverrides(node string, overrides json.RawMessage) error {
+	if s.nodeOverrides == nil {
+		s.nodeOverrides = map[string]json.RawMessage{}
+	}
+	s.nodeOverrides[node] = overrides
+	s.configWrites = append(s.configWrites, "put-overrides:"+node)
+	return nil
+}
+
+func (s *fakeStore) DeleteNodeOverrides(node string) error {
+	delete(s.nodeOverrides, node)
+	s.configWrites = append(s.configWrites, "delete-overrides:"+node)
+	return nil
+}
+
+func (s *fakeStore) GetClusterTLS() (*db.ClusterTLS, error) {
+	if s.clusterTLS == nil {
+		return nil, db.ErrNotFound
+	}
+	return s.clusterTLS, nil
+}
+
+func (s *fakeStore) PutClusterTLS(certPEM, keyPEM []byte, updatedBy string) error {
+	s.clusterTLS = &db.ClusterTLS{
+		CertPEM: string(certPEM), KeyPEM: string(keyPEM),
+		CertSHA256: db.SHA256Hex(certPEM), KeySHA256: db.SHA256Hex(keyPEM), UpdatedBy: updatedBy,
+	}
+	s.configWrites = append(s.configWrites, "put-tls")
+	return s.tlsPutAckErr
+}
+
+func (s *fakeStore) LockClusterConfig() (func(), error) { return func() {}, nil }
+
+func (s *fakeStore) DeleteClusterTLS() error {
+	s.clusterTLS = nil
+	s.configWrites = append(s.configWrites, "delete-tls")
+	return nil
+}
+
+func (s *fakeStore) GetClusterInfo() (*api.ClusterInfo, error) {
+	if s.getErr != nil {
+		return nil, s.getErr
+	}
+	if s.info == nil {
+		return nil, db.ErrNotFound
+	}
+	return s.info, nil
+}
+func (s *fakeStore) PutClusterInfo(i api.ClusterInfo) error {
+	if s.putErr != nil {
+		return s.putErr
+	}
+	s.info = &i
+	return nil
+}
+func (s *fakeStore) DeleteClusterInfo() error { s.deleted = true; s.info = nil; return nil }
+func (s *fakeStore) Close() error             { return nil }
+
+func (s *fakeStore) ListHostStatus() ([]api.HostStatus, error) { return s.hosts, nil }
+func (s *fakeStore) GetOvnCentral() (*db.OvnCentral, error) {
+	if s.ovnCentral == nil {
+		return nil, db.ErrNotFound
+	}
+	return s.ovnCentral, nil
+}
+func (s *fakeStore) ListSchedulerElectionCandidates() ([]string, error) {
+	return append([]string(nil), s.candidates...), nil
+}
+func (s *fakeStore) ListManagedObjects() ([]string, error) { return s.managed, nil }
+func (s *fakeStore) ListServersOnNode(string) ([]ServerRef, error) {
+	return append([]ServerRef(nil), s.servers...), nil
+}
+
+func (s *fakeStore) StopServer(id string) error {
+	s.stopped = append(s.stopped, id)
+	if s.neverStop {
+		return nil
+	}
+	for i := range s.servers {
+		if s.servers[i].ID == id {
+			s.servers[i].StatusCode = db.SERVER_STOPPED
+		}
+	}
+	return nil
+}
+
+func (s *fakeStore) DeleteServer(id string) error {
+	s.deletedSrv = append(s.deletedSrv, id)
+	if s.stuckDelete {
+		return nil
+	}
+	for i := range s.servers {
+		if s.servers[i].ID == id {
+			s.servers = append(s.servers[:i], s.servers[i+1:]...)
+			break
+		}
+	}
+	return nil
+}
+
+func (s *fakeStore) ExistingVolumeIDs(ids []string) ([]string, error) {
+	var existing []string
+	for _, id := range ids {
+		if s.volumes[id] {
+			existing = append(existing, id)
+		}
+	}
+	return existing, nil
+}
+
+func (s *fakeStore) CordonNode(name string) error {
+	s.cordoned = append(s.cordoned, name)
+	return nil
+}
+
+func (s *fakeStore) DeleteHostStatus(name string) error {
+	s.deletedHosts = append(s.deletedHosts, name)
+	return nil
+}
+
+func (s *fakeStore) HandOverManagementHead(name string, remaining []string) error {
+	s.handedOver = append(s.handedOver, name+"->"+strings.Join(remaining, ","))
+	return s.handOverErr
+}
+
+func (s *fakeStore) HandOverHeadNetworks(name string, remaining []string) error {
+	s.handedOverHeads = append(s.handedOverHeads, name+"->"+strings.Join(remaining, ","))
+	return s.handOverHeadsErr
+}
+
+func (s *fakeStore) ListAllocatedIPs(api.VirtualNetwork) ([]AllocatedIP, error) {
+	return s.allocatedIPs, nil
+}
+
+func (s *fakeStore) ListNetworks() ([]api.VirtualNetwork, error) {
+	return s.networks, nil
+}
+
+func (s *fakeStore) ListNetworksOnNode(name string) ([]api.VirtualNetwork, error) {
+	return s.networks, nil
+}
+
+func (s *fakeStore) ListFollowerNetworkNames(name string) ([]string, error) {
+	return s.followerNetworks, nil
+}
+
+func (s *fakeStore) DeleteFollowerNetworks(name string) error {
+	s.deletedFollowers = append(s.deletedFollowers, name)
+	return nil
+}
+
+type fixture struct {
+	env       *Env
+	store     *fakeStore
+	dir       string
+	calls     []string
+	active    map[string]bool
+	healthErr error
+	root      bool
+}
+
+func newFixture(t testT) *fixture {
+	t.Helper()
+	dir := t.TempDir()
+	f := &fixture{
+		dir:    dir,
+		store:  &fakeStore{},
+		active: map[string]bool{EtcdUnit: true, MarmotUnit: true},
+		root:   true,
+	}
+	cfgPath := filepath.Join(dir, "marmotd.json")
+	if err := os.WriteFile(cfgPath, []byte(testConfig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.env = &Env{
+		ConfigPath: cfgPath,
+		DropInPath: filepath.Join(dir, "etcd.service.d", "marmot-cluster.conf"),
+		IsRoot:     func() bool { return f.root },
+		InterfaceIPv4: func(name string) (string, error) {
+			if name == "br0" {
+				return "10.1.0.13", nil
+			}
+			return "", errors.New("no such interface")
+		},
+		Systemctl: func(args ...string) error {
+			f.calls = append(f.calls, strings.Join(args, " "))
+			return nil
+		},
+		InterfaceMTU: func(name string) (int, error) {
+			if name == "br0" {
+				return 1500, nil
+			}
+			return 0, errors.New("no such interface")
+		},
+		UnitActive:      func(u string) bool { return f.active[u] },
+		HostID:          func() (string, error) { return "ad02fe16", nil },
+		EtcdHealth:      func(context.Context, string) error { return f.healthErr },
+		OpenStore:       func(string) (ClusterStore, error) { f.store.openCount++; return f.store, nil },
+		NewClusterID:    func() string { return "6f1c0c0e-test" },
+		Now:             func() time.Time { return time.Date(2026, 11, 6, 0, 0, 0, 0, time.UTC) },
+		WaitTimeout:     50 * time.Millisecond,
+		ShutdownTimeout: 50 * time.Millisecond,
+		DeleteTimeout:   50 * time.Millisecond,
+		PollInterval:    10 * time.Millisecond,
+		Run:             func(string, ...string) (string, error) { return "", nil },
+	}
+	return f
+}
+
+func (f *fixture) config(t testT) string {
+	t.Helper()
+	b, err := os.ReadFile(f.env.ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func (f *fixture) clusterConfigFile() string {
+	return filepath.Join(filepath.Dir(f.env.ConfigPath), "cluster-config.json")
+}
+
+func (f *fixture) storedSharedConfig(t testT) map[string]json.RawMessage {
+	t.Helper()
+	record, _, err := f.store.GetClusterConfig()
+	if err != nil {
+		t.Fatalf("GetClusterConfig() error = %v", err)
+	}
+	var shared map[string]json.RawMessage
+	if err := json.Unmarshal(record.Config, &shared); err != nil {
+		t.Fatal(err)
+	}
+	return shared
+}

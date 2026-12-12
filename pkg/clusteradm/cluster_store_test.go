@@ -2,158 +2,156 @@ package clusteradm
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os/exec"
 	"strings"
-	"testing"
 	"time"
 
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
 	"github.com/takara9/marmot/pkg/db"
 )
 
-// ClusterStore の共有設定に関する操作の契約。fakeStore（push/diff/pull のテストで使う）が、
-// 実際の dbStore と同じ振る舞いをすることを、同じテストで確認する。
-func runClusterConfigStoreContract(t *testing.T, store ClusterStore) {
-	t.Helper()
+// ClusterStore の共有設定に関する操作の契約。fakeStore（push/diff/pull/init のテストで使う）が、
+// 実際の dbStore と同じ振る舞いをすることを、同じ仕様で確認する。
+// 2 つの Describe（fakeStore、実際の etcd の dbStore）から、同じ仕様を実行する。
+func itBehavesLikeAClusterConfigStore(getStore func() ClusterStore) {
+	// 仕様は、上から順に実行される前提で、前の仕様の結果（ModRevision など）を使う
+	var firstRev int64
 
-	t.Run("共有設定は未登録なら ErrNotFound", func(t *testing.T) {
-		if _, _, err := store.GetClusterConfig(); !errors.Is(err, db.ErrNotFound) {
-			t.Fatalf("GetClusterConfig() error = %v, want ErrNotFound", err)
-		}
+	It("共有設定は、未登録なら ErrNotFound を返す", func() {
+		_, _, err := getStore().GetClusterConfig()
+		Expect(err).To(MatchError(db.ErrNotFound))
 	})
 
-	var firstRev int64
-	t.Run("expectedRev=0 で作成でき、ModRevision と更新者を取得できる", func(t *testing.T) {
-		if err := store.PutClusterConfig(json.RawMessage(`{"domain":"a"}`), "hv1", 0); err != nil {
-			t.Fatalf("PutClusterConfig() error = %v", err)
-		}
+	It("expectedRev=0 で作成でき、ModRevision と更新者を取得できる", func() {
+		store := getStore()
+		Expect(store.PutClusterConfig(json.RawMessage(`{"domain":"a"}`), "hv1", 0)).To(Succeed())
+
 		record, rev, err := store.GetClusterConfig()
-		if err != nil || rev <= 0 {
-			t.Fatalf("GetClusterConfig() rev=%d err=%v", rev, err)
-		}
-		if record.UpdatedBy != "hv1" || string(record.Config) != `{"domain":"a"}` {
-			t.Errorf("record = %+v", record)
-		}
+		Expect(err).NotTo(HaveOccurred())
+		Expect(rev).To(BeNumerically(">", 0))
+		Expect(record.UpdatedBy).To(Equal("hv1"))
+		Expect(string(record.Config)).To(Equal(`{"domain":"a"}`))
 		firstRev = rev
 	})
 
-	t.Run("競合は ErrUpdateConflict になる", func(t *testing.T) {
-		if err := store.PutClusterConfig(json.RawMessage(`{"domain":"x"}`), "hv2", 0); !errors.Is(err, db.ErrUpdateConflict) {
-			t.Errorf("create over an existing record: error = %v, want ErrUpdateConflict", err)
-		}
-		if err := store.PutClusterConfig(json.RawMessage(`{"domain":"b"}`), "hv2", firstRev); err != nil {
-			t.Fatalf("update with the current revision: %v", err)
-		}
-		if err := store.PutClusterConfig(json.RawMessage(`{"domain":"stale"}`), "hv3", firstRev); !errors.Is(err, db.ErrUpdateConflict) {
-			t.Errorf("update with a stale revision: error = %v, want ErrUpdateConflict", err)
-		}
-		record, rev, _ := store.GetClusterConfig()
-		if string(record.Config) != `{"domain":"b"}` || rev <= firstRev {
-			t.Errorf("a rejected update must not change the record: %+v rev=%d", record, rev)
-		}
+	It("競合は ErrUpdateConflict になる", func() {
+		store := getStore()
+
+		By("登録済みのキーを expectedRev=0 で作成しようとする")
+		Expect(store.PutClusterConfig(json.RawMessage(`{"domain":"x"}`), "hv2", 0)).To(MatchError(db.ErrUpdateConflict))
+
+		By("現在の ModRevision で更新する")
+		Expect(store.PutClusterConfig(json.RawMessage(`{"domain":"b"}`), "hv2", firstRev)).To(Succeed())
+
+		By("古い ModRevision で更新する")
+		Expect(store.PutClusterConfig(json.RawMessage(`{"domain":"stale"}`), "hv3", firstRev)).To(MatchError(db.ErrUpdateConflict))
+
+		By("拒否された更新は、レコードを変えない")
+		record, rev, err := store.GetClusterConfig()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(record.Config)).To(Equal(`{"domain":"b"}`))
+		Expect(rev).To(BeNumerically(">", firstRev))
 	})
 
-	t.Run("共有設定を削除すると、未登録に戻り、削除済みでもエラーにならず、再作成できる", func(t *testing.T) {
-		if err := store.DeleteClusterConfig(); err != nil {
-			t.Fatalf("DeleteClusterConfig() error = %v", err)
-		}
-		if _, _, err := store.GetClusterConfig(); !errors.Is(err, db.ErrNotFound) {
-			t.Fatalf("after delete: error = %v, want ErrNotFound", err)
-		}
-		if err := store.DeleteClusterConfig(); err != nil {
-			t.Errorf("deleting an absent config must not fail: %v", err)
-		}
-		if err := store.PutClusterConfig(json.RawMessage(`{"domain":"again"}`), "hv1", 0); err != nil {
-			t.Errorf("a deleted config must be creatable again with expectedRev=0: %v", err)
-		}
+	It("共有設定を削除すると、未登録に戻り、削除済みでもエラーにならず、再作成できる", func() {
+		store := getStore()
+		Expect(store.DeleteClusterConfig()).To(Succeed())
+		_, _, err := store.GetClusterConfig()
+		Expect(err).To(MatchError(db.ErrNotFound))
+
+		Expect(store.DeleteClusterConfig()).To(Succeed(), "削除済みでも、エラーにならない")
+		Expect(store.PutClusterConfig(json.RawMessage(`{"domain":"again"}`), "hv1", 0)).To(Succeed(), "削除後は、expectedRev=0 で再作成できる")
 	})
 
-	t.Run("node_overrides は、保存、一覧、削除ができる", func(t *testing.T) {
-		if all, err := store.ListNodeOverrides(); err != nil || len(all) != 0 {
-			t.Fatalf("ListNodeOverrides() = %v, %v, want empty", all, err)
-		}
-		if err := store.PutNodeOverrides("hv3", json.RawMessage(`{"dns_listen_addr":"0.0.0.0:53"}`)); err != nil {
-			t.Fatal(err)
-		}
-		if err := store.PutNodeOverrides("hv4", json.RawMessage(`{"overlay_mtu":1400}`)); err != nil {
-			t.Fatal(err)
-		}
+	It("node_overrides は、保存、一覧、削除ができる", func() {
+		store := getStore()
+
 		all, err := store.ListNodeOverrides()
-		if err != nil || len(all) != 2 || string(all["hv3"]) != `{"dns_listen_addr":"0.0.0.0:53"}` {
-			t.Fatalf("ListNodeOverrides() = %v, %v", all, err)
-		}
-		if err := store.DeleteNodeOverrides("hv3"); err != nil {
-			t.Fatal(err)
-		}
-		if err := store.DeleteNodeOverrides("hv3"); err != nil {
-			t.Errorf("deleting an absent entry must not fail: %v", err)
-		}
-		if all, _ := store.ListNodeOverrides(); len(all) != 1 || all["hv4"] == nil {
-			t.Errorf("after delete: %v", all)
-		}
+		Expect(err).NotTo(HaveOccurred())
+		Expect(all).To(BeEmpty())
+
+		Expect(store.PutNodeOverrides("hv3", json.RawMessage(`{"dns_listen_addr":"0.0.0.0:53"}`))).To(Succeed())
+		Expect(store.PutNodeOverrides("hv4", json.RawMessage(`{"overlay_mtu":1400}`))).To(Succeed())
+		all, err = store.ListNodeOverrides()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(all).To(HaveLen(2))
+		Expect(string(all["hv3"])).To(Equal(`{"dns_listen_addr":"0.0.0.0:53"}`))
+
+		Expect(store.DeleteNodeOverrides("hv3")).To(Succeed())
+		Expect(store.DeleteNodeOverrides("hv3")).To(Succeed(), "削除済みでも、エラーにならない")
+		all, err = store.ListNodeOverrides()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(all).To(HaveLen(1))
+		Expect(all).To(HaveKey("hv4"))
 	})
 
-	t.Run("TLS は、保存すると SHA-256 付きで取得でき、削除できる", func(t *testing.T) {
-		if _, err := store.GetClusterTLS(); !errors.Is(err, db.ErrNotFound) {
-			t.Fatalf("GetClusterTLS() error = %v, want ErrNotFound", err)
-		}
+	It("TLS は、保存すると SHA-256 付きで取得でき、削除できる", func() {
+		store := getStore()
+		_, err := store.GetClusterTLS()
+		Expect(err).To(MatchError(db.ErrNotFound))
+
 		cert, key := []byte("CERT\n"), []byte("KEY\n")
-		if err := store.PutClusterTLS(cert, key, "hv1"); err != nil {
-			t.Fatal(err)
-		}
+		Expect(store.PutClusterTLS(cert, key, "hv1")).To(Succeed())
 		tls, err := store.GetClusterTLS()
-		if err != nil || tls.CertPEM != "CERT\n" || tls.KeyPEM != "KEY\n" || tls.UpdatedBy != "hv1" {
-			t.Fatalf("GetClusterTLS() = %+v, %v", tls, err)
-		}
-		if tls.CertSHA256 != db.SHA256Hex(cert) || tls.KeySHA256 != db.SHA256Hex(key) {
-			t.Errorf("SHA-256 mismatch: %+v", tls)
-		}
-		if err := store.DeleteClusterTLS(); err != nil {
-			t.Fatal(err)
-		}
-		if err := store.DeleteClusterTLS(); err != nil {
-			t.Errorf("deleting an absent TLS must not fail: %v", err)
-		}
-		if _, err := store.GetClusterTLS(); !errors.Is(err, db.ErrNotFound) {
-			t.Errorf("after delete: error = %v, want ErrNotFound", err)
-		}
+		Expect(err).NotTo(HaveOccurred())
+		Expect(tls.CertPEM).To(Equal("CERT\n"))
+		Expect(tls.KeyPEM).To(Equal("KEY\n"))
+		Expect(tls.UpdatedBy).To(Equal("hv1"))
+		Expect(tls.CertSHA256).To(Equal(db.SHA256Hex(cert)))
+		Expect(tls.KeySHA256).To(Equal(db.SHA256Hex(key)))
+
+		Expect(store.DeleteClusterTLS()).To(Succeed())
+		Expect(store.DeleteClusterTLS()).To(Succeed(), "削除済みでも、エラーにならない")
+		_, err = store.GetClusterTLS()
+		Expect(err).To(MatchError(db.ErrNotFound))
 	})
 }
 
-func TestFakeStore_ClusterConfigContract(t *testing.T) {
-	runClusterConfigStoreContract(t, &fakeStore{})
-}
+var _ = Describe("ClusterStore の共有設定", func() {
+	Describe("fakeStore", Ordered, func() {
+		var store ClusterStore
 
-// 実際の etcd（docker）で、dbStore が、同じ契約を満たすことを確認する。
-func TestDBStore_ClusterConfigContract(t *testing.T) {
-	if testing.Short() {
-		t.Skip("docker の etcd を使うため、-short では実行しない")
-	}
-	if _, err := exec.LookPath("docker"); err != nil {
-		t.Skip("docker が無い")
-	}
-	const port = "18391"
-	out, err := exec.Command("docker", "run", "-d", "--rm", "-p", port+":2379", "ghcr.io/takara9/etcd:3.6.5").CombinedOutput()
-	if err != nil {
-		t.Skipf("etcd のコンテナを起動できない: %s", strings.TrimSpace(string(out)))
-	}
-	containerID := strings.TrimSpace(string(out))
-	t.Cleanup(func() { _, _ = exec.Command("docker", "stop", containerID).CombinedOutput() })
+		BeforeAll(func() { store = &fakeStore{} })
 
-	var store ClusterStore
-	deadline := time.Now().Add(40 * time.Second)
-	for {
-		store, err = openDBStore(fmt.Sprintf("http://127.0.0.1:%s", port))
-		if err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("etcd に接続できない: %v", err)
-		}
-		time.Sleep(time.Second)
-	}
-	t.Cleanup(func() { _ = store.Close() })
+		itBehavesLikeAClusterConfigStore(func() ClusterStore { return store })
+	})
 
-	runClusterConfigStoreContract(t, store)
-}
+	// 実際の etcd（docker）で、dbStore が、同じ契約を満たすことを確認する。
+	Describe("dbStore（実際の etcd）", Ordered, func() {
+		const port = "18391"
+		var (
+			store       ClusterStore
+			containerID string
+		)
+
+		BeforeAll(func(ctx SpecContext) {
+			if _, err := exec.LookPath("docker"); err != nil {
+				Skip("docker が無い")
+			}
+			out, err := exec.Command("docker", "run", "-d", "--rm", "-p", port+":2379", "ghcr.io/takara9/etcd:3.6.5").CombinedOutput()
+			if err != nil {
+				Skip(fmt.Sprintf("etcd のコンテナを起動できない: %s", strings.TrimSpace(string(out))))
+			}
+			containerID = strings.TrimSpace(string(out))
+
+			Eventually(func() error {
+				var openErr error
+				store, openErr = openDBStore(fmt.Sprintf("http://127.0.0.1:%s", port))
+				return openErr
+			}).WithTimeout(40 * time.Second).WithPolling(time.Second).Should(Succeed())
+		}, NodeTimeout(60*time.Second))
+
+		AfterAll(func(ctx SpecContext) {
+			if store != nil {
+				_ = store.Close()
+			}
+			if containerID != "" {
+				_, _ = exec.Command("docker", "stop", containerID).CombinedOutput()
+			}
+		}, NodeTimeout(30*time.Second))
+
+		itBehavesLikeAClusterConfigStore(func() ClusterStore { return store })
+	})
+})
