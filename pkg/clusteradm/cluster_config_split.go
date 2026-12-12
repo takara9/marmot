@@ -80,7 +80,6 @@ func SplitMarmotdConfig(data []byte) (*SplitResult, error) {
 			nodeValues[key] = raw
 			if len(names) > 0 {
 				result.Shared.Shared[key] = mustMarshal(names)
-				result.MovedKeys = append(result.MovedKeys, key)
 			}
 		case inSet(nodeKeys, key):
 			nodeOrder = append(nodeOrder, key)
