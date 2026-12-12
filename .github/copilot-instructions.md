@@ -71,6 +71,8 @@
 ## 技術スタック（参考）
 
 - 言語: Go
+- テストフレームワーク: Ginkgo / Gomega
+- linters: staticcheck
 - HTTP サーバー: Echo
 - データストア: etcd
 - 仮想化: libvirt / QEMU
