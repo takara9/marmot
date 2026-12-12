@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/takara9/marmot/api"
 	"github.com/takara9/marmot/pkg/db"
+	"github.com/takara9/marmot/pkg/marmotd"
 	etcd "go.etcd.io/etcd/client/v3"
 )
 
@@ -123,6 +124,8 @@ func (a AllocatedIP) String() string {
 type Env struct {
 	ConfigPath string
 	DropInPath string
+	// 共有設定のキャッシュの保存先
+	CachePath string
 
 	IsRoot        func() bool
 	InterfaceIPv4 func(name string) (string, error)
@@ -150,6 +153,7 @@ func DefaultEnv() *Env {
 	return &Env{
 		ConfigPath:      DefaultConfigPath,
 		DropInPath:      DefaultDropInPath,
+		CachePath:       marmotd.DefaultClusterConfigCachePath,
 		IsRoot:          func() bool { return os.Geteuid() == 0 },
 		InterfaceIPv4:   interfaceIPv4,
 		InterfaceMTU:    interfaceMTU,
