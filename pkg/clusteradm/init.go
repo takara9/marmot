@@ -1,6 +1,7 @@
 package clusteradm
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -413,14 +414,48 @@ func installSharedConfig(env *Env, url string, plan *sharedConfigPlan, undos *[]
 		}
 	}
 	if plan.tls != nil {
+		undoTLS := removeFromEtcd(func(s ClusterStore) error { return s.DeleteClusterTLS() })
 		if err := store.PutClusterTLS(plan.tls.cert, plan.tls.key, by); err != nil {
+			// コミット後に応答を返せない場合があるため、保存されていれば取り消せるようにする
+			if tlsStored(store, plan.tls) {
+				*undos = append(*undos, undoTLS)
+			}
 			return fmt.Errorf("TLS を保存できません: %w", err)
 		}
-		*undos = append(*undos, removeFromEtcd(func(s ClusterStore) error { return s.DeleteClusterTLS() }))
+		*undos = append(*undos, undoTLS)
 	}
+	// 既存の共有設定は、削除の対象にしない
+	_, _, getErr := store.GetClusterConfig()
+	existed := getErr == nil
+	undoConfig := removeFromEtcd(func(s ClusterStore) error { return s.DeleteClusterConfig() })
 	if err := store.PutClusterConfig(plan.sharedJSON, by, 0); err != nil {
+		if !existed && configStored(store, plan.sharedJSON) {
+			*undos = append(*undos, undoConfig)
+		}
 		return fmt.Errorf("共有設定を保存できません: %w", err)
 	}
-	*undos = append(*undos, removeFromEtcd(func(s ClusterStore) error { return s.DeleteClusterConfig() }))
+	*undos = append(*undos, undoConfig)
 	return nil
+}
+
+// tlsStored は、etcd に保存済みの TLS が、書き込もうとした内容と一致するかを返す。
+func tlsStored(store ClusterStore, tls *tlsMaterial) bool {
+	got, err := store.GetClusterTLS()
+	if err != nil || got == nil {
+		return false
+	}
+	return got.CertPEM == string(tls.cert) && got.KeyPEM == string(tls.key)
+}
+
+// configStored は、etcd に保存済みの共有設定が、書き込もうとした内容と一致するかを返す。
+func configStored(store ClusterStore, want json.RawMessage) bool {
+	got, _, err := store.GetClusterConfig()
+	if err != nil || got == nil {
+		return false
+	}
+	var a, b bytes.Buffer
+	if json.Compact(&a, got.Config) != nil || json.Compact(&b, want) != nil {
+		return false
+	}
+	return bytes.Equal(a.Bytes(), b.Bytes())
 }

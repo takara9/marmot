@@ -85,8 +85,11 @@ type fakeStore struct {
 	clusterConfig    *db.ClusterConfigRecord
 	clusterConfigRev int64
 	clusterConfigErr error
-	nodeOverrides    map[string]json.RawMessage
-	clusterTLS       *db.ClusterTLS
+	// 保存した後に、応答を返せずエラーとなる状況を再現する
+	configPutAckErr error
+	tlsPutAckErr    error
+	nodeOverrides   map[string]json.RawMessage
+	clusterTLS      *db.ClusterTLS
 	// 書き込みの順序を、検証するための記録
 	configWrites []string
 }
@@ -111,7 +114,7 @@ func (s *fakeStore) PutClusterConfig(config json.RawMessage, updatedBy string, e
 	s.clusterConfig = &db.ClusterConfigRecord{Config: config, UpdatedAt: time.Unix(1_700_000_000, 0).UTC(), UpdatedBy: updatedBy}
 	s.clusterConfigRev++
 	s.configWrites = append(s.configWrites, "config")
-	return nil
+	return s.configPutAckErr
 }
 
 func (s *fakeStore) DeleteClusterConfig() error {
@@ -157,7 +160,7 @@ func (s *fakeStore) PutClusterTLS(certPEM, keyPEM []byte, updatedBy string) erro
 		CertSHA256: db.SHA256Hex(certPEM), KeySHA256: db.SHA256Hex(keyPEM), UpdatedBy: updatedBy,
 	}
 	s.configWrites = append(s.configWrites, "put-tls")
-	return nil
+	return s.tlsPutAckErr
 }
 
 func (s *fakeStore) LockClusterConfig() (func(), error) { return func() {}, nil }
@@ -944,6 +947,42 @@ func TestInitRollsBackWhenSharedConfigCannotBeStored(t *testing.T) {
 	}
 	if _, err := os.Stat(f.env.DropInPath); !os.IsNotExist(err) {
 		t.Error("the etcd drop-in must be rolled back")
+	}
+}
+
+// etcd が保存した後に応答を返せずエラーとなっても、保存した内容は取り消す
+func TestInitRollsBackWhenStoreErrorsAfterCommit(t *testing.T) {
+	for name, fail := range map[string]func(f *fixture){
+		"shared config": func(f *fixture) { f.store.configPutAckErr = errors.New("timeout") },
+		"tls":           func(f *fixture) { f.store.tlsPutAckErr = errors.New("timeout") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newInitFixture(t)
+			certPath, keyPath := filepath.Join(f.dir, "marmot.crt"), filepath.Join(f.dir, "marmot.key")
+			_ = os.WriteFile(certPath, []byte(syncCert), 0o600)
+			_ = os.WriteFile(keyPath, []byte(syncKey), 0o600)
+			cfg := strings.Replace(initTestConfig, `"domain"`, `"tls_cert_file": "`+certPath+`", "tls_key_file": "`+keyPath+`", "domain"`, 1)
+			_ = os.WriteFile(f.env.ConfigPath, []byte(cfg), 0o600)
+			fail(f)
+			if err := Init(context.Background(), f.env, InitOptions{}, &bytes.Buffer{}); err == nil {
+				t.Fatal("expected error")
+			}
+			if f.store.clusterConfig != nil || f.store.clusterTLS != nil {
+				t.Errorf("etcd must be rolled back: config=%v tls=%v", f.store.clusterConfig, f.store.clusterTLS != nil)
+			}
+		})
+	}
+}
+
+func TestInitDoesNotDeleteExistingSharedConfigOnWriteError(t *testing.T) {
+	f := newInitFixture(t)
+	f.store.clusterConfig = &db.ClusterConfigRecord{Config: json.RawMessage(`{"domain":"other"}`)}
+	f.store.clusterConfigRev = 1
+	if err := Init(context.Background(), f.env, InitOptions{}, &bytes.Buffer{}); err == nil {
+		t.Fatal("expected error")
+	}
+	if f.store.clusterConfig == nil {
+		t.Error("an existing shared config must not be deleted")
 	}
 }
 
