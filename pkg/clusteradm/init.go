@@ -2,10 +2,13 @@ package clusteradm
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -156,12 +159,21 @@ func Init(ctx context.Context, env *Env, opts InitOptions, out io.Writer) error 
 	}
 	newURL := etcdURL(etcdIP)
 
+	// 共有項目を、marmotd.json から取り出して、検証する。必須項目の欠落や、TLS ファイルの読み込みの失敗は、
+	// etcd の再起動などの変更を始める前に、検出する
+	shared, err := prepareSharedConfig(env, newURL)
+	if err != nil {
+		return err
+	}
+
 	summary := fmt.Sprintf(`以下の変更を行います。
   %s: DAEMON_ARGS で etcd を %s へ公開
-  %s: etcd_url=%s, default_underlay_interface=%s
-  etcd 内: クラスタ情報（CLUSTER-ID, マスター=%s）を保存
+  %s: 共有項目（%d 項目）を取り除き、etcd_url=%s, default_underlay_interface=%s とする（元のファイルは %s.bak へ退避）
+  %s: 共有項目を書き出す（元のファイルがあれば、%s.<日時>.bak へ退避）
+  etcd 内: 共有設定%s、クラスタ情報（CLUSTER-ID, マスター=%s）を保存
   %s と %s を再起動します（API が一時的に利用できなくなります。稼働中の VM は停止しません）
-`, env.DropInPath, newURL, env.ConfigPath, newURL, iface, cfg.NodeName, EtcdUnit, MarmotUnit)
+`, env.DropInPath, newURL, env.ConfigPath, len(shared.split.MovedKeys), newURL, iface, env.ConfigPath,
+		clusterConfigPathFor(env), clusterConfigPathFor(env), tlsSummary(shared), cfg.NodeName, EtcdUnit, MarmotUnit)
 	if conflicts := conflictingEtcdEnv(env); len(conflicts) > 0 {
 		summary += fmt.Sprintf(`注意: %s に次の環境変数が設定されています。
   %s
@@ -226,16 +238,17 @@ func Init(ctx context.Context, env *Env, opts InitOptions, out io.Writer) error 
 		return rollback(err)
 	}
 
-	// 3. marmotd.json の更新
+	// 3. 共有設定の投入（etcd は、新しい URL で起動済み）
+	if err := installSharedConfig(env, newURL, shared, &undos, out); err != nil {
+		return rollback(err)
+	}
+
+	// 3'. marmotd.json の更新（共有項目を取り除き、ノード固有の項目だけにする）
 	cfgBackup, err := backupFile(env.ConfigPath)
 	if err != nil {
 		return rollback(err)
 	}
-	data, err := os.ReadFile(env.ConfigPath)
-	if err != nil {
-		return rollback(err)
-	}
-	updated, err := updateJSONStrings(data, map[string]string{
+	updated, err := updateJSONStrings(shared.split.Node, map[string]string{
 		"etcd_url":                   newURL,
 		"default_underlay_interface": iface,
 	})
@@ -280,5 +293,131 @@ func Init(ctx context.Context, env *Env, opts InitOptions, out io.Writer) error 
 	// 6. 結果表示
 	_, _ = fmt.Fprintf(out, "CLUSTER-ID: %s\netcd: %s\n他のノードで次のコマンドを実行してください:\n  maadm cluster join %s --master-node %s --underlay-interface %s\n",
 		clusterID, newURL, clusterID, etcdIP, iface)
+	return nil
+}
+
+// sharedConfigPlan は、init が etcd へ投入する、共有設定の準備結果。
+type sharedConfigPlan struct {
+	split *SplitResult
+	// 検証済みの、cluster-config.json の内容（etcd_url は、公開 URL）
+	file *ClusterConfigFile
+	// etcd に保存する、共有設定の JSON（tls_* は、各ノードの書き出し先に書き換え済み）
+	sharedJSON json.RawMessage
+	// 元のパスのファイルから読んだ TLS。tls_* が無ければ nil
+	tls *tlsMaterial
+}
+
+func tlsSummary(p *sharedConfigPlan) string {
+	if p.tls != nil {
+		return "、TLS の証明書と秘密鍵"
+	}
+	return ""
+}
+
+// clusterConfigPathFor は、cluster-config.json のパスを返す。marmotd.json と同じディレクトリに置く
+// （既定は /etc/marmot/cluster-config.json）。
+func clusterConfigPathFor(env *Env) string {
+	if env.ConfigPath == DefaultConfigPath {
+		return DefaultClusterConfigPath
+	}
+	return filepath.Join(filepath.Dir(env.ConfigPath), "cluster-config.json")
+}
+
+// prepareSharedConfig は、marmotd.json の共有項目を取り出し、push と同じ検証を行う。
+// etcd や、ファイルへの書き込みは行わない。
+func prepareSharedConfig(env *Env, publishedURL string) (*sharedConfigPlan, error) {
+	data, err := os.ReadFile(env.ConfigPath)
+	if err != nil {
+		return nil, fmt.Errorf("%s を読めません: %w", env.ConfigPath, err)
+	}
+	split, err := SplitMarmotdConfig(data)
+	if err != nil {
+		return nil, fmt.Errorf("%s を解析できません: %w", env.ConfigPath, err)
+	}
+	if len(split.Unclassified) > 0 {
+		return nil, fmt.Errorf("%s に、認識できないキーがあります（%s）。タイプミスか、このバージョンの marmotd が対応していないキーです。取り除くか、修正してください", env.ConfigPath, strings.Join(split.Unclassified, ", "))
+	}
+
+	file := split.Shared
+	file.Shared[etcdURLKey] = mustMarshal(publishedURL)
+	if err := file.Validate(); err != nil {
+		return nil, fmt.Errorf("%s の共有項目が、クラスタの共有設定として不正です（クラスタには、これらの項目が必要です）: %w", env.ConfigPath, err)
+	}
+	tls, err := readTLSMaterial(file.Shared)
+	if err != nil {
+		return nil, err
+	}
+	sharedJSON, err := sharedForEtcd(file.Shared, tls)
+	if err != nil {
+		return nil, err
+	}
+	return &sharedConfigPlan{split: split, file: file, sharedJSON: sharedJSON, tls: tls}, nil
+}
+
+// installSharedConfig は、cluster-config.json を書き出し、共有設定と TLS を etcd へ投入する。
+// 実行済みの変更を取り消す関数を、undos へ追加する。
+func installSharedConfig(env *Env, url string, plan *sharedConfigPlan, undos *[]func() error, out io.Writer) error {
+	path := clusterConfigPathFor(env)
+
+	// 既存の cluster-config.json（クラスタを作り直す場面で、残っているもの）は、タイムスタンプ付きの .bak へ退避する
+	if _, err := os.Stat(path); err == nil {
+		bak := fmt.Sprintf("%s.%s.bak", path, env.Now().Format("20060102150405"))
+		if err := os.Rename(path, bak); err != nil {
+			return fmt.Errorf("既存の %s を退避できません: %w", path, err)
+		}
+		_, _ = fmt.Fprintf(out, "既存の %s を %s へ退避しました。\n", path, bak)
+		*undos = append(*undos, func() error { return os.Rename(bak, path) })
+	}
+	data, err := plan.file.Marshal()
+	if err != nil {
+		return err
+	}
+	if err := writeFileAtomic(path, data, 0o600); err != nil {
+		return fmt.Errorf("%s を書き出せません: %w", path, err)
+	}
+	*undos = append(*undos, func() error {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	})
+
+	store, err := env.OpenStore(url)
+	if err != nil {
+		return fmt.Errorf("etcd (%s) へ接続できません: %w", url, err)
+	}
+	defer func() { _ = store.Close() }()
+
+	by := "maadm"
+	if cfg, err := readNodeConfig(env.ConfigPath); err == nil && strings.TrimSpace(cfg.NodeName) != "" {
+		by = cfg.NodeName
+	}
+	// ロールバックは、新しい接続で、投入済みのものを削除する。順序は、投入の逆（共有設定、TLS）
+	removeFromEtcd := func(deletes ...func(ClusterStore) error) func() error {
+		return func() error {
+			s, err := env.OpenStore(url)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = s.Close() }()
+			var errs []error
+			for _, del := range deletes {
+				if err := del(s); err != nil {
+					errs = append(errs, err)
+				}
+			}
+			return errors.Join(errs...)
+		}
+	}
+	if plan.tls != nil {
+		if err := store.PutClusterTLS(plan.tls.cert, plan.tls.key, by); err != nil {
+			return fmt.Errorf("TLS を保存できません: %w", err)
+		}
+		*undos = append(*undos, removeFromEtcd(func(s ClusterStore) error { return s.DeleteClusterTLS() }))
+	}
+	if err := store.PutClusterConfig(plan.sharedJSON, by, 0); err != nil {
+		return fmt.Errorf("共有設定を保存できません: %w", err)
+	}
+	*undos = append(*undos, removeFromEtcd(func(s ClusterStore) error { return s.DeleteClusterConfig() }))
 	return nil
 }

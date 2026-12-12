@@ -84,6 +84,8 @@ type ClusterStore interface {
 	// 一致しなければ db.ErrUpdateConflict を返す
 	GetClusterConfig() (*db.ClusterConfigRecord, int64, error)
 	PutClusterConfig(config json.RawMessage, updatedBy string, expectedRev int64) error
+	// 共有設定を削除する（init のロールバック用）。登録されていなくても、エラーにしない
+	DeleteClusterConfig() error
 	// ノードごとの上書き。ListNodeOverrides は、ノード名をキーにして返す（1 件も無ければ空のマップ）
 	ListNodeOverrides() (map[string]json.RawMessage, error)
 	PutNodeOverrides(node string, overrides json.RawMessage) error
@@ -289,6 +291,8 @@ func (s *dbStore) LockClusterConfig() (func(), error) {
 func (s *dbStore) PutClusterConfig(config json.RawMessage, updatedBy string, expectedRev int64) error {
 	return s.d.PutClusterConfig(config, updatedBy, expectedRev)
 }
+
+func (s *dbStore) DeleteClusterConfig() error { return s.d.DeleteClusterConfig() }
 
 func (s *dbStore) ListNodeOverrides() (map[string]json.RawMessage, error) {
 	return s.d.ListNodeOverrides()

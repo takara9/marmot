@@ -54,6 +54,21 @@ func runClusterConfigStoreContract(t *testing.T, store ClusterStore) {
 		}
 	})
 
+	t.Run("共有設定を削除すると、未登録に戻り、削除済みでもエラーにならず、再作成できる", func(t *testing.T) {
+		if err := store.DeleteClusterConfig(); err != nil {
+			t.Fatalf("DeleteClusterConfig() error = %v", err)
+		}
+		if _, _, err := store.GetClusterConfig(); !errors.Is(err, db.ErrNotFound) {
+			t.Fatalf("after delete: error = %v, want ErrNotFound", err)
+		}
+		if err := store.DeleteClusterConfig(); err != nil {
+			t.Errorf("deleting an absent config must not fail: %v", err)
+		}
+		if err := store.PutClusterConfig(json.RawMessage(`{"domain":"again"}`), "hv1", 0); err != nil {
+			t.Errorf("a deleted config must be creatable again with expectedRev=0: %v", err)
+		}
+	})
+
 	t.Run("node_overrides は、保存、一覧、削除ができる", func(t *testing.T) {
 		if all, err := store.ListNodeOverrides(); err != nil || len(all) != 0 {
 			t.Fatalf("ListNodeOverrides() = %v, %v, want empty", all, err)
