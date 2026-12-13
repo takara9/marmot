@@ -2,6 +2,7 @@ package marmotd
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -55,8 +56,8 @@ func TestClusterConfigReloader_ReloadOnceKeepsConfigWhenEtcdIsUnreachable(t *tes
 	}
 
 	plan, err := r.ReloadOnce()
-	if err != nil || plan != nil {
-		t.Fatalf("plan = %+v, err = %v; want no change", plan, err)
+	if !errors.Is(err, errClusterConfigUnreadable) || plan != nil {
+		t.Fatalf("plan = %+v, err = %v; want errClusterConfigUnreadable", plan, err)
 	}
 	if got := CurrentConfig().ImageResizeTimeoutSeconds; got == 9999 || got == 4321 {
 		t.Errorf("the running config must be kept, got %d", got)

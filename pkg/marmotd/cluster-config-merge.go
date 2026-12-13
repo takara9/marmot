@@ -377,13 +377,14 @@ func ResolveClusterConfig(src ClusterConfigSource, local *MarmotdConfig, localRa
 	if errors.Is(readErr, errStoredConfigInvalid) {
 		return nil, readErr
 	}
+	readErr = fmt.Errorf("%w: %w", errClusterConfigUnreadable, readErr)
 	slog.Warn("failed to read the cluster config from etcd; trying the cache", "err", readErr)
 	if cachePath == "" {
 		return nil, fmt.Errorf("cannot read the cluster config from etcd and no cache is configured: %w", readErr)
 	}
 	cache, err := ReadClusterConfigCache(cachePath, local.NodeName)
 	if err != nil {
-		return nil, fmt.Errorf("cannot read the cluster config from etcd (%v) and the cache is unusable: %w", readErr, err)
+		return nil, fmt.Errorf("cannot read the cluster config from etcd and the cache is unusable (%w): %w", readErr, err)
 	}
 	result, err := ApplyClusterConfig(local, nodeStorageClasses, cache.Shared, cache.Overrides)
 	if err != nil {
