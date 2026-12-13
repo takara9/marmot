@@ -97,7 +97,9 @@ type fakeStore struct {
 	configPutAckErr error
 	tlsPutAckErr    error
 	nodeOverrides   map[string]json.RawMessage
-	clusterTLS      *db.ClusterTLS
+	// 設定すると、DeleteNodeOverrides がこのエラーを返す
+	deleteOverridesErr error
+	clusterTLS         *db.ClusterTLS
 	// 書き込みの順序を、検証するための記録
 	configWrites []string
 }
@@ -150,6 +152,9 @@ func (s *fakeStore) PutNodeOverrides(node string, overrides json.RawMessage) err
 }
 
 func (s *fakeStore) DeleteNodeOverrides(node string) error {
+	if s.deleteOverridesErr != nil {
+		return s.deleteOverridesErr
+	}
 	delete(s.nodeOverrides, node)
 	s.configWrites = append(s.configWrites, "delete-overrides:"+node)
 	return nil

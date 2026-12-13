@@ -3,6 +3,7 @@ package clusteradm
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -422,5 +423,28 @@ func TestLeaveRemovesLocalFollowerNetworks(t *testing.T) {
 	}
 	if strings.Contains(runs, "ovn-nbctl") {
 		t.Fatalf("shared OVN logical switch must not be deleted: %v", f.runs)
+	}
+}
+
+func TestLeaveDeletesOwnNodeOverridesAndCache(t *testing.T) {
+	f := newLeaveFixture(t)
+	f.master.nodeOverrides = map[string]json.RawMessage{
+		testNodeName: json.RawMessage(`{"overlay_mtu":1400}`),
+		"other":      json.RawMessage(`{"overlay_mtu":1300}`),
+	}
+	if err := os.WriteFile(f.env.CachePath, []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Leave(context.Background(), f.env, f.opts(), &bytes.Buffer{}); err != nil {
+		t.Fatalf("Leave() error = %v", err)
+	}
+	if _, ok := f.master.nodeOverrides[testNodeName]; ok {
+		t.Error("the node's node_overrides must be deleted")
+	}
+	if _, ok := f.master.nodeOverrides["other"]; !ok {
+		t.Error("other nodes' node_overrides must be kept")
+	}
+	if _, err := os.Stat(f.env.CachePath); !os.IsNotExist(err) {
+		t.Errorf("the cache must be removed: %v", err)
 	}
 }

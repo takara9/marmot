@@ -372,6 +372,9 @@ func Leave(ctx context.Context, env *Env, opts LeaveOptions, out io.Writer) erro
 			if err := store.DeleteHostStatus(cfg.NodeName); err != nil {
 				return fmt.Errorf("クラスタ上のノード情報の削除に失敗しました: %w", err)
 			}
+			if err := store.DeleteNodeOverrides(cfg.NodeName); err != nil {
+				return fmt.Errorf("クラスタ上のノードの node_overrides の削除に失敗しました: %w", err)
+			}
 		}
 	} else {
 		currentURL := cfg.EtcdURL
@@ -471,6 +474,9 @@ func Leave(ctx context.Context, env *Env, opts LeaveOptions, out io.Writer) erro
 		if err := store.DeleteHostStatus(cfg.NodeName); err != nil {
 			return fmt.Errorf("クラスタ上のノード情報の削除に失敗しました。VM は削除済みです。再実行すると、この手順から続行します: %w", err)
 		}
+		if err := store.DeleteNodeOverrides(cfg.NodeName); err != nil {
+			return fmt.Errorf("クラスタ上のノードの node_overrides の削除に失敗しました。VM は削除済みです。再実行すると、この手順から続行します: %w", err)
+		}
 	}
 
 	// 手順3まで完了すると、ロールバックはしない。失敗したら、再実行で続行する
@@ -505,6 +511,10 @@ func Leave(ctx context.Context, env *Env, opts LeaveOptions, out io.Writer) erro
 	}
 	if err := writeFileAtomic(env.ConfigPath, updated, cfgMode); err != nil {
 		return incomplete("手順4（設定の書き込み）", err)
+	}
+	// 共有設定のキャッシュは、クラスタのメンバーだけが使う
+	if err := os.Remove(env.CachePath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return incomplete("手順4（共有設定のキャッシュの削除）", err)
 	}
 	if err := env.Systemctl("enable", "--now", EtcdUnit); err != nil {
 		return incomplete("手順4（ローカル etcd の起動）", err)

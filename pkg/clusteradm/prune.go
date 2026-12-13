@@ -121,7 +121,7 @@ func Prune(ctx context.Context, env *Env, opts PruneOptions, out io.Writer) erro
 	if err != nil {
 		return err
 	}
-	if host == nil && len(target.networks) == 0 {
+	if host == nil && len(target.networks) == 0 && !target.hasOverrides {
 		_, _ = fmt.Fprintf(out, "ノード %s に関する情報は、クラスタに残っていません。\n", nodeName)
 		return nil
 	}
@@ -134,6 +134,8 @@ type pruneNodeInfo struct {
 	host     *api.HostStatus
 	networks []api.VirtualNetwork
 	servers  []ServerRef
+	// node_overrides が残っているか
+	hasOverrides bool
 }
 
 func loadPruneNodeInfo(store ClusterStore, nodeName string, host *api.HostStatus) (pruneNodeInfo, error) {
@@ -145,7 +147,12 @@ func loadPruneNodeInfo(store ClusterStore, nodeName string, host *api.HostStatus
 	if err != nil {
 		return pruneNodeInfo{}, fmt.Errorf("ノード %s の VM 一覧を取得できません: %w", nodeName, err)
 	}
-	return pruneNodeInfo{node: nodeName, host: host, networks: networks, servers: servers}, nil
+	overrides, err := store.ListNodeOverrides()
+	if err != nil {
+		return pruneNodeInfo{}, fmt.Errorf("ノード %s の node_overrides を取得できません: %w", nodeName, err)
+	}
+	_, hasOverrides := overrides[nodeName]
+	return pruneNodeInfo{node: nodeName, host: host, networks: networks, servers: servers, hasOverrides: hasOverrides}, nil
 }
 
 func (t pruneNodeInfo) summary(store ClusterStore) (string, error) {
@@ -164,6 +171,9 @@ func (t pruneNodeInfo) summary(store ClusterStore) (string, error) {
 	}
 	if t.host != nil {
 		summary += "  ホスト情報（/marmot/hoststatus）を削除\n"
+	}
+	if t.hasOverrides {
+		summary += "  node_overrides を削除\n"
 	}
 	if len(t.servers) > 0 {
 		summary += fmt.Sprintf("  警告: このノードに割り当てられた VM（%d 台）は、削除しません: %s\n", len(t.servers), serverNames(t.servers))
@@ -258,6 +268,9 @@ func (e *Env) pruneNode(store ClusterStore, t pruneNodeInfo, out io.Writer) erro
 	}
 	if err := store.DeleteHostStatus(t.node); err != nil {
 		return fmt.Errorf("ノード %s の情報の削除に失敗しました。再実行してください: %w", t.node, err)
+	}
+	if err := store.DeleteNodeOverrides(t.node); err != nil {
+		return fmt.Errorf("ノード %s の node_overrides の削除に失敗しました。再実行してください: %w", t.node, err)
 	}
 	e.pruneChassis(t.node, out)
 
