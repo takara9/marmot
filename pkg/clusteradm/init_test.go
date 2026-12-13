@@ -112,7 +112,7 @@ var _ = Describe("maadm cluster init", func() {
 			Expect(json.Unmarshal([]byte(f.config(GinkgoT())), &got)).To(Succeed())
 			Expect(json.Unmarshal([]byte(initTestConfig), &orig)).To(Succeed())
 
-			keptKeys := []string{"node_name", "os_volume_group", "data_volume_group", "iscsi_server", "storage_classes"}
+			keptKeys := []string{"node_name", "dns_listen_addr", "os_volume_group", "data_volume_group", "iscsi_server", "storage_classes"}
 			for _, k := range keptKeys {
 				gotValue, _ := json.Marshal(got[k])
 				origValue, _ := json.Marshal(orig[k])
@@ -124,7 +124,7 @@ var _ = Describe("maadm cluster init", func() {
 			Expect(classes).To(Equal([]map[string]string{{"name": "fast", "volume_group": "vg-fast"}}),
 				"storage_classes は、ノード側に volume_group を保つこと")
 
-			removedKeys := []string{"domain", "dns_listen_addr", "os_images", "storage_classes_enabled",
+			removedKeys := []string{"domain", "os_images", "storage_classes_enabled",
 				"host-bridge-ip-net-addr", "host-bridge-ip-addr-start", "host-bridge-ip-addr-end", "host-bridge-default"}
 			for _, k := range removedKeys {
 				Expect(got).NotTo(HaveKey(k), "共有のキー %q は、marmotd.json から取り除かれること", k)

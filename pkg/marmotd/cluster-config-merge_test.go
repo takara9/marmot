@@ -99,18 +99,41 @@ func TestApplyClusterConfig_SharedValuesReplaceLocalAndKeepNodeValues(t *testing
 }
 
 func TestApplyClusterConfig_NodeOverridesTakePrecedenceOverShared(t *testing.T) {
-	shared := `{"dns_listen_addr":"192.168.1.8:53","dns_upstream":"8.8.8.8:53"}`
-	overrides := `{"dns_listen_addr":"0.0.0.0:53"}`
+	shared := `{"domain":"labo.local","dns_upstream":"8.8.8.8:53"}`
+	overrides := `{"domain":"override.local"}`
 
 	result, err := ApplyClusterConfig(clusterNodeConfig(), nil, json.RawMessage(shared), json.RawMessage(overrides))
 	if err != nil {
 		t.Fatalf("ApplyClusterConfig() error = %v", err)
 	}
-	if got := result.Config.DNSListenAddr; got != "0.0.0.0:53" {
-		t.Errorf("DNSListenAddr = %q, want the node override", got)
+	if got := result.Config.Domain; got != "override.local" {
+		t.Errorf("Domain = %q, want the node override", got)
 	}
 	if got := result.Config.DNSUpstream; got != "8.8.8.8:53" {
 		t.Errorf("DNSUpstream = %q, want the shared value", got)
+	}
+}
+
+func TestApplyClusterConfig_IgnoresDNSListenAddrFromClusterWithWarnings(t *testing.T) {
+	local := clusterNodeConfig()
+	local.DNSListenAddr = "10.0.0.5:53"
+	shared := `{"domain":"labo.local","dns_listen_addr":"192.168.1.8:53"}`
+	overrides := `{"dns_listen_addr":"0.0.0.0:53"}`
+
+	result, err := ApplyClusterConfig(local, nil, json.RawMessage(shared), json.RawMessage(overrides))
+	if err != nil {
+		t.Fatalf("ApplyClusterConfig() error = %v", err)
+	}
+	if got := result.Config.DNSListenAddr; got != "10.0.0.5:53" {
+		t.Errorf("DNSListenAddr = %q, want the node's own value", got)
+	}
+	if len(result.Warnings) != 2 {
+		t.Fatalf("Warnings = %v, want one for the shared config and one for node_overrides", result.Warnings)
+	}
+	for _, w := range result.Warnings {
+		if !strings.Contains(w, "dns_listen_addr") {
+			t.Errorf("warning %q does not name dns_listen_addr", w)
+		}
 	}
 }
 
@@ -304,15 +327,15 @@ func TestResolveClusterConfig_ClusterWithoutSharedConfigKeepsLocal(t *testing.T)
 
 func TestResolveClusterConfig_AppliesEtcdAndWritesCache(t *testing.T) {
 	cachePath := filepath.Join(t.TempDir(), "sub", "cache.json")
-	src := enabledClusterSource(`{"domain":"labo.local","dns_listen_addr":"192.168.1.8:53"}`, `{"dns_listen_addr":"0.0.0.0:53"}`)
+	src := enabledClusterSource(`{"domain":"labo.local","dns_upstream":"1.1.1.1:53"}`, `{"dns_upstream":"0.0.0.0:53"}`)
 	localRaw := `{"node_name":"hv2","etcd_url":"http://10.1.0.13:2379","domain":"stale","storage_classes":[]}`
 
 	result, err := ResolveClusterConfig(src, clusterNodeConfig(), []byte(localRaw), cachePath)
 	if err != nil {
 		t.Fatalf("ResolveClusterConfig() error = %v", err)
 	}
-	if result.Source != ClusterConfigSourceEtcd || result.Config.Domain != "labo.local" || result.Config.DNSListenAddr != "0.0.0.0:53" {
-		t.Errorf("source=%q domain=%q dns=%q", result.Source, result.Config.Domain, result.Config.DNSListenAddr)
+	if result.Source != ClusterConfigSourceEtcd || result.Config.Domain != "labo.local" || result.Config.DNSUpstream != "0.0.0.0:53" {
+		t.Errorf("source=%q domain=%q upstream=%q", result.Source, result.Config.Domain, result.Config.DNSUpstream)
 	}
 	if len(result.Warnings) != 1 || !strings.Contains(result.Warnings[0], "domain") {
 		t.Errorf("Warnings = %v, want the ignored local key warning", result.Warnings)

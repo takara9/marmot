@@ -31,6 +31,10 @@ const (
 // 後方互換のために、marmotd.json が受け付ける旧キー。共有設定でも受け付ける。
 var legacyClusterConfigKeys = []string{"dns_upstream_allow_cidrs", "dns_client_allow_ciders"}
 
+// 以前は共有項目だったが、ノード固有の項目へ移したキー。旧クラスタの共有設定と node_overrides に残っていても、
+// 起動を妨げないよう受け付け、値は無視して警告する。
+var movedToNodeConfigKeys = []string{"dns_listen_addr"}
+
 // node_overrides で上書きできない共有項目。host-bridge の IP ネットワークは、etcd 上の
 // 1 つのオブジェクトとして管理されるため、ノードごとに異なる範囲で更新すると競合する。
 var nonOverridableClusterConfigKeys = map[string]struct{}{
@@ -233,7 +237,7 @@ func validateSharedConfig(shared json.RawMessage) (map[string]json.RawMessage, [
 	if err != nil {
 		return nil, nil, err
 	}
-	allowedShared := keySet(configJSONKeys(reflect.TypeOf(ClusterConfig{})), legacyClusterConfigKeys, []string{sharedKeyStorageClasses, sharedKeyEtcdURL})
+	allowedShared := keySet(configJSONKeys(reflect.TypeOf(ClusterConfig{})), legacyClusterConfigKeys, movedToNodeConfigKeys, []string{sharedKeyStorageClasses, sharedKeyEtcdURL})
 	if err := validateOverlayKeys("cluster config", sharedObject, allowedShared); err != nil {
 		return nil, nil, err
 	}
@@ -262,7 +266,7 @@ func ApplyClusterConfig(local *MarmotdConfig, nodeStorageClasses []StorageClassE
 		if overridesObject, err = decodeJSONObject("node overrides", overrides); err != nil {
 			return nil, err
 		}
-		allowedOverrides := keySet(clusterKeys, legacyClusterConfigKeys)
+		allowedOverrides := keySet(clusterKeys, legacyClusterConfigKeys, movedToNodeConfigKeys)
 		for key := range nonOverridableClusterConfigKeys {
 			delete(allowedOverrides, key)
 		}
@@ -274,6 +278,18 @@ func ApplyClusterConfig(local *MarmotdConfig, nodeStorageClasses []StorageClassE
 	result := &ClusterConfigResult{Source: ClusterConfigSourceEtcd}
 	cfg := defaultConfig()
 	cfg.NodeConfig = local.NodeConfig
+
+	// ノード固有へ移したキーは、ローカルの値を優先するため、共有設定と node_overrides の値を捨てる
+	for _, key := range movedToNodeConfigKeys {
+		if _, ok := sharedObject[key]; ok {
+			delete(sharedObject, key)
+			result.Warnings = append(result.Warnings, fmt.Sprintf("%s in the cluster config is ignored: it is now a node setting; set it in the node's marmotd.json", key))
+		}
+		if _, ok := overridesObject[key]; ok {
+			delete(overridesObject, key)
+			result.Warnings = append(result.Warnings, fmt.Sprintf("%s in node_overrides is ignored: it is now a node setting; set it in the node's marmotd.json", key))
+		}
+	}
 
 	// 共有項目の参照値で、適用しないキーを除く
 	delete(sharedObject, sharedKeyStorageClasses)

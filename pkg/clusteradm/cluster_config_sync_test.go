@@ -72,11 +72,11 @@ func newSyncFixture(t *testing.T) *syncFixture {
 func (f *syncFixture) writeConfig(t *testing.T, extra map[string]any) {
 	t.Helper()
 	doc := map[string]any{
-		"domain":                    "labo.local",
-		"dns_listen_addr":           "192.168.1.8:53",
-		"host-bridge-ip-net-addr":   "192.168.1.0/24",
-		"host-bridge-ip-addr-start": "192.168.1.170",
-		"host-bridge-ip-addr-end":   "192.168.1.189",
+		"domain":                            "labo.local",
+		"api-advertise-host-bridge-address": "192.168.1.8",
+		"host-bridge-ip-net-addr":           "192.168.1.0/24",
+		"host-bridge-ip-addr-start":         "192.168.1.170",
+		"host-bridge-ip-addr-end":           "192.168.1.189",
 	}
 	for key, value := range extra {
 		if value == nil {
@@ -123,7 +123,7 @@ func (f *syncFixture) storedShared(t *testing.T) map[string]json.RawMessage {
 func TestClusterConfigPush_CreatesSharedConfigAndOverrides(t *testing.T) {
 	f := newSyncFixture(t)
 	f.writeConfig(t, map[string]any{
-		"node_overrides": map[string]any{"hv3": map[string]any{"dns_listen_addr": "0.0.0.0:53"}},
+		"node_overrides": map[string]any{"hv3": map[string]any{"dns_upstream": "0.0.0.0:53"}},
 	})
 
 	out, err := f.push(ClusterConfigPushOptions{})
@@ -137,7 +137,7 @@ func TestClusterConfigPush_CreatesSharedConfigAndOverrides(t *testing.T) {
 	if _, ok := shared["node_overrides"]; ok {
 		t.Error("node_overrides must be stored under its own keys, not in the shared config")
 	}
-	if got := string(f.master.nodeOverrides["hv3"]); got != `{"dns_listen_addr":"0.0.0.0:53"}` {
+	if got := string(f.master.nodeOverrides["hv3"]); got != `{"dns_upstream":"0.0.0.0:53"}` {
 		t.Errorf("stored overrides = %v", f.master.nodeOverrides)
 	}
 	record, _, _ := f.master.GetClusterConfig()
@@ -582,7 +582,7 @@ func TestClusterConfigDiff_DoesNotDependOnKeyOrderOrWhitespace(t *testing.T) {
 	}
 	reordered := `{"host-bridge-default": {"routes": [ {"via": "192.168.1.1", "to": "default"} ], "netmasklen": 24},
   "host-bridge-ip-addr-end": "192.168.1.189", "host-bridge-ip-addr-start": "192.168.1.170",
-  "host-bridge-ip-net-addr": "192.168.1.0/24", "dns_listen_addr": "192.168.1.8:53", "domain": "labo.local"}`
+  "host-bridge-ip-net-addr": "192.168.1.0/24", "api-advertise-host-bridge-address": "192.168.1.8", "domain": "labo.local"}`
 	if err := os.WriteFile(f.file, []byte(reordered), 0o600); err != nil {
 		t.Fatal(err)
 	}

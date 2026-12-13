@@ -19,6 +19,7 @@ var (
 	nodeConfigKeys = []string{
 		"node_name",
 		"etcd_url",
+		"dns_listen_addr",
 		"default_underlay_interface",
 		"os_volume_group",
 		"data_volume_group",
@@ -31,7 +32,6 @@ var (
 		"domain",
 		"api_listen_addr",
 		"api-advertise-host-bridge-address",
-		"dns_listen_addr",
 		"dns_upstream",
 		"dns_client_allow_cidrs",
 		"overlay_mtu",

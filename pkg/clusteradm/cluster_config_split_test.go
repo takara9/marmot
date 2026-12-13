@@ -191,7 +191,7 @@ func TestSplitMarmotdConfig_ValuesAndOrderArePreserved(t *testing.T) {
 		t.Errorf("overlay_mtu = %s", got)
 	}
 	nodeKeys := objectKeys(t, result.Node)
-	if want := []string{"node_name", "etcd_url", "default_underlay_interface", "os_volume_group", "data_volume_group", "iscsi_server", "storage_classes"}; !reflect.DeepEqual(nodeKeys, want) {
+	if want := []string{"node_name", "etcd_url", "dns_listen_addr", "default_underlay_interface", "os_volume_group", "data_volume_group", "iscsi_server", "storage_classes"}; !reflect.DeepEqual(nodeKeys, want) {
 		t.Errorf("node key order = %v, want the file's order %v", nodeKeys, want)
 	}
 	if !strings.HasSuffix(string(result.Node), "\n") {

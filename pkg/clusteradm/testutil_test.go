@@ -317,6 +317,7 @@ func newFixture(t testT) *fixture {
 	f.env = &Env{
 		ConfigPath: cfgPath,
 		DropInPath: filepath.Join(dir, "etcd.service.d", "marmot-cluster.conf"),
+		CachePath:  filepath.Join(dir, "cluster-config.cache.json"),
 		IsRoot:     func() bool { return f.root },
 		InterfaceIPv4: func(name string) (string, error) {
 			if name == "br0" {
