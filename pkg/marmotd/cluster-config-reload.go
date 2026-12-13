@@ -109,7 +109,17 @@ func ReloadRuntimeConfig(next *MarmotdConfig) (*ConfigReloadPlan, error) {
 		return plan, nil
 	}
 	// SetRuntimeConfig は、不正な session_idle_timeout で panic するため、先に検証する
-	plan.Config = normalizeConfig(plan.Config)
+	cfg := *plan.Config
+	cfg.DNSUpstreamAllowCIDRs = append([]string(nil), cfg.DNSUpstreamAllowCIDRs...)
+	cfg.StorageClasses = append([]StorageClassEntry(nil), cfg.StorageClasses...)
+	if cfg.HostBridgeDefault != nil {
+		defaults := *cfg.HostBridgeDefault
+		defaults.Nameservers.Addresses = append([]string(nil), defaults.Nameservers.Addresses...)
+		defaults.Nameservers.Search = append([]string(nil), defaults.Nameservers.Search...)
+		defaults.Routes = append([]HostBridgeRouteConfig(nil), defaults.Routes...)
+		cfg.HostBridgeDefault = &defaults
+	}
+	plan.Config = normalizeConfig(&cfg)
 	if _, err := parseSessionIdleTimeout(plan.Config.SessionIdleTimeout); err != nil {
 		return nil, err
 	}
