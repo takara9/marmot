@@ -180,8 +180,8 @@ func Join(ctx context.Context, env *Env, opts JoinOptions, out io.Writer) error 
 		}
 		configLine = fmt.Sprintf("etcd_url=%s, default_underlay_interface=%s。overlay_mtu は書かず、クラスタの共有設定の値を使う", masterURL, iface)
 		if len(moved) > 0 {
-			configLine += fmt.Sprintf("\n  %s から、共有項目 %d 件を削除し、クラスタの共有設定の値を使う（元の内容は %s.bak へ退避）: %s",
-				env.ConfigPath, len(moved), env.ConfigPath, strings.Join(moved, ", "))
+			configLine += fmt.Sprintf("\n  %s から、共有項目 %d 件を削除し、クラスタの共有設定の値を使う（元の内容は %s.bak と %s.pre-join へ退避）: %s",
+				env.ConfigPath, len(moved), env.ConfigPath, env.ConfigPath, strings.Join(moved, ", "))
 		}
 		diffs, err := HostBridgeDifferences(localRaw, shared)
 		if err != nil {
@@ -323,6 +323,17 @@ func Join(ctx context.Context, env *Env, opts JoinOptions, out io.Writer) error 
 	})
 	if err != nil {
 		return rollback(err)
+	}
+
+	// leave は .bak を上書きするため、join 前の内容は別のファイルにも保存する
+	if cfgBackup.existed {
+		orig, err := os.ReadFile(env.ConfigPath + ".bak")
+		if err == nil {
+			err = writeFileAtomic(env.ConfigPath+".pre-join", orig, cfgBackup.mode)
+		}
+		if err != nil {
+			_, _ = fmt.Fprintf(out, "警告: join 前の設定を %s.pre-join へ保存できませんでした: %v\n", env.ConfigPath, err)
+		}
 	}
 
 	_, _ = fmt.Fprintf(out, "クラスタに編入しました。\nCLUSTER-ID: %s\n", masterInfo.ClusterId)

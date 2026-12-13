@@ -51,7 +51,7 @@ etcdの可用性は、etcdクラスタを構成することで対応を計画し
 
 - `init` は、マスターの `marmotd.json` から共有項目を取り出して、`/etc/marmot/cluster-config.json`（0600）へ書き出し、etcd へ登録します。
   その後、マスターの `marmotd.json` からは共有項目を取り除きます（元のファイルは `marmotd.json.bak` へ退避）。
-- `join` は、参加ノードの `marmotd.json` を、ノード固有の項目と `etcd_url` だけにします（元のファイルは `marmotd.json.bak` へ退避）。共有項目は、クラスタの値が使われます。
+- `join` は、参加ノードの `marmotd.json` を、ノード固有の項目と `etcd_url` だけにします（元のファイルは `marmotd.json.bak` と `marmotd.json.pre-join` へ退避。`leave` は `.bak` を上書きするため、`join` 前の内容は `.pre-join` に残る）。共有項目は、クラスタの値が使われます。
 - 共有設定の変更元は、`cluster-config.json` です。編集して `maadm cluster config push` で etcd へ反映します。marmotd は、`cluster-config.json` を読まず、etcd だけを参照します。
 - 共有設定は、`/var/lib/marmot/cluster-config.cache.json` にキャッシュされます。起動時に etcd へ届かない場合は、このキャッシュで起動します。
 - 共有設定の変更のうち、`api_listen_addr`、`dns_upstream`、`tls_*`、`loki_push_url`、`overlay_mtu`、`host-bridge-*`、`os_images` は、反映に marmotd の再起動が必要です。
@@ -166,7 +166,7 @@ root@marmot2:~# maadm cluster join 6f1c0c0e-.... --master-node 172.16.100.101 --
 - `node_name` または HOSTID が、すでに登録されているノードと重複している。
 
 事前チェックを通ると、marmot を停止して、ローカルの etcd を無効化（`systemctl disable --now etcd`）し、`marmotd.json` を書き換えてから marmot を起動します。
-共有設定が登録されているクラスタでは、`marmotd.json` を、ノード固有の項目と `etcd_url`、`default_underlay_interface` だけにします。共有項目は、クラスタの値に置き換わります（元の内容は `marmotd.json.bak` に退避）。`overlay_mtu` も、クラスタの値を使います。
+共有設定が登録されているクラスタでは、`marmotd.json` を、ノード固有の項目と `etcd_url`、`default_underlay_interface` だけにします。共有項目は、クラスタの値に置き換わります（元の内容は `marmotd.json.bak` と `marmotd.json.pre-join` に退避）。`overlay_mtu` も、クラスタの値を使います。
 `host-bridge-*` がクラスタの値と異なる場合や、underlay インターフェースの MTU が不足する場合は、警告が表示されます。
 マスターの etcd にこのノードが登録されたことを確認して、CLUSTER-ID とノード一覧を表示します。登録を確認できない場合は、元のシングルノード構成へ戻します。
 
@@ -205,7 +205,7 @@ root@marmot2:~# maadm cluster leave 6f1c0c0e-....
 - VM を削除できなかった場合は、メンバーのまま中断します。再実行すると、残りの VM から続行します。
 - 離脱するノードが head の仮想ネットワークは、残りのノードの follower へ引き継ぎます。mgmt 以外で、引き継げる follower が無いものは、割り当て済みの IP アドレスの記録とともに削除します。ただし、持ち主（VM など）が存続する IP の割り当てがある場合は、削除せずに中止します。
 - クラスタから自ノードの情報を削除した後、ローカルの etcd を有効にして、`etcd_url` を `http://127.0.0.1:2379` に戻し、OVN の `ovn-remote` と SB DB 上の chassis を削除して、marmot をシングルノードとして起動します。
-  `leave` が戻すのは `etcd_url` だけです。`init` と `join` が取り除いた共有項目（`host-bridge-*` など）は、`marmotd.json` へ戻りません。単独構成で使う前に、`marmotd.json.bak`（`init` または `join` 前の内容）などを参照して、必要な項目を書き戻してください。
+  `leave` が戻すのは `etcd_url` だけです。`init` と `join` が取り除いた共有項目（`host-bridge-*` など）は、`marmotd.json` へ戻りません。単独構成で使う前に、`marmotd.json.pre-join`（`join` 前の内容）や `marmotd.json.bak`（`init` 前の内容）などを参照して、必要な項目を書き戻してください。
   OVN のクリーンアップに失敗した場合は、警告と手動コマンドを表示して、離脱は完了します。
 - ローカル構成の復元で失敗した場合は、原因を解消して再実行すると、その手順から続行します。
 - 再びクラスタへ参加する場合は、`maadm cluster join` を実行します。
