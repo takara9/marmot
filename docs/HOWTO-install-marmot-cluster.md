@@ -205,7 +205,8 @@ root@marmot2:~# maadm cluster leave 6f1c0c0e-....
 - VM を削除できなかった場合は、メンバーのまま中断します。再実行すると、残りの VM から続行します。
 - 離脱するノードが head の仮想ネットワークは、残りのノードの follower へ引き継ぎます。mgmt 以外で、引き継げる follower が無いものは、割り当て済みの IP アドレスの記録とともに削除します。ただし、持ち主（VM など）が存続する IP の割り当てがある場合は、削除せずに中止します。
 - クラスタから自ノードの情報を削除した後、ローカルの etcd を有効にして、`etcd_url` を `http://127.0.0.1:2379` に戻し、OVN の `ovn-remote` と SB DB 上の chassis を削除して、marmot をシングルノードとして起動します。
-  `leave` が戻すのは `etcd_url` だけです。`init` と `join` が取り除いた共有項目（`host-bridge-*` など）は、`marmotd.json` へ戻りません。単独構成で使う前に、`marmotd.json.pre-join`（`join` 前の内容）や `marmotd.json.bak`（`init` 前の内容）などを参照して、必要な項目を書き戻してください。
+  `leave` は、`etcd_url` に加えて、離脱前にクラスタから適用されていた共有項目（このノードの `node_overrides` を適用した値）を、`marmotd.json` へ書き戻します。共有設定が登録されていない旧クラスタでは、書き戻しません。
+  ノード固有の項目（`storage_classes` の `volume_group` を含む）は、そのまま残ります。離脱の途中で中断した場合に備え、書き戻す値は `marmotd.json.leave-shared` に記録され、離脱の完了時に削除されます。
   OVN のクリーンアップに失敗した場合は、警告と手動コマンドを表示して、離脱は完了します。
 - ローカル構成の復元で失敗した場合は、原因を解消して再実行すると、その手順から続行します。
 - 再びクラスタへ参加する場合は、`maadm cluster join` を実行します。

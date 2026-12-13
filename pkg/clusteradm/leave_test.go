@@ -12,6 +12,7 @@ import (
 
 	"github.com/takara9/marmot/api"
 	"github.com/takara9/marmot/pkg/db"
+	"github.com/takara9/marmot/pkg/marmotd"
 )
 
 const memberConfig = `{
@@ -446,5 +447,161 @@ func TestLeaveDeletesOwnNodeOverridesAndCache(t *testing.T) {
 	}
 	if _, err := os.Stat(f.env.CachePath); !os.IsNotExist(err) {
 		t.Errorf("the cache must be removed: %v", err)
+	}
+}
+
+const leaveSharedConfig = `{
+  "domain": "labo.local",
+  "etcd_url": "http://10.1.0.13:2379",
+  "overlay_mtu": 1442,
+  "host-bridge-ip-net-addr": "192.168.1.0/24",
+  "host-bridge-ip-addr-start": "192.168.1.170",
+  "host-bridge-ip-addr-end": "192.168.1.189",
+  "host-bridge-default": {"netmasklen": 24},
+  "storage_classes_enabled": true,
+  "storage_classes": [{"name": "fast"}]
+}`
+
+func readConfigKeys(t *testing.T, path string) map[string]json.RawMessage {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(data, &keys); err != nil {
+		t.Fatalf("%s: %v", path, err)
+	}
+	return keys
+}
+
+func TestLeaveWritesBackEffectiveSharedConfig(t *testing.T) {
+	f := newLeaveFixture(t)
+	node := `{"node_name":"hv3","etcd_url":"http://10.1.0.13:2379","default_underlay_interface":"br0","storage_classes":[{"name":"fast","volume_group":"vg-fast"}]}`
+	if err := os.WriteFile(f.env.ConfigPath, []byte(node), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.master.PutClusterConfig(json.RawMessage(leaveSharedConfig), "hv1", 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.master.PutNodeOverrides(testNodeName, json.RawMessage(`{"overlay_mtu":1400}`)); err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+	if err := Leave(context.Background(), f.env, f.opts(), &out); err != nil {
+		t.Fatalf("Leave() error = %v\n%s", err, out.String())
+	}
+
+	if _, err := marmotd.LoadConfig(f.env.ConfigPath); err != nil {
+		t.Fatalf("the restored config must be loadable by marmotd: %v", err)
+	}
+	got := readConfigKeys(t, f.env.ConfigPath)
+	for key, want := range map[string]string{
+		"overlay_mtu":             "1400",
+		"domain":                  `"labo.local"`,
+		"host-bridge-ip-net-addr": `"192.168.1.0/24"`,
+		"etcd_url":                `"http://127.0.0.1:2379"`,
+	} {
+		if string(got[key]) != want {
+			t.Errorf("%s = %s, want %s", key, got[key], want)
+		}
+	}
+	if string(got["storage_classes_enabled"]) != "true" {
+		t.Errorf("storage_classes_enabled = %s", got["storage_classes_enabled"])
+	}
+	if !strings.Contains(string(got["storage_classes"]), "vg-fast") {
+		t.Errorf("the node's storage_classes (volume_group) must be kept: %s", got["storage_classes"])
+	}
+	if _, err := os.Stat(f.env.ConfigPath + leaveSharedSuffix); !os.IsNotExist(err) {
+		t.Errorf("the shared keys record must be removed: %v", err)
+	}
+	if !strings.Contains(out.String(), "書き戻し") {
+		t.Errorf("the summary must mention the write-back:\n%s", out.String())
+	}
+}
+
+func TestLeaveResumeAppliesRecordedSharedConfig(t *testing.T) {
+	f := newLeaveFixture(t)
+	if err := os.WriteFile(f.env.ConfigPath+".bak", []byte(memberConfig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	local := strings.Replace(memberConfig, "http://10.1.0.13:2379", "http://127.0.0.1:2379", 1)
+	if err := os.WriteFile(f.env.ConfigPath, []byte(local), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f.env.ConfigPath+".leave", []byte(testClusterID+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeLeaveShared(f.env.ConfigPath+leaveSharedSuffix, map[string]json.RawMessage{"overlay_mtu": json.RawMessage("1400")}); err != nil {
+		t.Fatal(err)
+	}
+	f.env.OpenStore = func(string) (ClusterStore, error) {
+		t.Fatal("resume must not connect to etcd")
+		return nil, nil
+	}
+
+	if err := Leave(context.Background(), f.env, f.opts(), &bytes.Buffer{}); err != nil {
+		t.Fatalf("Leave() error = %v", err)
+	}
+	if got := readConfigKeys(t, f.env.ConfigPath); string(got["overlay_mtu"]) != "1400" {
+		t.Errorf("overlay_mtu = %s, want the recorded value", got["overlay_mtu"])
+	}
+	if _, err := os.Stat(f.env.ConfigPath + leaveSharedSuffix); !os.IsNotExist(err) {
+		t.Errorf("the shared keys record must be removed: %v", err)
+	}
+}
+
+func TestLeaveSharedKeysFollowApplyClusterConfig(t *testing.T) {
+	tests := []struct {
+		name      string
+		shared    string
+		overrides string
+		check     func(t *testing.T, cfg *marmotd.MarmotdConfig)
+	}{
+		{
+			name:      "null override keeps the shared api_listen_addr",
+			shared:    `{"api_listen_addr":"127.0.0.1:8750"}`,
+			overrides: `{"api_listen_addr":null}`,
+			check: func(t *testing.T, cfg *marmotd.MarmotdConfig) {
+				if cfg.APIListenAddr != "127.0.0.1:8750" {
+					t.Errorf("api_listen_addr = %q, want 127.0.0.1:8750", cfg.APIListenAddr)
+				}
+			},
+		},
+		{
+			name:      "legacy override key wins over the shared canonical key",
+			shared:    `{"dns_client_allow_cidrs":["10.0.0.0/8"]}`,
+			overrides: `{"dns_upstream_allow_cidrs":["192.168.0.0/16"]}`,
+			check: func(t *testing.T, cfg *marmotd.MarmotdConfig) {
+				if got := strings.Join(cfg.DNSUpstreamAllowCIDRs, ","); got != "192.168.0.0/16" {
+					t.Errorf("dns_client_allow_cidrs = %q, want 192.168.0.0/16", got)
+				}
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newLeaveFixture(t)
+			node := `{"node_name":"hv3","etcd_url":"http://10.1.0.13:2379","default_underlay_interface":"br0"}`
+			if err := os.WriteFile(f.env.ConfigPath, []byte(node), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.master.PutClusterConfig(json.RawMessage(tt.shared), "hv1", 0); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.master.PutNodeOverrides(testNodeName, json.RawMessage(tt.overrides)); err != nil {
+				t.Fatal(err)
+			}
+			var out bytes.Buffer
+			if err := Leave(context.Background(), f.env, f.opts(), &out); err != nil {
+				t.Fatalf("Leave() error = %v\n%s", err, out.String())
+			}
+			cfg, err := marmotd.LoadConfig(f.env.ConfigPath)
+			if err != nil {
+				t.Fatalf("the restored config must be loadable by marmotd: %v", err)
+			}
+			tt.check(t, cfg)
+		})
 	}
 }
