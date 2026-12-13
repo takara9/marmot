@@ -252,6 +252,7 @@ var _ = Describe("ClusterConfig", Ordered, func() {
 			watchCtx, cancel := context.WithCancel(ctx)
 			DeferCleanup(cancel)
 			changes := d.WatchClusterConfig(watchCtx)
+			Eventually(changes, 5*time.Second).Should(Receive())
 			time.Sleep(500 * time.Millisecond)
 
 			Expect(d.PutClusterConfig(json.RawMessage(`{"domain":"watch.local"}`), "hv1", 0)).To(Or(Succeed(), MatchError(db.ErrUpdateConflict)))

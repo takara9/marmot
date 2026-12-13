@@ -243,7 +243,8 @@ func (d *Database) LockClusterConfig() (func(), error) {
 // WatchClusterConfig は、共有設定（ClusterConfigKey と、ClusterConfigNodePrefix 配下の node_overrides）の
 // 変更を通知するチャネルを返す。通知に内容は含まない（受け取った側が、読み直す）。
 // 通知が溜まっているときは、まとめる。監視が途切れたとき（接続断、コンパクション）は、
-// 再接続して通知を 1 回送る（途切れの間の変更を、取りこぼさないため）。ctx が終わると、チャネルを閉じる。
+// 再接続して通知を 1 回送る（途切れの間の変更を、取りこぼさないため）。
+// watch が成立した時点でも通知を 1 回送る（初回の読み込みから watch 登録までの間の変更を、取りこぼさないため）。ctx が終わると、チャネルを閉じる。
 func (d *Database) WatchClusterConfig(ctx context.Context) <-chan struct{} {
 	changes := make(chan struct{}, 1)
 	notify := func() {
@@ -256,7 +257,7 @@ func (d *Database) WatchClusterConfig(ctx context.Context) <-chan struct{} {
 		defer close(changes)
 		for ctx.Err() == nil {
 			// 他のキーの変更は、/marmot/cluster/tls の別階層にあるため、対象にならない
-			for resp := range d.Cli.Watch(etcd.WithRequireLeader(ctx), ClusterConfigKey, etcd.WithPrefix()) {
+			for resp := range d.Cli.Watch(etcd.WithRequireLeader(ctx), ClusterConfigKey, etcd.WithPrefix(), etcd.WithCreatedNotify()) {
 				if resp.Err() != nil {
 					break
 				}
