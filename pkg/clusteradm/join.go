@@ -230,9 +230,19 @@ func Join(ctx context.Context, env *Env, opts JoinOptions, out io.Writer) error 
 	// 以降は失敗したら、元のシングルノード構成へ戻す
 	marmotWasActive := env.UnitActive(MarmotUnit)
 	marmotTouched, etcdDisabled := false, false
+	var marmotStartedAt time.Time
 	var cfgBackup, cacheBackup *fileBackup
 	rollback := func(cause error) error {
-		_, _ = fmt.Fprintf(out, "エラー: %v\n元のシングルノード構成へ戻します。\n", cause)
+		_, _ = fmt.Fprintf(out, "エラー: %v\n", cause)
+		if !marmotStartedAt.IsZero() {
+			if errs := env.marmotErrors(marmotStartedAt); len(errs) > 0 {
+				_, _ = fmt.Fprintf(out, "%s が出力したエラー（新しい順。詳細は journalctl -u %s）:\n", MarmotUnit, MarmotUnit)
+				for _, msg := range errs {
+					_, _ = fmt.Fprintf(out, "  %s\n", msg)
+				}
+			}
+		}
+		_, _ = fmt.Fprintln(out, "元のシングルノード構成へ戻します。")
 		report := func(err error) {
 			if err != nil {
 				_, _ = fmt.Fprintf(out, "ロールバック失敗: %v\n", err)
@@ -299,6 +309,7 @@ func Join(ctx context.Context, env *Env, opts JoinOptions, out io.Writer) error 
 
 	// 4. marmotd の起動
 	marmotTouched = true
+	marmotStartedAt = env.Now()
 	if err := env.Systemctl("start", MarmotUnit); err != nil {
 		return rollback(err)
 	}

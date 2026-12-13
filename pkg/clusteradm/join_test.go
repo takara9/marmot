@@ -477,3 +477,58 @@ func TestJoinRollbackRestoresCache(t *testing.T) {
 		}
 	})
 }
+
+func TestJoinShowsMarmotErrorsWhenRollingBack(t *testing.T) {
+	f := newJoinFixture(t)
+	f.registerOnStart = false
+	preflight := `{"time":"2026-12-12T12:46:39Z","level":"ERROR","msg":"Startup preflight check failed","err":"startup preflight failed: failed to check dns listen address 10.1.10.101:53: bind: cannot assign requested address"}`
+	var ran []string
+	f.env.Run = func(name string, args ...string) (string, error) {
+		ran = append(ran, name+" "+strings.Join(args, " "))
+		return strings.Join([]string{
+			`not json`,
+			`{"level":"WARN","msg":"etcd retry"}`,
+			preflight,
+			preflight,
+			`{"level":"ERROR","msg":"second error"}`,
+		}, "\n"), nil
+	}
+	var out bytes.Buffer
+	if err := Join(context.Background(), f.env, f.opts(), &out); err == nil {
+		t.Fatal("expected error")
+	}
+	got := out.String()
+	for _, want := range []string{"cannot assign requested address", "second error"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("output lacks %q:\n%s", want, got)
+		}
+	}
+	if strings.Count(got, "Startup preflight check failed") != 1 || strings.Contains(got, "etcd retry") {
+		t.Errorf("duplicates and non-ERROR lines must be omitted:\n%s", got)
+	}
+	if strings.Index(got, "second error") > strings.Index(got, "cannot assign") {
+		t.Errorf("errors must be listed newest first:\n%s", got)
+	}
+	if strings.Index(got, "cannot assign") > strings.Index(got, "元のシングルノード構成へ戻します") {
+		t.Errorf("errors must precede the rollback message:\n%s", got)
+	}
+	if len(ran) != 1 || !strings.HasPrefix(ran[0], "journalctl -u marmot.service --since @") {
+		t.Errorf("journalctl invocation = %v", ran)
+	}
+}
+
+func TestJoinRollbackWithoutJournalStillReportsCause(t *testing.T) {
+	f := newJoinFixture(t)
+	f.registerOnStart = false
+	f.env.Run = func(string, ...string) (string, error) { return "", errors.New("journalctl: not found") }
+	var out bytes.Buffer
+	if err := Join(context.Background(), f.env, f.opts(), &out); err == nil {
+		t.Fatal("expected error")
+	}
+	if strings.Contains(out.String(), "が出力したエラー") || !strings.Contains(out.String(), "元のシングルノード構成へ戻します") {
+		t.Errorf("output = %s", out.String())
+	}
+	if f.config(t) != testConfig {
+		t.Error("config not restored")
+	}
+}
