@@ -1,6 +1,7 @@
 package db_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os/exec"
@@ -244,5 +245,26 @@ var _ = Describe("ClusterConfig", Ordered, func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(got).To(MatchJSON(`{"overlay_mtu":1400}`))
 		})
+	})
+
+	Describe("共有設定の変更の監視", Ordered, func() {
+		It("共有設定と node_overrides の変更を通知し、TLS の変更は通知しない", func(ctx SpecContext) {
+			watchCtx, cancel := context.WithCancel(ctx)
+			DeferCleanup(cancel)
+			changes := d.WatchClusterConfig(watchCtx)
+			time.Sleep(500 * time.Millisecond)
+
+			Expect(d.PutClusterConfig(json.RawMessage(`{"domain":"watch.local"}`), "hv1", 0)).To(Or(Succeed(), MatchError(db.ErrUpdateConflict)))
+			Eventually(changes, 5*time.Second).Should(Receive())
+
+			Expect(d.PutNodeOverrides("watch-node", json.RawMessage(`{"overlay_mtu":1400}`))).To(Succeed())
+			Eventually(changes, 5*time.Second).Should(Receive())
+
+			Expect(d.PutClusterTLS([]byte("cert"), []byte("key"), "hv1")).To(Succeed())
+			Consistently(changes, time.Second).ShouldNot(Receive())
+
+			cancel()
+			Eventually(changes, 5*time.Second).Should(BeClosed())
+		}, SpecTimeout(30*time.Second))
 	})
 })
