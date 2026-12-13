@@ -331,6 +331,7 @@ func Leave(ctx context.Context, env *Env, opts LeaveOptions, out io.Writer) erro
 	// HostStatus の削除前に、クラスタ ID を記録する。記録が残っている場合は、前回の離脱が
 	// 手順3以降で中断された状態なので、サービスの稼働状態に依存せず、残りの手順から続行する
 	statePath := env.ConfigPath + ".leave"
+	sharedPath := env.ConfigPath + leaveSharedSuffix
 	resume := false
 	var localNetworks []string
 	if data, err := os.ReadFile(statePath); err == nil {
@@ -417,6 +418,12 @@ func Leave(ctx context.Context, env *Env, opts LeaveOptions, out io.Writer) erro
 			return fmt.Errorf("VM の削除には %s の稼働が必要です。起動してから再実行してください", MarmotUnit)
 		}
 
+		// ノード情報の削除後は、node_overrides を読めないため、先に実効値を取得する
+		sharedKeys, err := leaveSharedKeys(store, cfg.NodeName)
+		if err != nil {
+			return fmt.Errorf("共有設定を取得できません。クラスタのメンバーのままです: %w", err)
+		}
+
 		summary := "以下の変更を行います。\n"
 		if len(servers) > 0 {
 			summary += fmt.Sprintf("  削除される VM（%d 台、復元できません）: %s\n", len(servers), serverNames(servers))
@@ -428,6 +435,9 @@ func Leave(ctx context.Context, env *Env, opts LeaveOptions, out io.Writer) erro
   OVN: ovn-remote を削除し、SB DB から chassis を削除
   %s を起動（シングルノード）
 `, info.ClusterId, cfg.NodeName, MarmotUnit, env.ConfigPath, localURL, EtcdUnit, MarmotUnit)
+		if sharedKeys != nil {
+			summary += fmt.Sprintf("  %s へ、クラスタの共有項目 %d 件（このノードの node_overrides を適用した値）を書き戻し\n", env.ConfigPath, len(sharedKeys))
+		}
 		_, _ = fmt.Fprint(out, summary)
 
 		if opts.DryRun {
@@ -454,6 +464,11 @@ func Leave(ctx context.Context, env *Env, opts LeaveOptions, out io.Writer) erro
 		localNetworks, err = store.ListFollowerNetworkNames(cfg.NodeName)
 		if err != nil {
 			return fmt.Errorf("ノードの follower ネットワークを取得できません。クラスタのメンバーのままです: %w", err)
+		}
+		if sharedKeys != nil {
+			if err := writeLeaveShared(sharedPath, sharedKeys); err != nil {
+				return fmt.Errorf("共有項目の記録を書き込めません。クラスタのメンバーのままです: %w", err)
+			}
 		}
 		state := info.ClusterId + "\n" + strings.Join(localNetworks, "\n")
 		if err := writeFileAtomic(statePath, []byte(strings.TrimSpace(state)+"\n"), 0o600); err != nil {
@@ -509,6 +524,15 @@ func Leave(ctx context.Context, env *Env, opts LeaveOptions, out io.Writer) erro
 	if err != nil {
 		return incomplete("手順4（設定の更新）", err)
 	}
+	sharedKeys, err := readLeaveShared(sharedPath)
+	if err != nil {
+		return incomplete("手順4（共有項目の記録の読み込み）", err)
+	}
+	if sharedKeys != nil {
+		if updated, err = applyLeaveShared(updated, sharedKeys); err != nil {
+			return incomplete("手順4（共有項目の書き戻し）", err)
+		}
+	}
 	if err := writeFileAtomic(env.ConfigPath, updated, cfgMode); err != nil {
 		return incomplete("手順4（設定の書き込み）", err)
 	}
@@ -533,6 +557,9 @@ func Leave(ctx context.Context, env *Env, opts LeaveOptions, out io.Writer) erro
 	}
 	if err := env.waitUnitActive(ctx, MarmotUnit); err != nil {
 		return incomplete("手順6（marmot の起動確認）", err)
+	}
+	if err := os.Remove(sharedPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return incomplete("共有項目の記録の削除", err)
 	}
 	if err := os.Remove(statePath); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return incomplete("離脱の状態ファイルの削除", err)
