@@ -234,3 +234,25 @@ func TestPruneDeletesOnlyTargetNodeOverrides(t *testing.T) {
 		t.Error("other nodes' node_overrides must be kept")
 	}
 }
+
+func TestPruneRetryDeletesLeftoverNodeOverrides(t *testing.T) {
+	f := newPruneFixture(t)
+	f.master.nodeOverrides = map[string]json.RawMessage{pruneTarget: json.RawMessage(`{"overlay_mtu":1400}`)}
+	f.master.deleteOverridesErr = errors.New("etcd unavailable")
+	if err := Prune(context.Background(), f.env, f.pruneOpts(), &bytes.Buffer{}); err == nil {
+		t.Fatal("Prune() must fail when node_overrides cannot be deleted")
+	}
+	if _, ok := f.master.nodeOverrides[pruneTarget]; !ok {
+		t.Fatal("node_overrides must remain after the failure")
+	}
+	// ホスト情報とネットワークは削除済みの状態で、再実行する
+	f.master.hosts = nil
+	f.master.networks = nil
+	f.master.deleteOverridesErr = nil
+	if err := Prune(context.Background(), f.env, f.pruneOpts(), &bytes.Buffer{}); err != nil {
+		t.Fatalf("retry Prune() error = %v", err)
+	}
+	if _, ok := f.master.nodeOverrides[pruneTarget]; ok {
+		t.Error("the leftover node_overrides must be deleted on retry")
+	}
+}
