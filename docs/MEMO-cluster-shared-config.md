@@ -27,9 +27,9 @@ marmot をクラスタ化したとき、ノード固有の設定を除く `marmo
 
 | 区分 | キー |
 |---|---|
-| ノード固有 | `node_name`、`default_underlay_interface`、`os_volume_group`、`data_volume_group`、`iscsi_server`、`storage_classes[].volume_group` |
+| ノード固有 | `node_name`、`dns_listen_addr`（ノードが持つ IP を指定するため。省略時は `127.0.0.1:53`）、`default_underlay_interface`、`os_volume_group`、`data_volume_group`、`iscsi_server`、`storage_classes[].volume_group` |
 | ブートストラップ | `etcd_url` |
-| 共有 | `domain`、`api_listen_addr`、`api-advertise-host-bridge-address`、`dns_listen_addr`、`dns_upstream`、`dns_client_allow_cidrs`、`overlay_mtu`、`host-bridge-ip-net-addr`、`host-bridge-ip-addr-start`、`host-bridge-ip-addr-end`、`host-bridge-default`、`deletion_delay_seconds`、`session_idle_timeout`、`image_create_from_vm_timeout_seconds`、`image_create_from_url_timeout_seconds`、`image_download_timeout_seconds`、`image_resize_timeout_seconds`、`image_delete_timeout_seconds`、`ceph_volume_operation_timeout_seconds`、`os_images`、`loki_push_url`、`tls_cert_file`、`tls_key_file`、`image_sync_http_allowed_heads`、`ceph_enabled`（全ノードで Ceph を使う前提）、`storage_classes_enabled`、`storage_classes[].name`、`ceph_crush_rule_by_class`、`ceph_pool_by_class`、`management_network_acl_allow`、`apt_cacher_ng_enabled`（クラスタ全体で同じ） |
+| 共有 | `domain`、`api_listen_addr`、`api-advertise-host-bridge-address`、`dns_upstream`、`dns_client_allow_cidrs`、`overlay_mtu`、`host-bridge-ip-net-addr`、`host-bridge-ip-addr-start`、`host-bridge-ip-addr-end`、`host-bridge-default`、`deletion_delay_seconds`、`session_idle_timeout`、`image_create_from_vm_timeout_seconds`、`image_create_from_url_timeout_seconds`、`image_download_timeout_seconds`、`image_resize_timeout_seconds`、`image_delete_timeout_seconds`、`ceph_volume_operation_timeout_seconds`、`os_images`、`loki_push_url`、`tls_cert_file`、`tls_key_file`、`image_sync_http_allowed_heads`、`ceph_enabled`（全ノードで Ceph を使う前提）、`storage_classes_enabled`、`storage_classes[].name`、`ceph_crush_rule_by_class`、`ceph_pool_by_class`、`management_network_acl_allow`、`apt_cacher_ng_enabled`（クラスタ全体で同じ） |
 
 - `iscsi_server` は、「このホストが iSCSI ターゲットを担当するか」を示すノードごとの役割なので、ノード固有とする（`marmotd-config.go` のコメントによる）。
 - `etcd_url` は、`push` の「ノード固有項目はエラー」の例外とし、`cluster-config.json` に書ける。etcd に保存した値は参照値であり、各ノードの起動には使わない。起動時にローカルの値と比較し、差異があれば警告する。
@@ -62,7 +62,7 @@ JSON のキー `storage_classes` は、ノード側と共有側で、別の構�
 5. **変更の反映**: marmotd が `/marmot/cluster/config` を watch する。変更を受け取ったら、`normalizeConfig` とバリデーションを先に通し、失敗した場合は、現在の設定を保持してエラーをログに出す（`SetRuntimeConfig` は、不正な `session_idle_timeout` などで `panic` するため、検証前に呼ばない）。以下は、現行コードの読み取り方に基づく初期の分類であり、段階 3 で、項目ごとに確認して確定する。
     - 呼び出しのたびに `CurrentConfig()` を読むため、次の処理から反映できる見込みの項目: 各種タイムアウト、`session_idle_timeout`、`api-advertise-host-bridge-address`、`ceph_*`、`deletion_delay_seconds`。
     - 反映の契機の確認が必要な項目: `management_network_acl_allow`、`apt_cacher_ng_enabled`（mgmt ネットワークの controller が読む。既存のネットワークへの再適用が必要か確認する）。
-    - 再起動が必要な項目: `os_images`（起動時に取得する）、`api_listen_addr`、`dns_listen_addr`、`dns_upstream`、`dns_client_allow_cidrs`、`tls_*`、`loki_push_url`、`overlay_mtu`、`host-bridge-*`。ログに「要再起動」と示す。
+    - 再起動が必要な項目: `os_images`（起動時に取得する）、`api_listen_addr`、`dns_upstream`、`dns_client_allow_cidrs`、`tls_*`、`loki_push_url`、`overlay_mtu`、`host-bridge-*`。ログに「要再起動」と示す。
 6. **編集手段（設定ファイル + `maadm cluster config push`）**: 一般ユーザー向けの `mactl` には、編集手段を持たせない。管理者用の `maadm`（root 権限で etcd を直接操作する）で行う。
     - **変更元（source of truth）**: 管理ノードの `/etc/marmot/cluster-config.json`。共有項目だけを持つ。`node_overrides` と TLS の指定も、このファイルに書く。管理者は Git などで版管理できる。
     - **実行時の正**: etcd の `/marmot/cluster/config`。marmotd は etcd だけを参照し、`cluster-config.json` は読まない。
@@ -110,7 +110,7 @@ JSON のキー `storage_classes` は、ノード側と共有側で、別の構�
 
 - 参加ノードの `marmotd.json` にあった共有項目の値は、クラスタの共有値で置き換わる。元の値は、`marmotd.json.bak` に残る。
 - `host-bridge-ip-net-addr`、`host-bridge-ip-addr-start/end`、`host-bridge-default` は、`node_overrides` で上書きできないため、ノードのローカル値を維持できない。`join` は、元の `marmotd.json` のこれらの値が、クラスタの共有値と異なる場合に、警告を表示し、確認プロンプトを出す（`--force` で省略できる）。異なる値のまま参加すると、ローカルの値が捨てられるためである。
-- 上書きできる共有項目（`dns_listen_addr` など）のローカル値を維持したい場合は、管理者が `cluster-config.json` の `node_overrides` に書き、`push` で反映する。`join` が `node_overrides` へ自動で移す処理は、行わない。
+- 上書きできる共有項目（`dns_upstream` など）のローカル値を維持したい場合は、管理者が `cluster-config.json` の `node_overrides` に書き、`push` で反映する。`join` が `node_overrides` へ自動で移す処理は、行わない。
 - `cluster-config.json` が必要な場合（別ノードで編集するときなど）は、`maadm cluster config pull` で作成する。
 
 ### `leave` との対応（参考）
@@ -125,14 +125,13 @@ JSON のキー `storage_classes` は、ノード側と共有側で、別の構�
 
 ```json
 {
-  "dns_listen_addr": "192.168.1.8:53",
   "dns_upstream": "8.8.8.8:53",
   "overlay_mtu": 1442,
   "loki_push_url": "http://192.168.1.9:3100/loki/api/v1/push",
 
   "node_overrides": {
     "hv3": {
-      "dns_listen_addr": "0.0.0.0:53"
+      "overlay_mtu": 1400
     },
     "hv4": {
       "dns_upstream": "10.245.0.1:53",
@@ -142,17 +141,17 @@ JSON のキー `storage_classes` は、ノード側と共有側で、別の構�
 }
 ```
 
-- `hv3` は、共有の `dns_listen_addr`（`192.168.1.8:53`、VIP を想定）の IP を持たないため、ワイルドカードで待ち受ける。
+- `hv3` は、underlay の MTU が小さいため、`overlay_mtu` だけを下げる。
 - `hv4` は、`dns_upstream` と `loki_push_url` だけを変える。
 - `hv1` と `hv2` は、記載が無いので、共有値のままである。
 
 ### 適用後の実効値
 
-| ノード | `dns_listen_addr` | `dns_upstream` | `loki_push_url` |
+| ノード | `overlay_mtu` | `dns_upstream` | `loki_push_url` |
 |---|---|---|---|
-| hv1、hv2 | `192.168.1.8:53` | `8.8.8.8:53` | `http://192.168.1.9:3100/…` |
-| hv3 | `0.0.0.0:53`（上書き） | `8.8.8.8:53` | `http://192.168.1.9:3100/…` |
-| hv4 | `192.168.1.8:53` | `10.245.0.1:53`（上書き） | `http://192.168.2.9:3100/…`（上書き） |
+| hv1、hv2 | `1442` | `8.8.8.8:53` | `http://192.168.1.9:3100/…` |
+| hv3 | `1400`（上書き） | `8.8.8.8:53` | `http://192.168.1.9:3100/…` |
+| hv4 | `1442` | `10.245.0.1:53`（上書き） | `http://192.168.2.9:3100/…`（上書き） |
 
 ### etcd での保存
 
@@ -160,7 +159,7 @@ JSON のキー `storage_classes` は、ノード側と共有側で、別の構�
 
 ```
 /marmot/cluster/config               … 共有設定（ClusterConfig と updated_at、updated_by）
-/marmot/cluster/config/nodes/hv3     … {"dns_listen_addr": "0.0.0.0:53"}
+/marmot/cluster/config/nodes/hv3     … {"overlay_mtu": 1400}
 /marmot/cluster/config/nodes/hv4     … {"dns_upstream": "10.245.0.1:53", "loki_push_url": "http://192.168.2.9:3100/loki/api/v1/push"}
 ```
 
@@ -188,7 +187,7 @@ JSON のキー `storage_classes` は、ノード側と共有側で、別の構�
 |---|---|
 | `etcd_url` | ローカルはブートストラップ用に残し、etcd にも参照値として保存する。起動時に両者を比較し、差異があれば警告する。`push` の「ノード固有項目はエラー」の例外とする（「全項目の割り当て」を参照）。 |
 | `api-advertise-host-bridge-address` | マスターまたは VIP を指す、単一の公開エンドポイントとして共有する。MKE のロードバランサ URL の構築に使われる。 |
-| `dns_listen_addr` | IP 指定のまま共有する。全ノードがその IP（VIP など）を持つ前提とする。持たないノードでは bind に失敗するため、起動時に検出してエラーメッセージを出す。そのノードだけ `node_overrides` で回避できる。 |
+| `dns_listen_addr` | ノード固有とする（`marmotd.json` に書く）。ノードごとに異なる IP を指定する項目であり、共有すると、その IP を持たないノードで bind に失敗するためである。省略時は `127.0.0.1:53` とする。以前は共有項目だったため、旧クラスタの etcd の共有設定と `node_overrides` に残っている値は、無視して、起動時に警告を出す。`push` は、共有設定と `node_overrides` に書かれた `dns_listen_addr` を、エラーにする。 |
 | `api_listen_addr` | `0.0.0.0:8750` のようなワイルドカードなら、そのまま共有できる。 |
 | `tls_cert_file`、`tls_key_file` | 証明書と鍵の中身を etcd の `/marmot/cluster/tls` に保存して配布する。各ノードは起動時に `/etc/marmot/tls/` へ 0600 で書き出し、`tls_cert_file` と `tls_key_file` はそのパスを指す。全ノードで同じ証明書を使うため、証明書の SAN には、全ノードのアドレスまたは名前と、`api-advertise-host-bridge-address` の指す名前または IP を含める。 |
 | `host-bridge-*` | 共有する。全ノードが同じ L2 セグメントに接続している前提とする。host-bridge の IP ネットワークは、etcd 上のオブジェクトとして管理され、割り当て済みアドレスも etcd で調整される（`pkg/db/db-ipam.go` の `ReconcileHostBridgeIPNetwork`）ため、共有により、ノード間で IP が重複しない。`host-bridge-ip-net-addr`、`host-bridge-ip-addr-start/end`、`host-bridge-default` は、`node_overrides` で上書きできない（`push` で拒否する）。ノードごとに値を変えると、同じ IP ネットワークのオブジェクトを、ノードが異なる範囲で更新しようとして競合するためである。セグメントが異なるノードを扱うには、別の仮想ネットワークが必要であり、この設計の対象外とする。単独ノードでは、`marmotd.json` に書く。 |

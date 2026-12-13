@@ -3,9 +3,7 @@ package marmotd
 import (
 	"encoding/json"
 	"fmt"
-	"net"
 	"os"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -107,6 +105,11 @@ type NodeConfig struct {
 	// false（省略時）の場合、クラスタ内でスケジューラーリーダー（etcd の選挙で決まる）が自動的に担当する。
 	IscsiServer bool `json:"iscsi_server"`
 
+	// internal-DNS サーバーのバインドアドレスとポート番号。ノードが持つ IP を指定するため、ノードごとに持つ。
+	// 省略時は 127.0.0.1:53
+	// 例: "192.168.1.10:53"
+	DNSListenAddr string `json:"dns_listen_addr"`
+
 	// LVM ストレージクラスの定義。ボリュームの spec.storageClass に name を指定すると、
 	// 対応する volume_group の LVM Volume Group からデータボリュームを確保する。
 	// 例: [{"name":"fast-nvme","volume_group":"vg-nvme"},{"name":"mirror","volume_group":"vg-mirror"}]
@@ -129,10 +132,6 @@ type ClusterConfig struct {
 	// 接続アドレス。自動検出はせず、運用者が明示的に設定する。
 	// 例: "192.168.1.10"
 	APIAdvertiseHostBridgeAddress string `json:"api-advertise-host-bridge-address"`
-
-	// internal-DNS サーバーのバインドアドレスとポート番号
-	// 例: "127.0.0.1:53"
-	DNSListenAddr string `json:"dns_listen_addr"`
 
 	// DNS 外部参照先アドレス (フォワーダー)
 	// 例: "8.8.8.8:53"
@@ -361,11 +360,6 @@ var runtimeConfigState = struct {
 	cfg: defaultConfig(),
 }
 
-var listInterfaces = net.Interfaces
-var listInterfaceAddrs = func(iface net.Interface) ([]net.Addr, error) {
-	return iface.Addrs()
-}
-
 // defaultConfig はコンフィグファイルが存在しない場合や一部フィールドが
 // 指定されていない場合に使用されるデフォルト値を返します。
 func defaultConfig() *MarmotdConfig {
@@ -376,10 +370,10 @@ func defaultConfig() *MarmotdConfig {
 			DefaultUnderlayInterface: "",
 			OSVolumeGroup:            db.DefaultOSVolumeGroup,
 			DataVolumeGroup:          db.DefaultDataVolumeGroup,
+			DNSListenAddr:            "127.0.0.1:53",
 		},
 		ClusterConfig: ClusterConfig{
 			APIListenAddr:                     "0.0.0.0:8750",
-			DNSListenAddr:                     "0.0.0.0:53",
 			DNSUpstream:                       "8.8.8.8:53",
 			DNSUpstreamAllowCIDRs:             nil,
 			DeletionDelaySeconds:              10,
@@ -425,11 +419,7 @@ func normalizeConfig(cfg *MarmotdConfig) *MarmotdConfig {
 	}
 	normalized.APIAdvertiseHostBridgeAddress = strings.TrimSpace(normalized.APIAdvertiseHostBridgeAddress)
 	if strings.TrimSpace(normalized.DNSListenAddr) == "" {
-		if resolved, ok := resolveDNSListenAddrFromInterfaces(); ok {
-			normalized.DNSListenAddr = resolved
-		} else {
-			normalized.DNSListenAddr = defaults.DNSListenAddr
-		}
+		normalized.DNSListenAddr = defaults.DNSListenAddr
 	}
 	if strings.TrimSpace(normalized.DNSUpstream) == "" {
 		normalized.DNSUpstream = defaults.DNSUpstream
@@ -513,59 +503,6 @@ func normalizeConfig(cfg *MarmotdConfig) *MarmotdConfig {
 	}
 
 	return normalized
-}
-
-func resolveDNSListenAddrFromInterfaces() (string, bool) {
-	ifaces, err := listInterfaces()
-	if err != nil {
-		return "", false
-	}
-
-	sort.Slice(ifaces, func(i, j int) bool {
-		return ifaces[i].Index < ifaces[j].Index
-	})
-
-	startIdx := 0
-	for i, iface := range ifaces {
-		if iface.Name == "lo" {
-			startIdx = i + 1
-			break
-		}
-	}
-
-	for i := startIdx; i < len(ifaces); i++ {
-		iface := ifaces[i]
-		addrs, err := listInterfaceAddrs(iface)
-		if err != nil {
-			continue
-		}
-		for _, addr := range addrs {
-			if ip := extractIPv4(addr); ip != nil {
-				return net.JoinHostPort(ip.String(), "53"), true
-			}
-		}
-	}
-
-	return "", false
-}
-
-func extractIPv4(addr net.Addr) net.IP {
-	switch v := addr.(type) {
-	case *net.IPNet:
-		ip := v.IP.To4()
-		if ip == nil || ip.IsLoopback() {
-			return nil
-		}
-		return ip
-	case *net.IPAddr:
-		ip := v.IP.To4()
-		if ip == nil || ip.IsLoopback() {
-			return nil
-		}
-		return ip
-	default:
-		return nil
-	}
 }
 
 func trimNonEmptyStrings(values []string) []string {

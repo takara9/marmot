@@ -14,7 +14,7 @@ import (
 const validClusterConfigJSON = `{
   "domain": "labo.local",
   "etcd_url": "http://10.1.0.13:2379",
-  "dns_listen_addr": "192.168.1.8:53",
+  "dns_upstream": "192.168.1.8:53",
   "overlay_mtu": 1442,
   "tls_cert_file": "/root/certs/marmot.crt",
   "tls_key_file": "/root/certs/marmot.key",
@@ -27,7 +27,7 @@ const validClusterConfigJSON = `{
   "ceph_enabled": true,
   "ceph_pool_by_class": [{"storageClass": "hdd", "pool": "marmot-hdd"}],
   "node_overrides": {
-    "hv3": {"dns_listen_addr": "0.0.0.0:53"},
+    "hv3": {"dns_upstream": "0.0.0.0:53"},
     "hv4": {"dns_upstream": "10.245.0.1:53", "ceph_enabled": false}
   }
 }`
@@ -67,7 +67,7 @@ func TestParseClusterConfigFile_SplitsSharedAndNodeOverrides(t *testing.T) {
 	if got := string(file.Shared["domain"]); got != `"labo.local"` {
 		t.Errorf("Shared[domain] = %s", got)
 	}
-	if len(file.NodeOverrides) != 2 || string(file.NodeOverrides["hv3"]["dns_listen_addr"]) != `"0.0.0.0:53"` {
+	if len(file.NodeOverrides) != 2 || string(file.NodeOverrides["hv3"]["dns_upstream"]) != `"0.0.0.0:53"` {
 		t.Errorf("NodeOverrides = %v", file.NodeOverrides)
 	}
 
@@ -265,6 +265,7 @@ func TestClusterConfigFile_ValidateStorageClasses(t *testing.T) {
 func TestClusterConfigFile_ValidateNodeOverrides(t *testing.T) {
 	for name, override := range map[string]string{
 		"node-only key":             `{"default_underlay_interface":"br1"}`,
+		"dns_listen_addr":           `{"dns_listen_addr":"0.0.0.0:53"}`,
 		"node_name":                 `{"node_name":"hv3"}`,
 		"etcd_url":                  `{"etcd_url":"http://x:2379"}`,
 		"storage_classes":           `{"storage_classes":[]}`,

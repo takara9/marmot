@@ -15,7 +15,7 @@ import (
 const joinSharedConfig = `{
   "domain": "labo.local",
   "etcd_url": "http://10.1.0.13:2379",
-  "dns_listen_addr": "192.168.1.8:53",
+  "dns_upstream": "192.168.1.8:53",
   "overlay_mtu": 1442,
   "host-bridge-ip-net-addr": "192.168.1.0/24",
   "host-bridge-ip-addr-start": "192.168.1.170",
@@ -48,21 +48,21 @@ var _ = Describe("join が使う共有設定の部品", func() {
 
 		It("共有設定と、このノードの node_overrides を読み、実効値を作る", func() {
 			store := storeWithSharedConfig(joinSharedConfig, map[string]string{
-				"hv2": `{"dns_listen_addr":"0.0.0.0:53","overlay_mtu":1400}`,
-				"hv9": `{"dns_listen_addr":"10.9.9.9:53"}`,
+				"hv2": `{"dns_upstream":"0.0.0.0:53","overlay_mtu":1400}`,
+				"hv9": `{"dns_upstream":"10.9.9.9:53"}`,
 			})
 
 			cluster, err := ReadClusterSharedConfig(store, "hv2")
 
 			Expect(err).NotTo(HaveOccurred())
 			Expect(cluster).NotTo(BeNil())
-			Expect(string(cluster.Overrides)).To(Equal(`{"dns_listen_addr":"0.0.0.0:53","overlay_mtu":1400}`), "他のノードの node_overrides を読まないこと")
-			Expect(string(cluster.Effective["dns_listen_addr"])).To(Equal(`"0.0.0.0:53"`), "node_overrides が、共有値を上書きすること")
+			Expect(string(cluster.Overrides)).To(Equal(`{"dns_upstream":"0.0.0.0:53","overlay_mtu":1400}`), "他のノードの node_overrides を読まないこと")
+			Expect(string(cluster.Effective["dns_upstream"])).To(Equal(`"0.0.0.0:53"`), "node_overrides が、共有値を上書きすること")
 			Expect(string(cluster.Effective["overlay_mtu"])).To(Equal("1400"))
 			Expect(string(cluster.Effective["domain"])).To(Equal(`"labo.local"`), "上書きの無い項目は、共有値のままであること")
 			var shared map[string]json.RawMessage
 			Expect(json.Unmarshal(cluster.Shared, &shared)).To(Succeed())
-			Expect(string(shared["dns_listen_addr"])).To(Equal(`"192.168.1.8:53"`), "Shared は、node_overrides の適用前の値であること")
+			Expect(string(shared["dns_upstream"])).To(Equal(`"192.168.1.8:53"`), "Shared は、node_overrides の適用前の値であること")
 		})
 
 		It("このノードの node_overrides が無ければ、Overrides は空", func() {
@@ -165,7 +165,7 @@ var _ = Describe("join が使う共有設定の部品", func() {
 		})
 
 		It("host-bridge 以外の共有項目の差異は、返さない（node_overrides で維持できるため）", func() {
-			local := `{"node_name":"hv2","domain":"other.example","dns_listen_addr":"1.1.1.1:53","overlay_mtu":1000}`
+			local := `{"node_name":"hv2","domain":"other.example","dns_upstream":"1.1.1.1:53","overlay_mtu":1000}`
 
 			diffs, err := HostBridgeDifferences([]byte(local), cluster)
 

@@ -31,6 +31,84 @@ etcdの可用性は、etcdクラスタを構成することで対応を計画し
 - 全ノードで、一意な HOSTID を設定すること（後述の「ベアメタル導入時のユニークな hostid 設定」を参照）。
 - 全ノードで、`node_name`（`/etc/marmot/marmotd.json`）が重複していないこと。
 - ノード間で、次のポートが通ること。etcd は TCP 2379、OVN SB DB は TCP 6642、Geneve は UDP 6081 です。
+- マスターの `/etc/marmot/marmotd.json` の共有項目（`host-bridge-*`、`dns_upstream` など）が、クラスタの共有設定になります。`init` の前に、値を確認してください（次の「クラスタの共有設定」を参照）。
+- 各ノードの `marmotd.json` に、そのノードが持つ IP の `dns_listen_addr`（例: `"192.168.1.201:53"`）を設定してください。`dns_listen_addr` は、ノードごとの項目です。省略すると `127.0.0.1:53` になり、他のノードや VM からは参照できません。
+
+## クラスタの共有設定
+
+クラスタでは、`marmotd.json` の項目を、ノード固有の項目と、クラスタで共有する項目に分けて管理します。
+共有項目は etcd（`/marmot/cluster/config`）に保存され、各ノードの marmotd は、起動時に etcd の値を読み込んで適用します。
+ノードごとに値を変えたい共有項目は、`node_overrides` で上書きします。
+
+| 区分 | 主な項目 | 保存先 |
+|---|---|---|
+| ノード固有 | `node_name`、`dns_listen_addr`、`default_underlay_interface`、`os_volume_group`、`data_volume_group`、`iscsi_server`、`storage_classes[].volume_group` | 各ノードの `/etc/marmot/marmotd.json` |
+| 起動用 | `etcd_url` | 各ノードの `/etc/marmot/marmotd.json`（マスターの etcd を指す） |
+| 共有 | `domain`、`api_listen_addr`、`api-advertise-host-bridge-address`、`dns_upstream`、`dns_client_allow_cidrs`、`overlay_mtu`、`host-bridge-*`、`os_images`、`loki_push_url`、`tls_cert_file`、`tls_key_file`、`ceph_*`、各種タイムアウトなど | etcd |
+| ノードごとの上書き | 共有項目のうち、特定のノードだけ値を変えたいもの | etcd（`node_overrides`） |
+
+全項目の分類は、[MEMO-cluster-shared-config.md](MEMO-cluster-shared-config.md) を参照してください。
+
+- `init` は、マスターの `marmotd.json` から共有項目を取り出して、`/etc/marmot/cluster-config.json`（0600）へ書き出し、etcd へ登録します。
+  その後、マスターの `marmotd.json` からは共有項目を取り除きます（元のファイルは `marmotd.json.bak` へ退避）。
+- `join` は、参加ノードの `marmotd.json` を、ノード固有の項目と `etcd_url` だけにします（元のファイルは `marmotd.json.bak` へ退避）。共有項目は、クラスタの値が使われます。
+- 共有設定の変更元は、`cluster-config.json` です。編集して `maadm cluster config push` で etcd へ反映します。marmotd は、`cluster-config.json` を読まず、etcd だけを参照します。
+- 共有設定は、`/var/lib/marmot/cluster-config.cache.json` にキャッシュされます。起動時に etcd へ届かない場合は、このキャッシュで起動します。
+- 共有設定の変更のうち、`api_listen_addr`、`dns_upstream`、`tls_*`、`loki_push_url`、`overlay_mtu`、`host-bridge-*`、`os_images` は、反映に marmotd の再起動が必要です。
+
+### 共有設定の編集と反映
+
+`maadm cluster config` を、root 権限で実行します。
+
+| サブコマンド | 説明 |
+|---|---|
+| `pull` | etcd の共有設定と、全ノードの `node_overrides` を、設定ファイルへ書き出します（TLS の証明書と秘密鍵は書き出しません）。既存のファイルを上書きするには `--force` が必要です。 |
+| `diff` | 設定ファイルと etcd の差分を表示します。何も変更しません。 |
+| `push` | 設定ファイルを検証して、etcd へ反映します。`--dry-run` で差分の表示だけを行い、`--force` で確認を省略できます。 |
+
+設定ファイルは、`-f` で指定します（既定: `/etc/marmot/cluster-config.json`）。
+
+```console
+root@marmot1:~# maadm cluster config diff
+root@marmot1:~# vi /etc/marmot/cluster-config.json
+root@marmot1:~# maadm cluster config push --dry-run
+root@marmot1:~# maadm cluster config push
+```
+
+- `push` は、etcd の共有設定と `node_overrides` を、ファイルの内容に一致させます。**ファイルに無いノードの `node_overrides` は、etcd から削除されます。**
+  別のノードで編集する場合や、ファイルを失った場合は、先に `pull` で書き出してから編集してください。
+- ファイルに、ノード固有の項目（`etcd_url` を除く）を書くとエラーになります。
+- TLS を使う場合は、ファイルの `tls_cert_file` と `tls_key_file` に、`push` を実行するノードの証明書と秘密鍵のパスを書きます。中身が etcd に保存され、各ノードの `/etc/marmot/tls/` へ書き出されます。
+  両方を省略すると TLS は変更されません。TLS を削除する（HTTP へ切り替える）ときは、`--clear-tls` を指定します。
+
+### ノードごとの上書き（node_overrides）
+
+共有項目のうち、特定のノードだけ値を変える場合は、`cluster-config.json` の `node_overrides` に、ノード名（`node_name`、OS のホスト名）をキーにして書きます。
+書いたキーだけが上書きされ、書かないキーは共有値のままです。
+
+```json
+{
+  "dns_upstream": "8.8.8.8:53",
+  "loki_push_url": "http://192.168.1.9:3100/loki/api/v1/push",
+  "node_overrides": {
+    "marmot2": {
+      "dns_upstream": "10.245.0.1:53"
+    }
+  }
+}
+```
+
+- 上書きできないのは、ノード固有の項目（`dns_listen_addr` を含む）と、`host-bridge-ip-net-addr`、`host-bridge-ip-addr-start`、`host-bridge-ip-addr-end`、`host-bridge-default` です（`push` でエラーになります）。
+- `join` は、参加ノードのローカルの共有項目を、`node_overrides` へ自動で移しません。ローカルの値を維持したい場合は、`join` の前に `node_overrides` へ書いて `push` してください。
+- `dns_listen_addr` は、ノード固有の項目なので、`join` 後も、そのノードの `marmotd.json` に残ります。
+
+#### `dns_listen_addr` が共有設定に残っている旧クラスタ
+
+以前のバージョンでは、`dns_listen_addr` は共有項目でした。etcd の共有設定や `node_overrides` に、この値が残っている場合、marmotd は値を無視して、起動時に警告を出します。
+旧バージョンの `join` は、このキーを参加ノードの `marmotd.json` から取り除いたため、そのノードは、`dns_listen_addr` が省略された状態（`127.0.0.1:53`）になります。次の手順で移行してください。
+
+1. 各ノードの `marmotd.json` に、そのノードが持つ IP の `dns_listen_addr` を書き、`marmot` を再起動する。
+2. マスターで `maadm cluster config pull` し、`cluster-config.json` から `dns_listen_addr`（共有設定と `node_overrides`）を削除して `push` する。`dns_listen_addr` が残っていると、`push` はエラーになります。
 
 ### マスターノードで init を実行する
 
@@ -60,7 +138,8 @@ etcd: http://172.16.100.101:2379
 - `etcd.service` 本体は変更せず、drop-in（`/etc/systemd/system/etcd.service.d/marmot-cluster.conf`）で `DAEMON_ARGS` を上書きして、etcd を `127.0.0.1` と `--etcd-ip` で待ち受けさせる。
   `etcd.service` や `/etc/default/etcd` で独自の引数を指定している場合は、その引数が上書きされるので、drop-in に含めてください。
   また、`ETCD_LISTEN_CLIENT_URLS` と `ETCD_ADVERTISE_CLIENT_URLS` の環境変数（`override.conf` など）が設定されていると、etcd はフラグと競合して起動できないため、drop-in の `UnsetEnvironment=` で無効化する。該当する変数がある場合は、実行前の確認画面に表示される。
-- `marmotd.json` の `etcd_url` と `default_underlay_interface` だけを更新する。他の項目は変更しない。
+- `marmotd.json` の `etcd_url` と `default_underlay_interface` を更新し、共有項目を `cluster-config.json` と etcd へ移して、`marmotd.json` から取り除く。`marmotd.json` に認識できないキーがあるとエラーになる。元のファイルは `marmotd.json.bak` に退避する。
+- 既に `cluster-config.json` がある場合（クラスタの作り直し）は、`cluster-config.json.<日時>.bak` へ退避してから作成する。
 - CLUSTER-ID（UUID v4）とマスターノード名を etcd に保存する。
 - `etcd.service` と `marmot.service` を再起動する。OVN の設定（`ovn-encap-type`、`ovn-encap-ip`、`ovn-remote`）は、起動時に marmotd が自動で行う。
 
@@ -86,8 +165,29 @@ root@marmot2:~# maadm cluster join 6f1c0c0e-.... --master-node 172.16.100.101 --
 - マスターへ接続できない、マスターでクラスタが有効になっていない、または CLUSTER-ID が一致しない。
 - `node_name` または HOSTID が、すでに登録されているノードと重複している。
 
-事前チェックを通ると、marmot を停止して、ローカルの etcd を無効化（`systemctl disable --now etcd`）し、`marmotd.json` の `etcd_url` をマスターの etcd へ変更してから marmot を起動します。
+事前チェックを通ると、marmot を停止して、ローカルの etcd を無効化（`systemctl disable --now etcd`）し、`marmotd.json` を書き換えてから marmot を起動します。
+共有設定が登録されているクラスタでは、`marmotd.json` を、ノード固有の項目と `etcd_url`、`default_underlay_interface` だけにします。共有項目は、クラスタの値に置き換わります（元の内容は `marmotd.json.bak` に退避）。`overlay_mtu` も、クラスタの値を使います。
+`host-bridge-*` がクラスタの値と異なる場合や、underlay インターフェースの MTU が不足する場合は、警告が表示されます。
 マスターの etcd にこのノードが登録されたことを確認して、CLUSTER-ID とノード一覧を表示します。登録を確認できない場合は、元のシングルノード構成へ戻します。
+
+#### join が失敗するとき
+
+`join` のエラーが「ノード ... のクラスタへの登録がタイムアウトした」の場合は、起動した marmotd が異常終了している可能性があります。
+参加ノードで、marmotd のログを確認してください。
+
+```console
+root@marmot2:~# journalctl -u marmot.service --since "-30min" --no-pager | grep -E '"level":"(ERROR|WARN)"'
+```
+
+次のエラーは、`dns_listen_addr` に指定した IP を、このノードが持たない場合に出ます。
+
+```
+Startup preflight check failed: ... failed to check dns listen address 10.1.10.101:53: listen udp ...: bind: cannot assign requested address
+```
+
+この場合は、そのノードの `marmotd.json` の `dns_listen_addr` を、そのノードが持つ IP（または `0.0.0.0:53`）に直して、`join` を再実行してください。
+
+`join` の失敗時は、ロールバックされるため、ノードは単独構成に戻ります。
 
 ### ノードをクラスタから離脱させる
 
@@ -105,6 +205,7 @@ root@marmot2:~# maadm cluster leave 6f1c0c0e-....
 - VM を削除できなかった場合は、メンバーのまま中断します。再実行すると、残りの VM から続行します。
 - 離脱するノードが head の仮想ネットワークは、残りのノードの follower へ引き継ぎます。mgmt 以外で、引き継げる follower が無いものは、割り当て済みの IP アドレスの記録とともに削除します。ただし、持ち主（VM など）が存続する IP の割り当てがある場合は、削除せずに中止します。
 - クラスタから自ノードの情報を削除した後、ローカルの etcd を有効にして、`etcd_url` を `http://127.0.0.1:2379` に戻し、OVN の `ovn-remote` と SB DB 上の chassis を削除して、marmot をシングルノードとして起動します。
+  `leave` が戻すのは `etcd_url` だけです。`init` と `join` が取り除いた共有項目（`host-bridge-*` など）は、`marmotd.json` へ戻りません。単独構成で使う前に、`marmotd.json.bak`（`init` または `join` 前の内容）などを参照して、必要な項目を書き戻してください。
   OVN のクリーンアップに失敗した場合は、警告と手動コマンドを表示して、離脱は完了します。
 - ローカル構成の復元で失敗した場合は、原因を解消して再実行すると、その手順から続行します。
 - 再びクラスタへ参加する場合は、`maadm cluster join` を実行します。
@@ -135,6 +236,7 @@ root@marmot1:~# maadm cluster prune-node 6f1c0c0e-.... m1
 ## 手動での構成手順（maadm を使わない場合）
 
 以降の手順は、`maadm cluster` を使わずに、手作業でクラスタを構成する場合の手順です。
+この手順では、共有設定（etcd）を使わず、各ノードの `marmotd.json` に、すべての項目を書きます。
 「ベアメタル導入時のユニークな hostid 設定」は、maadm を使う場合も必要です。
 「/etc/resolve.confの編集」「イメージの再ロード」「クラスタ構成の確認」は、どちらの場合も共通です。
 手動で構成した場合、`mactl cluster` を使うには、マスターで `maadm cluster init` の実行が必要です。

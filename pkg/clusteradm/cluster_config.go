@@ -20,6 +20,9 @@ const (
 	storageClassKey  = "storage_classes"
 )
 
+// nodeOnlyKeys は、以前は共有項目だったが、ノードごとの項目へ移したキー。共有設定と node_overrides には書けない。
+var nodeOnlyKeys = []string{"dns_listen_addr"}
+
 // requiredClusterConfigKeys は、共有設定に無いと、動作に支障が出る項目。
 // host-bridge の IP ネットワークは、この 3 項目が揃わないと作成できない（pkg/marmotd/server.go の
 // ensureHostBridgeIPNetwork が、揃っていることを要求する）。
@@ -132,6 +135,11 @@ func WriteClusterConfigFile(path string, file *ClusterConfigFile) error {
 // push を実行するノードは、Ceph を使うノードとは限らないため、検証では ceph_enabled を除く
 // （真偽値であることは、withoutCephEnabled が確認する）。Ceph のファイルは、各ノードの起動時に検査される。
 func (f *ClusterConfigFile) Validate() error {
+	for _, key := range nodeOnlyKeys {
+		if _, ok := f.Shared[key]; ok {
+			return fmt.Errorf("%q は、ノードごとの項目です。共有設定には書けません（各ノードの marmotd.json に書いてください）", key)
+		}
+	}
 	for _, key := range requiredClusterConfigKeys {
 		if err := requireNonEmptyString(f.Shared, key); err != nil {
 			return err
@@ -165,6 +173,11 @@ func (f *ClusterConfigFile) Validate() error {
 	}
 	sort.Strings(nodes)
 	for _, node := range nodes {
+		for _, key := range nodeOnlyKeys {
+			if _, ok := f.NodeOverrides[node][key]; ok {
+				return fmt.Errorf("%s[%q]: %q は、ノードごとの項目です。node_overrides には書けません（そのノードの marmotd.json に書いてください）", nodeOverridesKey, node, key)
+			}
+		}
 		for _, key := range []string{tlsCertKey, tlsKeyKey} {
 			if _, ok := f.NodeOverrides[node][key]; ok {
 				return fmt.Errorf("%s[%q]: %s は指定できません（TLS は、共有設定の tls_cert_file / tls_key_file だけで配布します）", nodeOverridesKey, node, key)

@@ -12,8 +12,24 @@
     "10.1.0.0/16"
   ],
   "default_underlay_interface": "br0",
+  "overlay_mtu": 1442,
   "os_volume_group": "",
   "data_volume_group": "",
+  "storage_classes_enabled": false,
+  "storage_classes": [
+    {
+      "name": "nvme",
+      "volume_group": "nvme-vg"
+    },
+    {
+      "name": "ssd",
+      "volume_group": "ssd-vg"
+    },
+    {
+      "name": "hdd",
+      "volume_group": "hdd-vg"
+    }
+  ],
   "deletion_delay_seconds": 10,
   "session_idle_timeout": "5d",
   "image_create_from_vm_timeout_seconds": 600,

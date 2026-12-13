@@ -338,12 +338,12 @@ func TestJoinWithSharedConfigKeepsOnlyNodeSettings(t *testing.T) {
 	if err := json.Unmarshal([]byte(f.config(t)), &got); err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{"node_name", "default_underlay_interface", "os_volume_group", "data_volume_group", "iscsi_server", "storage_classes"} {
+	for _, key := range []string{"node_name", "dns_listen_addr", "default_underlay_interface", "os_volume_group", "data_volume_group", "iscsi_server", "storage_classes"} {
 		if _, ok := got[key]; !ok {
 			t.Errorf("node key %q must be kept: %s", key, f.config(t))
 		}
 	}
-	for _, key := range []string{"overlay_mtu", "domain", "dns_listen_addr", "os_images", "host-bridge-ip-net-addr", "host-bridge-default", "storage_classes_enabled"} {
+	for _, key := range []string{"overlay_mtu", "domain", "os_images", "host-bridge-ip-net-addr", "host-bridge-default", "storage_classes_enabled"} {
 		if _, ok := got[key]; ok {
 			t.Errorf("shared key %q must be removed: %s", key, f.config(t))
 		}
@@ -361,7 +361,7 @@ func TestJoinWithSharedConfigKeepsOnlyNodeSettings(t *testing.T) {
 	if strings.Contains(out.String(), "警告") {
 		t.Errorf("unexpected warning:\n%s", out.String())
 	}
-	if !strings.Contains(out.String(), "共有項目") || !strings.Contains(out.String(), "dns_listen_addr") {
+	if !strings.Contains(out.String(), "共有項目") || !strings.Contains(out.String(), "domain") {
 		t.Errorf("removed shared keys must be listed:\n%s", out.String())
 	}
 
@@ -442,7 +442,7 @@ func TestJoinWarnsWhenHostBridgeDiffersFromCluster(t *testing.T) {
 }
 
 func TestJoinRejectsInvalidSharedConfigBeforeChanging(t *testing.T) {
-	f := newSharedJoinFixture(t, `{"dns_listen_addr": 53}`)
+	f := newSharedJoinFixture(t, `{"dns_upstream": 53}`)
 	if err := Join(context.Background(), f.env, f.opts(), &bytes.Buffer{}); err == nil {
 		t.Fatal("expected error")
 	}
