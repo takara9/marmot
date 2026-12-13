@@ -66,6 +66,18 @@ func applyLeaveShared(data []byte, keys map[string]json.RawMessage) ([]byte, err
 	if err != nil {
 		return nil, err
 	}
+	sharedKeys := toSet(jsonKeysOf(reflect.TypeOf(marmotd.ClusterConfig{})), legacySharedKeys)
+	kept := order[:0:0]
+	for _, key := range order {
+		if inSet(sharedKeys, key) {
+			if _, exists := keys[key]; !exists {
+				delete(values, key)
+				continue
+			}
+		}
+		kept = append(kept, key)
+	}
+	order = kept
 	names := make([]string, 0, len(keys))
 	for key := range keys {
 		names = append(names, key)
