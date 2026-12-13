@@ -3,6 +3,7 @@ package clusteradm
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -214,5 +215,22 @@ func TestPruneNetworksRejectsWrongClusterID(t *testing.T) {
 	}
 	if len(f.master.deletedFollowers) != 0 {
 		t.Fatal("must not change anything")
+	}
+}
+
+func TestPruneDeletesOnlyTargetNodeOverrides(t *testing.T) {
+	f := newPruneFixture(t)
+	f.master.nodeOverrides = map[string]json.RawMessage{
+		pruneTarget: json.RawMessage(`{"overlay_mtu":1400}`),
+		"other":     json.RawMessage(`{"overlay_mtu":1300}`),
+	}
+	if err := Prune(context.Background(), f.env, f.pruneOpts(), &bytes.Buffer{}); err != nil {
+		t.Fatalf("Prune() error = %v", err)
+	}
+	if _, ok := f.master.nodeOverrides[pruneTarget]; ok {
+		t.Error("the target's node_overrides must be deleted")
+	}
+	if _, ok := f.master.nodeOverrides["other"]; !ok {
+		t.Error("other nodes' node_overrides must be kept")
 	}
 }

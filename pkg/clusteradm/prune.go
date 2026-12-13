@@ -259,6 +259,9 @@ func (e *Env) pruneNode(store ClusterStore, t pruneNodeInfo, out io.Writer) erro
 	if err := store.DeleteHostStatus(t.node); err != nil {
 		return fmt.Errorf("ノード %s の情報の削除に失敗しました。再実行してください: %w", t.node, err)
 	}
+	if err := store.DeleteNodeOverrides(t.node); err != nil {
+		return fmt.Errorf("ノード %s の node_overrides の削除に失敗しました。再実行してください: %w", t.node, err)
+	}
 	e.pruneChassis(t.node, out)
 
 	_, _ = fmt.Fprintf(out, "ノード %s の情報を取り除きました。\n", t.node)
