@@ -26,12 +26,71 @@ func leaveSharedKeys(store ClusterStore, nodeName string) (map[string]json.RawMe
 	if err != nil || shared == nil {
 		return nil, err
 	}
-	nodeKeys := toSet(jsonKeysOf(reflect.TypeOf(marmotd.NodeConfig{})))
-	keys := make(map[string]json.RawMessage, len(shared.Effective))
-	for key, raw := range shared.Effective {
-		if !inSet(nodeKeys, key) {
-			keys[key] = raw
+	return effectiveClusterKeys(shared)
+}
+
+// effectiveClusterKeys は、marmotd が起動時に使う ApplyClusterConfig と同じ適用順・旧キー処理で、
+// 共有設定に node_overrides を重ねた実効値を求め、LoadConfig で読み戻せる形式のキーに直す。
+// ceph_enabled は、このノードの /etc/ceph を検査するため、適用から除き、実効値の真偽値を別に加える。
+func effectiveClusterKeys(shared *ClusterSharedConfig) (map[string]json.RawMessage, error) {
+	sharedObject, err := decodeObject(shared.Shared)
+	if err != nil {
+		return nil, err
+	}
+	cephEnabled := sharedObject[cephEnabledKey]
+	if sharedObject, err = withoutCephEnabled(sharedObject); err != nil {
+		return nil, err
+	}
+	sharedJSON, err := json.Marshal(sharedObject)
+	if err != nil {
+		return nil, err
+	}
+	var overridesJSON json.RawMessage
+	if len(shared.Overrides) > 0 {
+		overrideObject, err := decodeObject(shared.Overrides)
+		if err != nil {
+			return nil, err
 		}
+		if raw, ok := overrideObject[cephEnabledKey]; ok {
+			cephEnabled = raw
+		}
+		if overrideObject, err = withoutCephEnabled(overrideObject); err != nil {
+			return nil, err
+		}
+		if overridesJSON, err = json.Marshal(overrideObject); err != nil {
+			return nil, err
+		}
+	}
+	result, err := marmotd.ApplyClusterConfig(&marmotd.MarmotdConfig{}, nil, sharedJSON, overridesJSON)
+	if err != nil {
+		return nil, err
+	}
+
+	data, err := json.Marshal(result.Config.ClusterConfig)
+	if err != nil {
+		return nil, err
+	}
+	keys, err := decodeObject(data)
+	if err != nil {
+		return nil, err
+	}
+	if len(cephEnabled) == 0 {
+		cephEnabled = json.RawMessage("false")
+	}
+	keys[cephEnabledKey] = cephEnabled
+
+	// ceph_pool_by_class は、marmotd.json では配列形式で読むため、map のまま書かない
+	classes := make([]string, 0, len(result.Config.CephPoolByClass))
+	for class := range result.Config.CephPoolByClass {
+		classes = append(classes, class)
+	}
+	sort.Strings(classes)
+	entries := make([]map[string]string, 0, len(classes))
+	for _, class := range classes {
+		entries = append(entries, map[string]string{"storageClass": class, "pool": result.Config.CephPoolByClass[class]})
+	}
+	if keys["ceph_pool_by_class"], err = json.Marshal(entries); err != nil {
+		return nil, err
 	}
 	return keys, nil
 }

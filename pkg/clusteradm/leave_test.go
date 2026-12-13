@@ -551,3 +551,57 @@ func TestLeaveResumeAppliesRecordedSharedConfig(t *testing.T) {
 		t.Errorf("the shared keys record must be removed: %v", err)
 	}
 }
+
+func TestLeaveSharedKeysFollowApplyClusterConfig(t *testing.T) {
+	tests := []struct {
+		name      string
+		shared    string
+		overrides string
+		check     func(t *testing.T, cfg *marmotd.MarmotdConfig)
+	}{
+		{
+			name:      "null override keeps the shared api_listen_addr",
+			shared:    `{"api_listen_addr":"127.0.0.1:8750"}`,
+			overrides: `{"api_listen_addr":null}`,
+			check: func(t *testing.T, cfg *marmotd.MarmotdConfig) {
+				if cfg.APIListenAddr != "127.0.0.1:8750" {
+					t.Errorf("api_listen_addr = %q, want 127.0.0.1:8750", cfg.APIListenAddr)
+				}
+			},
+		},
+		{
+			name:      "legacy override key wins over the shared canonical key",
+			shared:    `{"dns_client_allow_cidrs":["10.0.0.0/8"]}`,
+			overrides: `{"dns_upstream_allow_cidrs":["192.168.0.0/16"]}`,
+			check: func(t *testing.T, cfg *marmotd.MarmotdConfig) {
+				if got := strings.Join(cfg.DNSUpstreamAllowCIDRs, ","); got != "192.168.0.0/16" {
+					t.Errorf("dns_client_allow_cidrs = %q, want 192.168.0.0/16", got)
+				}
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newLeaveFixture(t)
+			node := `{"node_name":"hv3","etcd_url":"http://10.1.0.13:2379","default_underlay_interface":"br0"}`
+			if err := os.WriteFile(f.env.ConfigPath, []byte(node), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.master.PutClusterConfig(json.RawMessage(tt.shared), "hv1", 0); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.master.PutNodeOverrides(testNodeName, json.RawMessage(tt.overrides)); err != nil {
+				t.Fatal(err)
+			}
+			var out bytes.Buffer
+			if err := Leave(context.Background(), f.env, f.opts(), &out); err != nil {
+				t.Fatalf("Leave() error = %v\n%s", err, out.String())
+			}
+			cfg, err := marmotd.LoadConfig(f.env.ConfigPath)
+			if err != nil {
+				t.Fatalf("the restored config must be loadable by marmotd: %v", err)
+			}
+			tt.check(t, cfg)
+		})
+	}
+}
