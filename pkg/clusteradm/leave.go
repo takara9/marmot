@@ -435,6 +435,9 @@ func Leave(ctx context.Context, env *Env, opts LeaveOptions, out io.Writer) erro
   OVN: ovn-remote を削除し、SB DB から chassis を削除
   %s を起動（シングルノード）
 `, info.ClusterId, cfg.NodeName, MarmotUnit, env.ConfigPath, localURL, EtcdUnit, MarmotUnit)
+		if _, err := os.Stat(env.DropInPath); err == nil {
+			summary += fmt.Sprintf("  %s を削除（etcd を 127.0.0.1 で待ち受けるように戻す）\n", env.DropInPath)
+		}
 		if sharedKeys != nil {
 			summary += fmt.Sprintf("  %s へ、クラスタの共有項目 %d 件（このノードの node_overrides を適用した値）を書き戻し\n", env.ConfigPath, len(sharedKeys))
 		}
@@ -539,6 +542,14 @@ func Leave(ctx context.Context, env *Env, opts LeaveOptions, out io.Writer) erro
 	// 共有設定のキャッシュは、クラスタのメンバーだけが使う
 	if err := os.Remove(env.CachePath); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return incomplete("手順4（共有設定のキャッシュの削除）", err)
+	}
+	// init が作った drop-in は、etcd をクラスタ用の IP だけで待ち受けさせる。残すと、127.0.0.1 の etcd_url へ接続できない
+	if err := os.Remove(env.DropInPath); err == nil {
+		if err := env.Systemctl("daemon-reload"); err != nil {
+			return incomplete("手順4（systemd の設定の再読み込み）", err)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return incomplete("手順4（etcd の drop-in の削除）", err)
 	}
 	if err := env.Systemctl("enable", "--now", EtcdUnit); err != nil {
 		return incomplete("手順4（ローカル etcd の起動）", err)

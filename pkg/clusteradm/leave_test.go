@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -603,5 +604,29 @@ func TestLeaveSharedKeysFollowApplyClusterConfig(t *testing.T) {
 			}
 			tt.check(t, cfg)
 		})
+	}
+}
+
+func TestLeaveRemovesEtcdDropIn(t *testing.T) {
+	f := newLeaveFixture(t)
+	if err := os.MkdirAll(filepath.Dir(f.env.DropInPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f.env.DropInPath, []byte("[Service]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := Leave(context.Background(), f.env, f.opts(), &out); err != nil {
+		t.Fatalf("Leave() error = %v\n%s", err, out.String())
+	}
+	if _, err := os.Stat(f.env.DropInPath); !os.IsNotExist(err) {
+		t.Errorf("the drop-in must be removed: %v", err)
+	}
+	wantCalls := "stop marmot.service,stop marmot.service,daemon-reload,enable --now etcd.service,start marmot.service"
+	if strings.Join(f.calls, ",") != wantCalls {
+		t.Errorf("systemctl calls = %v, want %s", f.calls, wantCalls)
+	}
+	if !strings.Contains(out.String(), f.env.DropInPath) {
+		t.Errorf("the summary must mention the drop-in:\n%s", out.String())
 	}
 }
