@@ -135,7 +135,8 @@ etcd: http://172.16.100.101:2379
 
 `init` は、次の変更を行います。
 
-- `etcd.service` 本体は変更せず、drop-in（`/etc/systemd/system/etcd.service.d/marmot-cluster.conf`）で `DAEMON_ARGS` を上書きして、etcd を `127.0.0.1` と `--etcd-ip` で待ち受けさせる。
+- `etcd.service` 本体は変更せず、drop-in（`/etc/systemd/system/etcd.service.d/marmot-cluster.conf`）で `DAEMON_ARGS` を上書きして、etcd を `--etcd-ip` の IP だけで待ち受けさせる（`127.0.0.1` では待ち受けません）。
+  このため、`init` 後にマスターで `etcdctl` を使うときは、`--endpoints=http://<etcd-ip>:2379` を指定してください。`marmotd.json` の `etcd_url` も、`http://<etcd-ip>:2379` に変更されます。
   `etcd.service` や `/etc/default/etcd` で独自の引数を指定している場合は、その引数が上書きされるので、drop-in に含めてください。
   また、`ETCD_LISTEN_CLIENT_URLS` と `ETCD_ADVERTISE_CLIENT_URLS` の環境変数（`override.conf` など）が設定されていると、etcd はフラグと競合して起動できないため、drop-in の `UnsetEnvironment=` で無効化する。該当する変数がある場合は、実行前の確認画面に表示される。
 - `marmotd.json` の `etcd_url` と `default_underlay_interface` を更新し、共有項目を `cluster-config.json` と etcd へ移して、`marmotd.json` から取り除く。`marmotd.json` に認識できないキーがあるとエラーになる。元のファイルは `marmotd.json.bak` に退避する。
