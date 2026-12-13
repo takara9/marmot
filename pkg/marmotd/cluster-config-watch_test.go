@@ -2,6 +2,7 @@ package marmotd
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -61,6 +62,62 @@ func TestClusterConfigReloader_ReloadOnceKeepsConfigWhenEtcdIsUnreachable(t *tes
 	}
 	if got := CurrentConfig().ImageResizeTimeoutSeconds; got == 9999 || got == 4321 {
 		t.Errorf("the running config must be kept, got %d", got)
+	}
+}
+
+func TestClusterConfigReloader_ReloadOnceRetriesWhenCacheIsInvalid(t *testing.T) {
+	withRuntimeConfig(t, reloadBase())
+	readErr := errors.New("etcd unavailable")
+	r := newTestReloader(t, &fakeClusterSource{infoErr: readErr})
+	if err := WriteClusterConfigCache(r.CachePath, ClusterConfigCache{
+		NodeName: "hv2",
+		Shared:   json.RawMessage(`{"session_idle_timeout":"forever"}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	plan, err := r.ReloadOnce()
+	if plan != nil || !errors.Is(err, errClusterConfigUnreadable) || !errors.Is(err, readErr) {
+		t.Fatalf("plan = %+v, err = %v; want unreadable etcd error", plan, err)
+	}
+	if got := CurrentConfig().SessionIdleTimeout; got != "1h" {
+		t.Errorf("the running config must be kept, got %q", got)
+	}
+}
+
+type recoveringClusterSource struct {
+	*fakeClusterSource
+	loads atomic.Int32
+}
+
+func (s *recoveringClusterSource) GetClusterInfo() (*api.ClusterInfo, error) {
+	if s.loads.Add(1) == 1 {
+		return nil, os.ErrDeadlineExceeded
+	}
+	return s.fakeClusterSource.GetClusterInfo()
+}
+
+func TestClusterConfigReloader_RetriesAfterInvalidCacheUntilEtcdRecovers(t *testing.T) {
+	withRuntimeConfig(t, reloadBase())
+	src := &recoveringClusterSource{fakeClusterSource: enabledClusterSource(`{"image_resize_timeout_seconds":4321}`, "")}
+	r := newTestReloader(t, src)
+	if err := WriteClusterConfigCache(r.CachePath, ClusterConfigCache{
+		NodeName: "hv2",
+		Shared:   json.RawMessage(`{"session_idle_timeout":"forever"}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if !r.reloadAndLog(ctx) {
+		t.Fatal("reload stopped before etcd recovered")
+	}
+	if got := src.loads.Load(); got != 2 {
+		t.Errorf("loads = %d, want 2", got)
+	}
+	if got := CurrentConfig().ImageResizeTimeoutSeconds; got != 4321 {
+		t.Errorf("recovered config was not applied: %d", got)
 	}
 }
 

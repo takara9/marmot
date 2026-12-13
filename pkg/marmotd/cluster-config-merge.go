@@ -388,7 +388,7 @@ func ResolveClusterConfig(src ClusterConfigSource, local *MarmotdConfig, localRa
 	}
 	result, err := ApplyClusterConfig(local, nodeStorageClasses, cache.Shared, cache.Overrides)
 	if err != nil {
-		return nil, fmt.Errorf("the cluster config cache is invalid: %w", err)
+		return nil, fmt.Errorf("the cluster config cache is invalid (%w): %w", err, readErr)
 	}
 	result.Source = ClusterConfigSourceCache
 	result.Warnings = append(result.Warnings, fmt.Sprintf("using the cached cluster config because etcd is unreachable: %v", readErr))
