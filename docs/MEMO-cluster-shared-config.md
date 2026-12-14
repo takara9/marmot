@@ -1,6 +1,6 @@
 # クラスタ共有設定の設計メモ
 
-marmot をクラスタ化したとき、ノード固有の設定を除く `marmotd.json` の項目を etcd に置き、マスターノードの設定をクラスタで共有する設計のメモです。現時点では未実装で、設計方針と実装の段階をまとめています。
+marmot をクラスタ化したとき、ノード固有の設定を除く `marmotd.json` の項目を etcd に置き、マスターノードの設定をクラスタで共有する設計のメモです。段階 1〜3（共有設定の読み込み、maadm の対応、動的反映）は実装済みで、設計方針と実装の段階をまとめています。
 
 ## 背景と現状
 
@@ -59,10 +59,9 @@ JSON のキー `storage_classes` は、ノード側と共有側で、別の構�
     - `maadm cluster join` は、元の `marmotd.json` を `.bak` に保存し、ローカルの `marmotd.json` に、ノード固有の項目と `etcd_url` だけを書く。
     - `maadm cluster leave` は、etcd の現在の共有項目に、そのノードの `node_overrides` を適用した値（実効値）を、`marmotd.json` に書き戻し、元のシングルノード構成に戻す。そのノードの `node_overrides`（`/marmot/cluster/config/nodes/<node_name>`）は、etcd から削除する。`prune-node` も、対象ノードの `node_overrides` を削除する。TLS 鍵は、`/etc/marmot/tls/` の書き出し済みのファイルを指す。現行の `leave` は `etcd_url` だけを戻すため、この書き戻しがないと、`host-bridge-*` などを失った設定ファイルになる。
     - `push` は、共有側に無いと動作に支障が出る項目（`host-bridge-*` など）を必須項目として検証する。
-5. **変更の反映**: marmotd が `/marmot/cluster/config` を watch する。変更を受け取ったら、`normalizeConfig` とバリデーションを先に通し、失敗した場合は、現在の設定を保持してエラーをログに出す（`SetRuntimeConfig` は、不正な `session_idle_timeout` などで `panic` するため、検証前に呼ばない）。以下は、現行コードの読み取り方に基づく初期の分類であり、段階 3 で、項目ごとに確認して確定する。
-    - 呼び出しのたびに `CurrentConfig()` を読むため、次の処理から反映できる見込みの項目: 各種タイムアウト、`session_idle_timeout`、`api-advertise-host-bridge-address`、`ceph_*`、`deletion_delay_seconds`。
-    - 反映の契機の確認が必要な項目: `management_network_acl_allow`、`apt_cacher_ng_enabled`（mgmt ネットワークの controller が読む。既存のネットワークへの再適用が必要か確認する）。
-    - 再起動が必要な項目: `os_images`（起動時に取得する）、`api_listen_addr`、`dns_upstream`、`dns_client_allow_cidrs`、`tls_*`、`loki_push_url`、`overlay_mtu`、`host-bridge-*`。ログに「要再起動」と示す。
+5. **変更の反映**（段階 3 で実装済み）: marmotd が `/marmot/cluster/config`（`nodes/` 配下の node_overrides を含む）を watch する。通知を 500ms まとめて、起動時と同じ処理で設定を読み直し、反映できる項目だけを実行中の設定へ入れ替える。`normalizeConfig` とバリデーションを先に通し、失敗した場合や etcd から読めない場合は、キャッシュを使わず、現在の設定を保持してエラーをログに出す（`SetRuntimeConfig` は、不正な `session_idle_timeout` などで `panic` するため、検証前に呼ばない）。単独ノードでは、監視しない。分類は、`pkg/marmotd/cluster-config-reload.go` の一覧で決め、全キーが、どちらかに分類済みであることを、単体テストで検証する。
+    - 再起動なしで反映する項目: 各種タイムアウト、`session_idle_timeout`、`api-advertise-host-bridge-address`、`ceph_*`（`ceph_enabled` は、`/etc/ceph` の検査が通る場合だけ）、`image_sync_http_allowed_heads`、`storage_classes_enabled` と `storage_classes`、`apt_cacher_ng_enabled`（新しく作る VM から効く）。
+    - 再起動が必要な項目: `domain`、`api_listen_addr`、`dns_upstream`、`dns_client_allow_cidrs`、`overlay_mtu`、`host-bridge-*`、`deletion_delay_seconds`（起動時にコントローラーへ渡す）、`os_images`（起動時に取得する）、`loki_push_url`、`tls_*`、`management_network_acl_allow`（既存のネットワークへの再適用の契機を確認できていないため）。変更を検知すると、反映せず、ログに警告（要再起動）を出す。
 6. **編集手段（設定ファイル + `maadm cluster config push`）**: 一般ユーザー向けの `mactl` には、編集手段を持たせない。管理者用の `maadm`（root 権限で etcd を直接操作する）で行う。
     - **変更元（source of truth）**: 管理ノードの `/etc/marmot/cluster-config.json`。共有項目だけを持つ。`node_overrides` と TLS の指定も、このファイルに書く。管理者は Git などで版管理できる。
     - **実行時の正**: etcd の `/marmot/cluster/config`。marmotd は etcd だけを参照し、`cluster-config.json` は読まない。
@@ -220,7 +219,7 @@ JSON のキー `storage_classes` は、ノード側と共有側で、別の構�
         - 1-1d: `pkg/marmotd/marmotd-config.go`（`NodeConfig` と `ClusterConfig` への分割と、埋め込み）、`pkg/marmotd/marmotd-config-classes_test.go`（新規。全キーの分類テスト）
         - 1-1a〜1-1c は、テストの書き換えだけで、動作を変えない。
 2. **maadm の対応**: `maadm cluster init`、`join`、`leave`、`prune-node` の対応（`marmotd.json` の書き換えと `.bak` の保存、`leave` での共有項目の書き戻し、`init` の etcd 側のロールバック、`leave` と `prune-node` での `node_overrides` の削除を含む）、`maadm cluster config push|diff|pull`（`cluster-config.json` の読み書き、`node_overrides` の保存、TLS の中身の `/marmot/cluster/tls` への保存を含む）。TLS を、この段階に含める。`maadm` の既存の JSON 更新関数（`pkg/clusteradm/config.go` の `updateJSONStrings` など）は、キーの更新と追加だけで、削除できないため、`join` と `init` での共有項目の取り除きには、キーの削除に対応する関数を追加する。`init` が `marmotd.json` から `tls_*` を取り除くため、etcd への TLS の保存を後の段階に回すと、マスターの API が HTTP に変わってしまうためである。
-3. **動的反映**: marmotd による `/marmot/cluster/config` の watch。`mactl` と REST API には、変更を加えない。
+3. **動的反映**（実装済み）: marmotd による `/marmot/cluster/config` の watch。`mactl` と REST API には、変更を加えない。
 
 ## 関連ドキュメント
 

@@ -54,7 +54,10 @@ etcdの可用性は、etcdクラスタを構成することで対応を計画し
 - `join` は、参加ノードの `marmotd.json` を、ノード固有の項目と `etcd_url` だけにします（元のファイルは `marmotd.json.bak` と `marmotd.json.pre-join` へ退避。`leave` は `.bak` を上書きするため、`join` 前の内容は `.pre-join` に残る）。共有項目は、クラスタの値が使われます。
 - 共有設定の変更元は、`cluster-config.json` です。編集して `maadm cluster config push` で etcd へ反映します。marmotd は、`cluster-config.json` を読まず、etcd だけを参照します。
 - 共有設定は、`/var/lib/marmot/cluster-config.cache.json` にキャッシュされます。起動時に etcd へ届かない場合は、このキャッシュで起動します。
-- 共有設定の変更のうち、`api_listen_addr`、`dns_upstream`、`tls_*`、`loki_push_url`、`overlay_mtu`、`host-bridge-*`、`os_images` は、反映に marmotd の再起動が必要です。
+- `push` した共有設定の変更は、稼働中の marmotd が検知して、次の項目だけを、再起動なしで反映します。
+  各種タイムアウト、`session_idle_timeout`、`api-advertise-host-bridge-address`、`ceph_*`、`image_sync_http_allowed_heads`、`storage_classes_enabled` と `storage_classes`、`apt_cacher_ng_enabled`（新しく作る VM から効きます）。
+- 上記以外の項目（`domain`、`api_listen_addr`、`dns_upstream`、`dns_client_allow_cidrs`、`overlay_mtu`、`host-bridge-*`、`deletion_delay_seconds`、`os_images`、`loki_push_url`、`tls_*`、`management_network_acl_allow`）は、反映に marmotd の再起動が必要です。変更を検知した marmotd は、ログに警告を出します。
+- 変更が不正な場合（値の誤り、`ceph_enabled` で `/etc/ceph` が無い場合など）や、etcd から読めない場合、marmotd は現在の設定を保持して、ログにエラーを出します。`journalctl -u marmot` で確認してください。
 
 ### 共有設定の編集と反映
 
