@@ -284,6 +284,15 @@ func main() {
 	}
 	addStopper("scheduler-controller", schedc.Stop)
 
+	// クラスタ共有設定の変更を、再起動なしで反映する（単独ノードでは何もしない）。
+	// 反映できなくても、marmotd の動作は妨げないため、失敗は警告に留める
+	stopReloader, err := marmotd.StartClusterConfigReloader(context.Background(), *configPath, cfg.NodeName, cfg.EtcdURL)
+	if err != nil {
+		slog.Warn("Failed to start the cluster config reloader; shared config changes need a restart", "err", err)
+	} else {
+		addStopper("cluster-config-reloader", stopReloader)
+	}
+
 	slog.Debug("Starting API server", "addr", cfg.APIListenAddr)
 
 	serveErr := make(chan error, 1)
