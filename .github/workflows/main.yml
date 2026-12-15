@@ -456,6 +456,33 @@ jobs:
       run: |
         sudo env PATH=/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin ./tools/teardown-libvirt-networks.sh
 
+  mke-vm-e2e:
+    runs-on: [ self-hosted, any ]
+    needs:
+      - system-tests
+    if: always()
+    steps:
+    - uses: actions/checkout@v5
+    - name: OVNパッケージのインストール確認(mgmtネットワーク用, issue #696)
+      run: |
+        sudo apt-get update || true
+        sudo apt-get install -y ovn-central ovn-host
+    - name: 仮想ネットワーク作成
+      run: |
+        sudo env PATH=/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin ./tools/setup-libvirt-networks.sh
+    - name: mke-manifests同期 (tools/deb/postinstと同じcp -aロジック)
+      run: |
+        sudo mkdir -p /var/lib/marmot/mke-manifests
+        sudo cp -a mke/. /var/lib/marmot/mke-manifests/
+    - name: MKEノード実VM E2Eテスト
+      run: |
+        cd pkg/marmotd
+        sudo env PATH=/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin make test-mke-vm-e2e
+        cd ../..
+    - name: 仮想ネットワーク削除
+      if: always()
+      run: |
+        sudo env PATH=/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin ./tools/teardown-libvirt-networks.sh
 
     #- name: Test cmd/maadm
     #  run: | 
@@ -465,8 +492,8 @@ jobs:
     #    sudo -s chmod 755 bin
     #    sudo env PATH=/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin make test
     #    sudo rm -fr bin
-    #    cd ../..
- 
+    #    cd ../.. 
+
   module-tests-end:
     runs-on: [ self-hosted, any ]
     needs: 
@@ -493,44 +520,15 @@ jobs:
       - mactl-vm-deploy-1
       - mactl-vm-deploy-2
       - mactl-vm-deploy-3
+      - mke-vm-e2e
     steps:
     - uses: actions/checkout@v5
-
-  mke-vm-e2e:
-    runs-on: [ self-hosted, any ]
-    needs:
-      - module-tests-end
-      - system-tests-end
-    if: always()
-    steps:
-    - uses: actions/checkout@v5
-    - name: OVNパッケージのインストール確認(mgmtネットワーク用, issue #696)
-      run: |
-        sudo apt-get update || true
-        sudo apt-get install -y ovn-central ovn-host
-    - name: 仮想ネットワーク作成
-      run: |
-        sudo env PATH=/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin ./tools/setup-libvirt-networks.sh
-    - name: mke-manifests同期 (tools/deb/postinstと同じcp -aロジック)
-      run: |
-        sudo mkdir -p /var/lib/marmot/mke-manifests
-        sudo cp -a mke/. /var/lib/marmot/mke-manifests/
-    - name: MKEノード実VM E2Eテスト
-      run: |
-        cd pkg/marmotd
-        sudo env PATH=/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin make test-mke-vm-e2e
-        cd ../..
-    - name: 仮想ネットワーク削除
-      if: always()
-      run: |
-        sudo env PATH=/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin ./tools/teardown-libvirt-networks.sh
 
   final-cleanup:
     runs-on: [ self-hosted, any ]
     needs: 
       - module-tests-end
       - system-tests-end
-      - mke-vm-e2e
     steps:
     - uses: actions/checkout@v5
     - name: 最終クリーンアップ
