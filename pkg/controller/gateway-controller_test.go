@@ -439,7 +439,16 @@ func TestGatewayControllerDeletesGatewayWhenInternalServerMissing(t *testing.T) 
 	}
 }
 
-func mustCreateVirtualNetwork(t *testing.T, database *db.Database, name string) api.VirtualNetwork {
+// testingT は *testing.T と Ginkgo の GinkgoT() の両方を受け取れるテストヘルパー用の最小インターフェース。
+type testingT interface {
+	Helper()
+	Fatalf(format string, args ...any)
+	Skip(args ...any)
+	Skipf(format string, args ...any)
+	Cleanup(func())
+}
+
+func mustCreateVirtualNetwork(t testingT, database *db.Database, name string) api.VirtualNetwork {
 	t.Helper()
 	vnet, err := database.CreateVirtualNetwork(api.VirtualNetwork{
 		ApiVersion: "v1",
@@ -533,7 +542,7 @@ func setupGatewayAnsibleTestHooks(t *testing.T, runner func(playbookPath, gatewa
 	})
 }
 
-func newGatewayTestDatabase(t *testing.T) *db.Database {
+func newGatewayTestDatabase(t testingT) *db.Database {
 	t.Helper()
 	endpoint := strings.TrimSpace(os.Getenv("MARMOT_TEST_ETCD_ENDPOINT"))
 	if endpoint == "" {
@@ -551,7 +560,7 @@ func newGatewayTestDatabase(t *testing.T) *db.Database {
 	return database
 }
 
-func startGatewayTestEtcdContainer(t *testing.T) string {
+func startGatewayTestEtcdContainer(t testingT) string {
 	t.Helper()
 	if _, err := exec.LookPath("docker"); err != nil {
 		t.Skip("docker command not found; set MARMOT_TEST_ETCD_ENDPOINT to run gateway controller tests without docker")
@@ -588,7 +597,7 @@ func startGatewayTestEtcdContainer(t *testing.T) string {
 	return ""
 }
 
-func getFreeTCPPort(t *testing.T) int {
+func getFreeTCPPort(t testingT) int {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

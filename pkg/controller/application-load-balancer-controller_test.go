@@ -5,637 +5,402 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"testing"
 	"time"
 
 	"github.com/takara9/marmot/api"
 	"github.com/takara9/marmot/pkg/db"
 	"github.com/takara9/marmot/pkg/marmotd"
 	"github.com/takara9/marmot/pkg/util"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
 )
 
-func TestLoadBalancerControllerStateTransitions(t *testing.T) {
-	database := newGatewayTestDatabase(t)
-	var desiredHash string
-	setupApplicationLoadBalancerAnsibleTestHooks(t, func(playbookPath, targetAddress, privateKeyPath string) error {
-		if _, err := os.Stat(playbookPath); err != nil {
-			return err
+var _ = Describe("ApplicationLoadBalancer コントローラー", func() {
+	var (
+		database *db.Database
+		ctrl     *albController
+	)
+
+	BeforeEach(func() {
+		database = newGatewayTestDatabase(GinkgoT())
+		ctrl = &albController{
+			db:            database,
+			marmot:        &marmotd.Marmot{NodeName: "hvc", Db: database},
+			deletionDelay: 15 * time.Second,
 		}
-		if strings.TrimSpace(targetAddress) == "" || strings.TrimSpace(privateKeyPath) == "" {
-			t.Fatalf("ansible runner received empty arguments: target=%q key=%q", targetAddress, privateKeyPath)
+	})
+
+	// 指定した ID のロードバランサーを取得して返す。
+	getLoadBalancer := func(lbID string) api.ApplicationLoadBalancer {
+		GinkgoHelper()
+		lb, err := database.GetLoadBalancerById(lbID)
+		Expect(err).NotTo(HaveOccurred())
+		return lb
+	}
+
+	// ロードバランサーが期待するステータスコードであることを検証する。
+	expectStatus := func(lb api.ApplicationLoadBalancer, want int) {
+		GinkgoHelper()
+		Expect(lb.Status).NotTo(BeNil())
+		Expect(lb.Status.StatusCode).To(Equal(want))
+	}
+
+	// Pending → Provisioning の reconcile を実行し、管理対象サーバーを RUNNING にして
+	// Configuring 状態のロードバランサーを返す。
+	reconcileToConfiguring := func(created api.ApplicationLoadBalancer) api.ApplicationLoadBalancer {
+		GinkgoHelper()
+		lbID := api.LoadBalancerID(created)
+		ctrl.reconcileApplicationLoadBalancerPending(created)
+		afterPending := getLoadBalancer(lbID)
+		serverID := applicationLoadBalancerManagedServerID(afterPending)
+		Expect(database.UpdateServerStatus(serverID, db.SERVER_RUNNING, "")).To(Succeed())
+		ctrl.reconcileApplicationLoadBalancerProvisioning(afterPending)
+		return getLoadBalancer(lbID)
+	}
+
+	// 現在のバックエンドから期待される desired 構成ハッシュを計算する。
+	calcDesiredHash := func(lb api.ApplicationLoadBalancer) string {
+		GinkgoHelper()
+		listenerBackends, err := ctrl.resolveApplicationLoadBalancerListenerBackends(lb)
+		Expect(err).NotTo(HaveOccurred())
+		hash, err := desiredApplicationLoadBalancerConfigHash(lb, listenerBackends)
+		Expect(err).NotTo(HaveOccurred())
+		return hash
+	}
+
+	Describe("状態遷移", func() {
+		It("Pending から Active まで遷移する", func() {
+			var desiredHash string
+			setupApplicationLoadBalancerAnsibleTestHooks(func(playbookPath, targetAddress, privateKeyPath string) error {
+				if _, err := os.Stat(playbookPath); err != nil {
+					return err
+				}
+				Expect(strings.TrimSpace(targetAddress)).NotTo(BeEmpty())
+				Expect(strings.TrimSpace(privateKeyPath)).NotTo(BeEmpty())
+				return nil
+			}, func(targetAddress, privateKeyPath string) (applicationLoadBalancerAgentState, error) {
+				return applicationLoadBalancerAgentState{LastAppliedHash: desiredHash, LastAppliedAt: time.Now().UTC().Add(time.Hour)}, nil
+			})
+
+			_ = mustCreateVirtualNetwork(GinkgoT(), database, "web-servers")
+			mustCreateLoadBalancerBackendServer(database, "web-a", "web-servers", "172.16.10.11")
+			created := mustCreateLoadBalancer(database, "lb-unit", "web-servers", "192.168.1.120")
+			lbID := api.LoadBalancerID(created)
+
+			ctrl.reconcileApplicationLoadBalancerPending(created)
+			afterPending := getLoadBalancer(lbID)
+			expectStatus(afterPending, db.LOAD_BALANCER_PROVISIONING)
+
+			serverID := applicationLoadBalancerManagedServerID(afterPending)
+			Expect(serverID).NotTo(BeEmpty())
+			_, err := database.GetServerById(serverID)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(database.UpdateServerStatus(serverID, db.SERVER_RUNNING, "")).To(Succeed())
+
+			ctrl.reconcileApplicationLoadBalancerProvisioning(getLoadBalancer(lbID))
+			afterProvisioning := getLoadBalancer(lbID)
+			expectStatus(afterProvisioning, db.LOAD_BALANCER_CONFIGURING)
+
+			desiredHash = calcDesiredHash(afterProvisioning)
+			ctrl.reconcileApplicationLoadBalancerConfiguring(afterProvisioning)
+			expectStatus(getLoadBalancer(lbID), db.LOAD_BALANCER_ACTIVE)
+		})
+
+		It("エージェントの適用完了を待つ間は Configuring のままで、適用済みハッシュは空である", func() {
+			setupApplicationLoadBalancerAnsibleTestHooks(func(playbookPath, targetAddress, privateKeyPath string) error {
+				return nil
+			}, func(targetAddress, privateKeyPath string) (applicationLoadBalancerAgentState, error) {
+				return applicationLoadBalancerAgentState{}, nil
+			})
+
+			_ = mustCreateVirtualNetwork(GinkgoT(), database, "web-servers")
+			mustCreateLoadBalancerBackendServer(database, "web-a", "web-servers", "172.16.10.11")
+			created := mustCreateLoadBalancer(database, "lb-wait", "web-servers", "192.168.1.124")
+			lbID := api.LoadBalancerID(created)
+
+			ctrl.reconcileApplicationLoadBalancerConfiguring(reconcileToConfiguring(created))
+
+			afterConfiguring := getLoadBalancer(lbID)
+			expectStatus(afterConfiguring, db.LOAD_BALANCER_CONFIGURING)
+			// エージェントが適用を確認するまで applied は空、プレイブック配備後なので staged は設定済み。
+			Expect(applicationLoadBalancerAppliedConfigHash(afterConfiguring)).To(BeEmpty())
+			Expect(applicationLoadBalancerStagedConfigHash(afterConfiguring)).NotTo(BeEmpty())
+		})
+
+		It("エージェントの適用結果が古い場合は Configuring のままである", func() {
+			var desiredHash string
+			setupApplicationLoadBalancerAnsibleTestHooks(func(playbookPath, targetAddress, privateKeyPath string) error {
+				return nil
+			}, func(targetAddress, privateKeyPath string) (applicationLoadBalancerAgentState, error) {
+				return applicationLoadBalancerAgentState{LastAppliedHash: desiredHash, LastAppliedAt: time.Time{}}, nil
+			})
+
+			_ = mustCreateVirtualNetwork(GinkgoT(), database, "web-servers")
+			mustCreateLoadBalancerBackendServer(database, "web-a", "web-servers", "172.16.10.11")
+			created := mustCreateLoadBalancer(database, "lb-stale", "web-servers", "192.168.1.125")
+			lbID := api.LoadBalancerID(created)
+
+			configuring := reconcileToConfiguring(created)
+			desiredHash = calcDesiredHash(configuring)
+			ctrl.reconcileApplicationLoadBalancerConfiguring(configuring)
+
+			expectStatus(getLoadBalancer(lbID), db.LOAD_BALANCER_CONFIGURING)
+		})
+
+		It("エージェント状態の読み取り失敗が上限に達すると Degraded になる", func() {
+			setupApplicationLoadBalancerAnsibleTestHooks(func(playbookPath, targetAddress, privateKeyPath string) error {
+				return nil
+			}, func(targetAddress, privateKeyPath string) (applicationLoadBalancerAgentState, error) {
+				return applicationLoadBalancerAgentState{}, errors.New("agent state read failed")
+			})
+
+			_ = mustCreateVirtualNetwork(GinkgoT(), database, "web-servers")
+			mustCreateLoadBalancerBackendServer(database, "web-a", "web-servers", "172.16.10.11")
+			created := mustCreateLoadBalancer(database, "lb-agent-failure", "web-servers", "192.168.1.126")
+			lbID := api.LoadBalancerID(created)
+
+			reconcileToConfiguring(created)
+			for i := 0; i < applicationLoadBalancerAgentStateReadMaxFailures; i++ {
+				ctrl.reconcileApplicationLoadBalancerConfiguring(getLoadBalancer(lbID))
+			}
+
+			after := getLoadBalancer(lbID)
+			expectStatus(after, db.LOAD_BALANCER_DEGRADED)
+			Expect(after.Metadata.Labels).NotTo(BeNil())
+			Expect(db.GetLoadBalancerAgentStateReadFailures(*after.Metadata.Labels)).To(Equal(applicationLoadBalancerAgentStateReadMaxFailures))
+		})
+
+		It("エージェント状態の読み取りが連続成功すると Degraded から Active に復帰する", func() {
+			var failReads bool
+			var desiredHash string
+			setupApplicationLoadBalancerAnsibleTestHooks(func(playbookPath, targetAddress, privateKeyPath string) error {
+				return nil
+			}, func(targetAddress, privateKeyPath string) (applicationLoadBalancerAgentState, error) {
+				if failReads {
+					return applicationLoadBalancerAgentState{}, errors.New("agent state read failed")
+				}
+				return applicationLoadBalancerAgentState{LastAppliedHash: desiredHash, LastAppliedAt: time.Now().UTC().Add(time.Hour)}, nil
+			})
+
+			_ = mustCreateVirtualNetwork(GinkgoT(), database, "web-servers")
+			mustCreateLoadBalancerBackendServer(database, "web-a", "web-servers", "172.16.10.11")
+			created := mustCreateLoadBalancer(database, "lb-recover", "web-servers", "192.168.1.127")
+			lbID := api.LoadBalancerID(created)
+
+			configuring := reconcileToConfiguring(created)
+			desiredHash = calcDesiredHash(configuring)
+			ctrl.reconcileApplicationLoadBalancerConfiguring(configuring)
+			expectStatus(getLoadBalancer(lbID), db.LOAD_BALANCER_ACTIVE)
+
+			// 読み取り失敗を上限回数まで繰り返して Degraded にする。
+			failReads = true
+			for i := 0; i < applicationLoadBalancerAgentStateReadMaxFailures; i++ {
+				ctrl.reconcileApplicationLoadBalancerActive(getLoadBalancer(lbID))
+			}
+			expectStatus(getLoadBalancer(lbID), db.LOAD_BALANCER_DEGRADED)
+
+			// 復帰には連続成功が必要なため、1 回目の成功ではまだ Degraded のままである。
+			failReads = false
+			ctrl.reconcileApplicationLoadBalancerActive(getLoadBalancer(lbID))
+			expectStatus(getLoadBalancer(lbID), db.LOAD_BALANCER_DEGRADED)
+
+			ctrl.reconcileApplicationLoadBalancerActive(getLoadBalancer(lbID))
+			expectStatus(getLoadBalancer(lbID), db.LOAD_BALANCER_ACTIVE)
+		})
+
+		It("バックエンドが一致すると Degraded から Configuring に戻る", func() {
+			setupApplicationLoadBalancerAnsibleTestHooks(func(playbookPath, targetAddress, privateKeyPath string) error {
+				return nil
+			}, func(targetAddress, privateKeyPath string) (applicationLoadBalancerAgentState, error) {
+				return applicationLoadBalancerAgentState{}, nil
+			})
+
+			_ = mustCreateVirtualNetwork(GinkgoT(), database, "web-servers")
+			created := mustCreateLoadBalancer(database, "lb-degraded", "web-servers", "192.168.1.122")
+			lbID := api.LoadBalancerID(created)
+
+			// バックエンドが存在しない状態では Degraded になる。
+			ctrl.reconcileApplicationLoadBalancerConfiguring(reconcileToConfiguring(created))
+			degraded := getLoadBalancer(lbID)
+			expectStatus(degraded, db.LOAD_BALANCER_DEGRADED)
+
+			mustCreateLoadBalancerBackendServer(database, "web-a", "web-servers", "172.16.10.11")
+			ctrl.reconcileApplicationLoadBalancerActive(degraded)
+
+			expectStatus(getLoadBalancer(lbID), db.LOAD_BALANCER_CONFIGURING)
+		})
+	})
+
+	Describe("削除", func() {
+		It("Deleting フェーズでロードバランサーと desired 構成ファイルを削除する", func() {
+			setupApplicationLoadBalancerAnsibleTestHooks(func(playbookPath, targetAddress, privateKeyPath string) error {
+				return nil
+			}, func(targetAddress, privateKeyPath string) (applicationLoadBalancerAgentState, error) {
+				return applicationLoadBalancerAgentState{}, nil
+			})
+
+			_ = mustCreateVirtualNetwork(GinkgoT(), database, "web-servers")
+			mustCreateLoadBalancerBackendServer(database, "web-a", "web-servers", "172.16.10.11")
+			created := mustCreateLoadBalancer(database, "lb-del", "web-servers", "192.168.1.121")
+			ctrl.reconcileApplicationLoadBalancerPending(created)
+
+			lbID := api.LoadBalancerID(created)
+			serverID := applicationLoadBalancerManagedServerID(getLoadBalancer(lbID))
+			Expect(serverID).NotTo(BeEmpty())
+
+			desiredConfigPath := applicationLoadBalancerDesiredConfigPath(lbID)
+			Expect(os.MkdirAll(filepath.Dir(desiredConfigPath), 0o755)).To(Succeed())
+			Expect(os.WriteFile(desiredConfigPath, []byte("dummy"), 0o644)).To(Succeed())
+
+			Expect(database.SetDeleteTimestampLoadBalancer(lbID)).To(Succeed())
+
+			// 管理対象サーバーが残っている間は、ロードバランサーは削除されない。
+			ctrl.reconcileApplicationLoadBalancerDeleting(getLoadBalancer(lbID))
+			Expect(database.DeleteServerById(serverID)).To(Succeed())
+
+			// サーバーが消えた後の reconcile で、ロードバランサーと構成ファイルが削除される。
+			ctrl.reconcileApplicationLoadBalancerDeleting(getLoadBalancer(lbID))
+
+			_, err := database.GetLoadBalancerById(lbID)
+			Expect(errors.Is(err, db.ErrNotFound)).To(BeTrue(), "GetLoadBalancerById() error = %v, want ErrNotFound", err)
+			_, err = os.Stat(desiredConfigPath)
+			Expect(errors.Is(err, os.ErrNotExist)).To(BeTrue(), "desired config file still exists after delete reconcile: %v", err)
+		})
+	})
+
+	Describe("buildApplicationLoadBalancerServerSpec", func() {
+		// IP ネットワーク付きの仮想ネットワークを作成する。
+		createNetworkWithIpNetwork := func(name, cidr string) {
+			GinkgoHelper()
+			vnet, err := database.CreateVirtualNetwork(api.VirtualNetwork{
+				ApiVersion: "v1",
+				Kind:       "VirtualNetwork",
+				Metadata:   api.Metadata{Name: name},
+				Spec:       api.VirtualNetworkSpec{IPNetworkAddress: util.StringPtr(cidr)},
+			})
+			Expect(err).NotTo(HaveOccurred())
+			ipNetID, err := database.CreateIpNetwork(api.VirtualNetworkID(vnet), &api.IPNetwork{AddressMaskLen: util.StringPtr(cidr)})
+			Expect(err).NotTo(HaveOccurred())
+			vnet.Spec.IpNetworkId = util.StringPtr(ipNetID)
+			Expect(database.UpdateVirtualNetworkById(api.VirtualNetworkID(vnet), vnet)).To(Succeed())
 		}
-		return nil
-	}, func(targetAddress, privateKeyPath string) (applicationLoadBalancerAgentState, error) {
-		return applicationLoadBalancerAgentState{LastAppliedHash: desiredHash, LastAppliedAt: time.Now().UTC().Add(time.Hour)}, nil
-	})
-	ctrl := &albController{
-		db:            database,
-		marmot:        &marmotd.Marmot{NodeName: "hvc", Db: database},
-		deletionDelay: 15 * time.Second,
-	}
 
-	_ = mustCreateVirtualNetwork(t, database, "web-servers")
-	mustCreateLoadBalancerBackendServer(t, database, "web-a", "web-servers", "172.16.10.11")
-	created := mustCreateLoadBalancer(t, database, "lb-unit", "web-servers", "192.168.1.120")
-
-	ctrl.reconcileApplicationLoadBalancerPending(created)
-
-	lbID := api.LoadBalancerID(created)
-	afterPending, err := database.GetLoadBalancerById(lbID)
-	if err != nil {
-		t.Fatalf("GetLoadBalancerById() failed after pending reconcile: %v", err)
-	}
-	if afterPending.Status == nil || afterPending.Status.StatusCode != db.LOAD_BALANCER_PROVISIONING {
-		t.Fatalf("load balancer status after pending reconcile = %v, want %d(PROVISIONING)", afterPending.Status, db.LOAD_BALANCER_PROVISIONING)
-	}
-
-	serverID := applicationLoadBalancerManagedServerID(afterPending)
-	if serverID == "" {
-		t.Fatalf("load balancer managed server id is empty")
-	}
-	if _, err := database.GetServerById(serverID); err != nil {
-		t.Fatalf("GetServerById() failed for managed server %q: %v", serverID, err)
-	}
-
-		if err := database.UpdateServerStatus(serverID, db.SERVER_RUNNING, ""); err != nil {
-			t.Fatalf("UpdateServerStatus() failed for running transition: %v", err)
+		// IP ネットワークを持たない内部用の仮想ネットワークを作成する。
+		createInternalNetwork := func(name, cidr string) {
+			GinkgoHelper()
+			_, err := database.CreateVirtualNetwork(api.VirtualNetwork{
+				ApiVersion: "v1",
+				Kind:       "VirtualNetwork",
+				Metadata:   api.Metadata{Name: name},
+				Spec:       api.VirtualNetworkSpec{IPNetworkAddress: util.StringPtr(cidr)},
+			})
+			Expect(err).NotTo(HaveOccurred())
 		}
 
-	beforeProvisioning, err := database.GetLoadBalancerById(lbID)
-	if err != nil {
-		t.Fatalf("GetLoadBalancerById() failed before provisioning reconcile: %v", err)
-	}
-	ctrl.reconcileApplicationLoadBalancerProvisioning(beforeProvisioning)
+		It("パブリック NIC にネットワークのゲートウェイをデフォルトルートとして設定する", func() {
+			createNetworkWithIpNetwork("host-bridge", "10.10.0.0/24")
+			createInternalNetwork("app-net", "172.16.9.0/24")
 
-	afterProvisioning, err := database.GetLoadBalancerById(lbID)
-	if err != nil {
-		t.Fatalf("GetLoadBalancerById() failed after provisioning reconcile: %v", err)
-	}
-	if afterProvisioning.Status == nil || afterProvisioning.Status.StatusCode != db.LOAD_BALANCER_CONFIGURING {
-		t.Fatalf("load balancer status after provisioning reconcile = %v, want %d(CONFIGURING)", afterProvisioning.Status, db.LOAD_BALANCER_CONFIGURING)
-	}
+			lb := api.ApplicationLoadBalancer{
+				ApiVersion: "v1",
+				Kind:       "ApplicationLoadBalancer",
+				Metadata:   api.Metadata{Name: "alb-web"},
+				Spec: api.ApplicationLoadBalancerSpec{
+					BindPublicIpAddress:    "10.10.0.70",
+					InternalVirtualNetwork: "app-net",
+				},
+			}
 
-	listenerBackends, err := ctrl.resolveApplicationLoadBalancerListenerBackends(afterProvisioning)
-	if err != nil {
-		t.Fatalf("resolveApplicationLoadBalancerListenerBackends() failed: %v", err)
-	}
-	desiredHash, err = desiredApplicationLoadBalancerConfigHash(afterProvisioning, listenerBackends)
-	if err != nil {
-		t.Fatalf("desiredApplicationLoadBalancerConfigHash() failed: %v", err)
-	}
+			serverSpec, err := ctrl.buildApplicationLoadBalancerServerSpec(lb, "lb-alb-web")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(serverSpec.Spec.NetworkInterface).NotTo(BeNil())
+			Expect(*serverSpec.Spec.NetworkInterface).NotTo(BeEmpty())
 
-	ctrl.reconcileApplicationLoadBalancerConfiguring(afterProvisioning)
+			publicNIC := (*serverSpec.Spec.NetworkInterface)[0]
+			Expect(publicNIC.Routes).NotTo(BeNil())
+			Expect(*publicNIC.Routes).NotTo(BeEmpty())
+			route := (*publicNIC.Routes)[0]
+			Expect(route.To).NotTo(BeNil())
+			Expect(strings.TrimSpace(*route.To)).To(Equal("default"))
+			Expect(route.Via).NotTo(BeNil())
+			Expect(strings.TrimSpace(*route.Via)).To(Equal("10.10.0.1"))
+		})
 
-	afterConfiguring, err := database.GetLoadBalancerById(lbID)
-	if err != nil {
-		t.Fatalf("GetLoadBalancerById() failed after configuring reconcile: %v", err)
-	}
-	if afterConfiguring.Status == nil || afterConfiguring.Status.StatusCode != db.LOAD_BALANCER_ACTIVE {
-		t.Fatalf("load balancer status after configuring reconcile = %v, want %d(ACTIVE)", afterConfiguring.Status, db.LOAD_BALANCER_ACTIVE)
-	}
-}
+		It("カスタムのパブリックネットワークとルートを指定した場合はそれを使う", func() {
+			createNetworkWithIpNetwork("pub-net", "10.10.0.0/24")
+			createInternalNetwork("app-net", "172.16.9.0/24")
 
-func TestBuildApplicationLoadBalancerServerSpecSetsDefaultRouteOnPublicNIC(t *testing.T) {
-	database := newGatewayTestDatabase(t)
-	ctrl := &albController{
-		db:     database,
-		marmot: &marmotd.Marmot{NodeName: "hvc", Db: database},
-	}
+			to := "default"
+			via := "10.10.0.254"
+			pubNetName := "pub-net"
+			lb := api.ApplicationLoadBalancer{
+				ApiVersion: "v1",
+				Kind:       "ApplicationLoadBalancer",
+				Metadata:   api.Metadata{Name: "alb-web"},
+				Spec: api.ApplicationLoadBalancerSpec{
+					BindPublicNetworkName:  &pubNetName,
+					BindPublicIpAddress:    "10.10.0.70/24",
+					Routes:                 &[]api.Route{{To: &to, Via: &via}},
+					InternalVirtualNetwork: "app-net",
+				},
+			}
 
-	hostBridge, err := database.CreateVirtualNetwork(api.VirtualNetwork{
-		ApiVersion: "v1",
-		Kind:       "VirtualNetwork",
-		Metadata:   api.Metadata{Name: "host-bridge"},
-		Spec: api.VirtualNetworkSpec{
-			IPNetworkAddress: util.StringPtr("10.10.0.0/24"),
-		},
+			serverSpec, err := ctrl.buildApplicationLoadBalancerServerSpec(lb, "lb-alb-web")
+			Expect(err).NotTo(HaveOccurred())
+
+			publicNIC := (*serverSpec.Spec.NetworkInterface)[0]
+			Expect(publicNIC.Networkname).To(Equal("pub-net"))
+			Expect(publicNIC.Address).NotTo(BeNil())
+			Expect(strings.TrimSpace(*publicNIC.Address)).To(Equal("10.10.0.70"))
+			Expect(publicNIC.Netmasklen).NotTo(BeNil())
+			Expect(*publicNIC.Netmasklen).To(Equal(24))
+			Expect(publicNIC.Routes).NotTo(BeNil())
+			Expect(*publicNIC.Routes).To(HaveLen(1))
+			Expect(strings.TrimSpace(util.OrDefault((*publicNIC.Routes)[0].Via, ""))).To(Equal(via))
+		})
 	})
-	if err != nil {
-		t.Fatalf("CreateVirtualNetwork(host-bridge) failed: %v", err)
-	}
-	ipNetID, err := database.CreateIpNetwork(api.VirtualNetworkID(hostBridge), &api.IPNetwork{AddressMaskLen: util.StringPtr("10.10.0.0/24")})
-	if err != nil {
-		t.Fatalf("CreateIpNetwork(host-bridge) failed: %v", err)
-	}
-	hostBridge.Spec.IpNetworkId = util.StringPtr(ipNetID)
-	if err := database.UpdateVirtualNetworkById(api.VirtualNetworkID(hostBridge), hostBridge); err != nil {
-		t.Fatalf("UpdateVirtualNetworkById(host-bridge) failed: %v", err)
-	}
+})
 
-	if _, err := database.CreateVirtualNetwork(api.VirtualNetwork{
-		ApiVersion: "v1",
-		Kind:       "VirtualNetwork",
-		Metadata:   api.Metadata{Name: "app-net"},
-		Spec: api.VirtualNetworkSpec{
-			IPNetworkAddress: util.StringPtr("172.16.9.0/24"),
-		},
-	}); err != nil {
-		t.Fatalf("CreateVirtualNetwork(app-net) failed: %v", err)
-	}
-
-	lb := api.ApplicationLoadBalancer{
-		ApiVersion: "v1",
-		Kind:       "ApplicationLoadBalancer",
-		Metadata:   api.Metadata{Name: "alb-web"},
-		Spec: api.ApplicationLoadBalancerSpec{
-			BindPublicIpAddress:    "10.10.0.70",
-			InternalVirtualNetwork: "app-net",
-		},
-	}
-
-	serverSpec, err := ctrl.buildApplicationLoadBalancerServerSpec(lb, "lb-alb-web")
-	if err != nil {
-		t.Fatalf("buildApplicationLoadBalancerServerSpec() failed: %v", err)
-	}
-	if serverSpec.Spec.NetworkInterface == nil || len(*serverSpec.Spec.NetworkInterface) == 0 {
-		t.Fatalf("NetworkInterface is empty")
-	}
-
-	publicNIC := (*serverSpec.Spec.NetworkInterface)[0]
-	if publicNIC.Routes == nil || len(*publicNIC.Routes) == 0 {
-		t.Fatalf("public NIC routes are empty")
-	}
-	route := (*publicNIC.Routes)[0]
-	if route.To == nil || strings.TrimSpace(*route.To) != "default" {
-		t.Fatalf("public NIC default route To = %v, want default", route.To)
-	}
-	if route.Via == nil || strings.TrimSpace(*route.Via) != "10.10.0.1" {
-		t.Fatalf("public NIC default route Via = %v, want 10.10.0.1", route.Via)
-	}
-}
-
-func TestBuildApplicationLoadBalancerServerSpecUsesCustomPublicNetworkAndRoutes(t *testing.T) {
-	database := newGatewayTestDatabase(t)
-	ctrl := &albController{
-		db:     database,
-		marmot: &marmotd.Marmot{NodeName: "hvc", Db: database},
-	}
-
-	publicNet, err := database.CreateVirtualNetwork(api.VirtualNetwork{
-		ApiVersion: "v1",
-		Kind:       "VirtualNetwork",
-		Metadata:   api.Metadata{Name: "pub-net"},
-		Spec: api.VirtualNetworkSpec{
-			IPNetworkAddress: util.StringPtr("10.10.0.0/24"),
-		},
-	})
-	if err != nil {
-		t.Fatalf("CreateVirtualNetwork(pub-net) failed: %v", err)
-	}
-	ipNetID, err := database.CreateIpNetwork(api.VirtualNetworkID(publicNet), &api.IPNetwork{AddressMaskLen: util.StringPtr("10.10.0.0/24")})
-	if err != nil {
-		t.Fatalf("CreateIpNetwork(pub-net) failed: %v", err)
-	}
-	publicNet.Spec.IpNetworkId = util.StringPtr(ipNetID)
-	if err := database.UpdateVirtualNetworkById(api.VirtualNetworkID(publicNet), publicNet); err != nil {
-		t.Fatalf("UpdateVirtualNetworkById(pub-net) failed: %v", err)
-	}
-
-	if _, err := database.CreateVirtualNetwork(api.VirtualNetwork{
-		ApiVersion: "v1",
-		Kind:       "VirtualNetwork",
-		Metadata:   api.Metadata{Name: "app-net"},
-		Spec: api.VirtualNetworkSpec{
-			IPNetworkAddress: util.StringPtr("172.16.9.0/24"),
-		},
-	}); err != nil {
-		t.Fatalf("CreateVirtualNetwork(app-net) failed: %v", err)
-	}
-
-	to := "default"
-	via := "10.10.0.254"
-	pubNetName := "pub-net"
-	lb := api.ApplicationLoadBalancer{
-		ApiVersion: "v1",
-		Kind:       "ApplicationLoadBalancer",
-		Metadata:   api.Metadata{Name: "alb-web"},
-		Spec: api.ApplicationLoadBalancerSpec{
-			BindPublicNetworkName: &pubNetName,
-			BindPublicIpAddress:   "10.10.0.70/24",
-			Routes:                &[]api.Route{{To: &to, Via: &via}},
-			InternalVirtualNetwork: "app-net",
-		},
-	}
-
-	serverSpec, err := ctrl.buildApplicationLoadBalancerServerSpec(lb, "lb-alb-web")
-	if err != nil {
-		t.Fatalf("buildApplicationLoadBalancerServerSpec() failed: %v", err)
-	}
-	publicNIC := (*serverSpec.Spec.NetworkInterface)[0]
-	if publicNIC.Networkname != "pub-net" {
-		t.Fatalf("public NIC networkname = %q, want %q", publicNIC.Networkname, "pub-net")
-	}
-	if publicNIC.Address == nil || strings.TrimSpace(*publicNIC.Address) != "10.10.0.70" {
-		t.Fatalf("public NIC address = %v, want 10.10.0.70", publicNIC.Address)
-	}
-	if publicNIC.Netmasklen == nil || *publicNIC.Netmasklen != 24 {
-		t.Fatalf("public NIC netmasklen = %v, want 24", publicNIC.Netmasklen)
-	}
-	if publicNIC.Routes == nil || len(*publicNIC.Routes) != 1 {
-		t.Fatalf("public NIC routes = %v, want 1 route", publicNIC.Routes)
-	}
-	if gotVia := strings.TrimSpace(util.OrDefault((*publicNIC.Routes)[0].Via, "")); gotVia != via {
-		t.Fatalf("public NIC route via = %q, want %q", gotVia, via)
-	}
-}
-
-func TestLoadBalancerControllerWaitsForAgentApply(t *testing.T) {
-	database := newGatewayTestDatabase(t)
-	setupApplicationLoadBalancerAnsibleTestHooks(t, func(playbookPath, targetAddress, privateKeyPath string) error {
-		return nil
-	}, func(targetAddress, privateKeyPath string) (applicationLoadBalancerAgentState, error) {
-		return applicationLoadBalancerAgentState{}, nil
-	})
-	ctrl := &albController{
-		db:            database,
-		marmot:        &marmotd.Marmot{NodeName: "hvc", Db: database},
-		deletionDelay: 15 * time.Second,
-	}
-
-	_ = mustCreateVirtualNetwork(t, database, "web-servers")
-	mustCreateLoadBalancerBackendServer(t, database, "web-a", "web-servers", "172.16.10.11")
-	created := mustCreateLoadBalancer(t, database, "lb-wait", "web-servers", "192.168.1.124")
-
-	ctrl.reconcileApplicationLoadBalancerPending(created)
-	lbID := api.LoadBalancerID(created)
-	afterPending, err := database.GetLoadBalancerById(lbID)
-	if err != nil {
-		t.Fatalf("GetLoadBalancerById() failed after pending reconcile: %v", err)
-	}
-	serverID := applicationLoadBalancerManagedServerID(afterPending)
-	if err := database.UpdateServerStatus(serverID, db.SERVER_RUNNING, ""); err != nil {
-		t.Fatalf("UpdateServerStatus() failed for running transition: %v", err)
-	}
-	ctrl.reconcileApplicationLoadBalancerProvisioning(afterPending)
-
-	configuring, err := database.GetLoadBalancerById(lbID)
-	if err != nil {
-		t.Fatalf("GetLoadBalancerById() failed after provisioning reconcile: %v", err)
-	}
-	ctrl.reconcileApplicationLoadBalancerConfiguring(configuring)
-
-	afterConfiguring, err := database.GetLoadBalancerById(lbID)
-	if err != nil {
-		t.Fatalf("GetLoadBalancerById() failed after configuring reconcile: %v", err)
-	}
-	if afterConfiguring.Status == nil || afterConfiguring.Status.StatusCode != db.LOAD_BALANCER_CONFIGURING {
-		t.Fatalf("load balancer status after waiting for agent = %v, want %d(CONFIGURING)", afterConfiguring.Status, db.LOAD_BALANCER_CONFIGURING)
-	}
-	if got := applicationLoadBalancerAppliedConfigHash(afterConfiguring); got != "" {
-		t.Fatalf("applied hash should stay empty until agent confirms apply, got %q", got)
-	}
-	if got := applicationLoadBalancerStagedConfigHash(afterConfiguring); got == "" {
-		t.Fatalf("staged hash should be set after playbook deployment")
-	}
-}
-
-func TestLoadBalancerControllerWaitsForNewerAgentApplyResult(t *testing.T) {
-	database := newGatewayTestDatabase(t)
-	var desiredHash string
-	setupApplicationLoadBalancerAnsibleTestHooks(t, func(playbookPath, targetAddress, privateKeyPath string) error {
-		return nil
-	}, func(targetAddress, privateKeyPath string) (applicationLoadBalancerAgentState, error) {
-		return applicationLoadBalancerAgentState{LastAppliedHash: desiredHash, LastAppliedAt: time.Time{}}, nil
-	})
-	ctrl := &albController{
-		db:            database,
-		marmot:        &marmotd.Marmot{NodeName: "hvc", Db: database},
-		deletionDelay: 15 * time.Second,
-	}
-
-	_ = mustCreateVirtualNetwork(t, database, "web-servers")
-	mustCreateLoadBalancerBackendServer(t, database, "web-a", "web-servers", "172.16.10.11")
-	created := mustCreateLoadBalancer(t, database, "lb-stale", "web-servers", "192.168.1.125")
-
-	ctrl.reconcileApplicationLoadBalancerPending(created)
-	lbID := api.LoadBalancerID(created)
-	afterPending, err := database.GetLoadBalancerById(lbID)
-	if err != nil {
-		t.Fatalf("GetLoadBalancerById() failed after pending reconcile: %v", err)
-	}
-	serverID := applicationLoadBalancerManagedServerID(afterPending)
-	if err := database.UpdateServerStatus(serverID, db.SERVER_RUNNING, ""); err != nil {
-		t.Fatalf("UpdateServerStatus() failed for running transition: %v", err)
-	}
-	ctrl.reconcileApplicationLoadBalancerProvisioning(afterPending)
-
-	configuring, err := database.GetLoadBalancerById(lbID)
-	if err != nil {
-		t.Fatalf("GetLoadBalancerById() failed after provisioning reconcile: %v", err)
-	}
-	listenerBackends, err := ctrl.resolveApplicationLoadBalancerListenerBackends(configuring)
-	if err != nil {
-		t.Fatalf("resolveApplicationLoadBalancerListenerBackends() failed: %v", err)
-	}
-	desiredHash, err = desiredApplicationLoadBalancerConfigHash(configuring, listenerBackends)
-	if err != nil {
-		t.Fatalf("desiredApplicationLoadBalancerConfigHash() failed: %v", err)
-	}
-
-	ctrl.reconcileApplicationLoadBalancerConfiguring(configuring)
-
-	afterConfiguring, err := database.GetLoadBalancerById(lbID)
-	if err != nil {
-		t.Fatalf("GetLoadBalancerById() failed after configuring reconcile: %v", err)
-	}
-	if afterConfiguring.Status == nil || afterConfiguring.Status.StatusCode != db.LOAD_BALANCER_CONFIGURING {
-		t.Fatalf("load balancer status with stale agent timestamp = %v, want %d(CONFIGURING)", afterConfiguring.Status, db.LOAD_BALANCER_CONFIGURING)
-	}
-}
-
-func TestApplicationLoadBalancerAgentApplyResultIsStale_AllowsUnderThreeSecondsSkew(t *testing.T) {
+var _ = Describe("applicationLoadBalancerAgentApplyResultIsStale", func() {
 	stagedAt := time.Date(2026, 6, 25, 10, 0, 0, 0, time.UTC)
-	lastAppliedAt := stagedAt.Add(-2999 * time.Millisecond)
 
-	if applicationLoadBalancerAgentApplyResultIsStale(lastAppliedAt, stagedAt) {
-		t.Fatalf("expected non-stale result when skew is less than 3 seconds")
-	}
-}
-
-func TestApplicationLoadBalancerAgentApplyResultIsStale_RejectsThreeSecondsOrMoreSkew(t *testing.T) {
-	stagedAt := time.Date(2026, 6, 25, 10, 0, 0, 0, time.UTC)
-	lastAppliedAt := stagedAt.Add(-3 * time.Second)
-
-	if !applicationLoadBalancerAgentApplyResultIsStale(lastAppliedAt, stagedAt) {
-		t.Fatalf("expected stale result when skew is 3 seconds or more")
-	}
-}
-
-func TestLoadBalancerControllerAgentStateReadFailureThreshold(t *testing.T) {
-	database := newGatewayTestDatabase(t)
-	setupApplicationLoadBalancerAnsibleTestHooks(t, func(playbookPath, targetAddress, privateKeyPath string) error {
-		return nil
-	}, func(targetAddress, privateKeyPath string) (applicationLoadBalancerAgentState, error) {
-		return applicationLoadBalancerAgentState{}, errors.New("agent state read failed")
+	It("ずれが 3 秒未満なら古い結果とみなさない", func() {
+		lastAppliedAt := stagedAt.Add(-2999 * time.Millisecond)
+		Expect(applicationLoadBalancerAgentApplyResultIsStale(lastAppliedAt, stagedAt)).To(BeFalse())
 	})
-	ctrl := &albController{
-		db:            database,
-		marmot:        &marmotd.Marmot{NodeName: "hvc", Db: database},
-		deletionDelay: 15 * time.Second,
-	}
 
-	_ = mustCreateVirtualNetwork(t, database, "web-servers")
-	mustCreateLoadBalancerBackendServer(t, database, "web-a", "web-servers", "172.16.10.11")
-	created := mustCreateLoadBalancer(t, database, "lb-agent-failure", "web-servers", "192.168.1.126")
-
-	ctrl.reconcileApplicationLoadBalancerPending(created)
-	lbID := api.LoadBalancerID(created)
-	afterPending, err := database.GetLoadBalancerById(lbID)
-	if err != nil {
-		t.Fatalf("GetLoadBalancerById() failed after pending reconcile: %v", err)
-	}
-	serverID := applicationLoadBalancerManagedServerID(afterPending)
-	if err := database.UpdateServerStatus(serverID, db.SERVER_RUNNING, ""); err != nil {
-		t.Fatalf("UpdateServerStatus() failed for running transition: %v", err)
-	}
-	ctrl.reconcileApplicationLoadBalancerProvisioning(afterPending)
-
-	for i := 0; i < applicationLoadBalancerAgentStateReadMaxFailures; i++ {
-		configuring, err := database.GetLoadBalancerById(lbID)
-		if err != nil {
-			t.Fatalf("GetLoadBalancerById() failed before configuring reconcile: %v", err)
-		}
-		ctrl.reconcileApplicationLoadBalancerConfiguring(configuring)
-	}
-
-	after, err := database.GetLoadBalancerById(lbID)
-	if err != nil {
-		t.Fatalf("GetLoadBalancerById() failed after repeated read failures: %v", err)
-	}
-	if after.Status == nil || after.Status.StatusCode != db.LOAD_BALANCER_DEGRADED {
-		t.Fatalf("load balancer status after repeated agent read failures = %v, want %d(DEGRADED)", after.Status, db.LOAD_BALANCER_DEGRADED)
-	}
-	if after.Metadata.Labels == nil {
-		t.Fatalf("labels should be present")
-	}
-	if got := db.GetLoadBalancerAgentStateReadFailures(*after.Metadata.Labels); got != applicationLoadBalancerAgentStateReadMaxFailures {
-		t.Fatalf("agent state read failures = %d, want %d", got, applicationLoadBalancerAgentStateReadMaxFailures)
-	}
-}
-
-func TestLoadBalancerControllerRecoversAfterConsecutiveAgentReadSuccesses(t *testing.T) {
-	database := newGatewayTestDatabase(t)
-	var failReads bool
-	var desiredHash string
-	setupApplicationLoadBalancerAnsibleTestHooks(t, func(playbookPath, targetAddress, privateKeyPath string) error {
-		return nil
-	}, func(targetAddress, privateKeyPath string) (applicationLoadBalancerAgentState, error) {
-		if failReads {
-			return applicationLoadBalancerAgentState{}, errors.New("agent state read failed")
-		}
-		return applicationLoadBalancerAgentState{LastAppliedHash: desiredHash, LastAppliedAt: time.Now().UTC().Add(time.Hour)}, nil
+	It("ずれが 3 秒以上なら古い結果とみなす", func() {
+		lastAppliedAt := stagedAt.Add(-3 * time.Second)
+		Expect(applicationLoadBalancerAgentApplyResultIsStale(lastAppliedAt, stagedAt)).To(BeTrue())
 	})
-	ctrl := &albController{
-		db:            database,
-		marmot:        &marmotd.Marmot{NodeName: "hvc", Db: database},
-		deletionDelay: 15 * time.Second,
-	}
+})
 
-	_ = mustCreateVirtualNetwork(t, database, "web-servers")
-	mustCreateLoadBalancerBackendServer(t, database, "web-a", "web-servers", "172.16.10.11")
-	created := mustCreateLoadBalancer(t, database, "lb-recover", "web-servers", "192.168.1.127")
+var _ = Describe("applicationLoadBalancerControllerSettingsFromEnv", func() {
+	It("環境変数から設定値を読み込む", func() {
+		oldInterval := applicationLoadBalancerControllerInterval
+		oldMaxFailures := applicationLoadBalancerAgentStateReadMaxFailures
+		oldRecovery := applicationLoadBalancerAgentStateRecoverySuccessRequired
+		DeferCleanup(func() {
+			applicationLoadBalancerControllerInterval = oldInterval
+			applicationLoadBalancerAgentStateReadMaxFailures = oldMaxFailures
+			applicationLoadBalancerAgentStateRecoverySuccessRequired = oldRecovery
+		})
 
-	ctrl.reconcileApplicationLoadBalancerPending(created)
-	lbID := api.LoadBalancerID(created)
-	afterPending, err := database.GetLoadBalancerById(lbID)
-	if err != nil {
-		t.Fatalf("GetLoadBalancerById() failed after pending reconcile: %v", err)
-	}
-	serverID := applicationLoadBalancerManagedServerID(afterPending)
-	if err := database.UpdateServerStatus(serverID, db.SERVER_RUNNING, ""); err != nil {
-		t.Fatalf("UpdateServerStatus() failed for running transition: %v", err)
-	}
-	ctrl.reconcileApplicationLoadBalancerProvisioning(afterPending)
+		GinkgoT().Setenv("MARMOT_LB_CONTROLLER_INTERVAL_SECONDS", "9")
+		GinkgoT().Setenv("MARMOT_LB_AGENT_STATE_READ_MAX_FAILURES", "5")
+		GinkgoT().Setenv("MARMOT_LB_AGENT_RECOVERY_SUCCESS_REQUIRED", "4")
 
-	configuring, err := database.GetLoadBalancerById(lbID)
-	if err != nil {
-		t.Fatalf("GetLoadBalancerById() failed after provisioning reconcile: %v", err)
-	}
-	listenerBackends, err := ctrl.resolveApplicationLoadBalancerListenerBackends(configuring)
-	if err != nil {
-		t.Fatalf("resolveApplicationLoadBalancerListenerBackends() failed: %v", err)
-	}
-	desiredHash, err = desiredApplicationLoadBalancerConfigHash(configuring, listenerBackends)
-	if err != nil {
-		t.Fatalf("desiredApplicationLoadBalancerConfigHash() failed: %v", err)
-	}
-	ctrl.reconcileApplicationLoadBalancerConfiguring(configuring)
+		applicationLoadBalancerControllerSettingsFromEnv()
 
-	active, err := database.GetLoadBalancerById(lbID)
-	if err != nil {
-		t.Fatalf("GetLoadBalancerById() failed after initial configuring reconcile: %v", err)
-	}
-	if active.Status == nil || active.Status.StatusCode != db.LOAD_BALANCER_ACTIVE {
-		t.Fatalf("load balancer status after initial activation = %v, want %d(ACTIVE)", active.Status, db.LOAD_BALANCER_ACTIVE)
-	}
-
-	failReads = true
-	for i := 0; i < applicationLoadBalancerAgentStateReadMaxFailures; i++ {
-		current, err := database.GetLoadBalancerById(lbID)
-		if err != nil {
-			t.Fatalf("GetLoadBalancerById() failed while forcing degraded: %v", err)
-		}
-		ctrl.reconcileApplicationLoadBalancerActive(current)
-	}
-
-	degraded, err := database.GetLoadBalancerById(lbID)
-	if err != nil {
-		t.Fatalf("GetLoadBalancerById() failed after forcing degraded: %v", err)
-	}
-	if degraded.Status == nil || degraded.Status.StatusCode != db.LOAD_BALANCER_DEGRADED {
-		t.Fatalf("load balancer status after forcing degraded = %v, want %d(DEGRADED)", degraded.Status, db.LOAD_BALANCER_DEGRADED)
-	}
-
-	failReads = false
-	firstRecovery, err := database.GetLoadBalancerById(lbID)
-	if err != nil {
-		t.Fatalf("GetLoadBalancerById() failed before first recovery reconcile: %v", err)
-	}
-	ctrl.reconcileApplicationLoadBalancerActive(firstRecovery)
-
-	afterFirstRecovery, err := database.GetLoadBalancerById(lbID)
-	if err != nil {
-		t.Fatalf("GetLoadBalancerById() failed after first recovery reconcile: %v", err)
-	}
-	if afterFirstRecovery.Status == nil || afterFirstRecovery.Status.StatusCode != db.LOAD_BALANCER_DEGRADED {
-		t.Fatalf("load balancer status after first recovery reconcile = %v, want %d(DEGRADED)", afterFirstRecovery.Status, db.LOAD_BALANCER_DEGRADED)
-	}
-
-	secondRecovery, err := database.GetLoadBalancerById(lbID)
-	if err != nil {
-		t.Fatalf("GetLoadBalancerById() failed before second recovery reconcile: %v", err)
-	}
-	ctrl.reconcileApplicationLoadBalancerActive(secondRecovery)
-
-	afterSecondRecovery, err := database.GetLoadBalancerById(lbID)
-	if err != nil {
-		t.Fatalf("GetLoadBalancerById() failed after second recovery reconcile: %v", err)
-	}
-	if afterSecondRecovery.Status == nil || afterSecondRecovery.Status.StatusCode != db.LOAD_BALANCER_ACTIVE {
-		t.Fatalf("load balancer status after second recovery reconcile = %v, want %d(ACTIVE)", afterSecondRecovery.Status, db.LOAD_BALANCER_ACTIVE)
-	}
-}
-
-func TestLoadBalancerControllerDeletingRemovesObject(t *testing.T) {
-	database := newGatewayTestDatabase(t)
-	setupApplicationLoadBalancerAnsibleTestHooks(t, func(playbookPath, targetAddress, privateKeyPath string) error {
-		return nil
-	}, func(targetAddress, privateKeyPath string) (applicationLoadBalancerAgentState, error) {
-		return applicationLoadBalancerAgentState{}, nil
+		Expect(applicationLoadBalancerControllerInterval).To(Equal(9 * time.Second))
+		Expect(applicationLoadBalancerAgentStateReadMaxFailures).To(Equal(5))
+		Expect(applicationLoadBalancerAgentStateRecoverySuccessRequired).To(Equal(4))
 	})
-	ctrl := &albController{
-		db:            database,
-		marmot:        &marmotd.Marmot{NodeName: "hvc", Db: database},
-		deletionDelay: 15 * time.Second,
-	}
+})
 
-	_ = mustCreateVirtualNetwork(t, database, "web-servers")
-	mustCreateLoadBalancerBackendServer(t, database, "web-a", "web-servers", "172.16.10.11")
-	created := mustCreateLoadBalancer(t, database, "lb-del", "web-servers", "192.168.1.121")
-	ctrl.reconcileApplicationLoadBalancerPending(created)
-
-	lbID := api.LoadBalancerID(created)
-	afterPending, err := database.GetLoadBalancerById(lbID)
-	if err != nil {
-		t.Fatalf("GetLoadBalancerById() failed: %v", err)
-	}
-	serverID := applicationLoadBalancerManagedServerID(afterPending)
-	if serverID == "" {
-		t.Fatalf("load balancer managed server id is empty")
-	}
-	desiredConfigPath := applicationLoadBalancerDesiredConfigPath(lbID)
-	if err := os.MkdirAll(filepath.Dir(desiredConfigPath), 0o755); err != nil {
-		t.Fatalf("MkdirAll() failed for desired config directory: %v", err)
-	}
-	if err := os.WriteFile(desiredConfigPath, []byte("dummy"), 0o644); err != nil {
-		t.Fatalf("WriteFile() failed for desired config: %v", err)
-	}
-
-	if err := database.SetDeleteTimestampLoadBalancer(lbID); err != nil {
-		t.Fatalf("SetDeleteTimestampLoadBalancer() failed: %v", err)
-	}
-
-	deleting, err := database.GetLoadBalancerById(lbID)
-	if err != nil {
-		t.Fatalf("GetLoadBalancerById() failed in deleting phase: %v", err)
-	}
-	ctrl.reconcileApplicationLoadBalancerDeleting(deleting)
-
-	if err := database.DeleteServerById(serverID); err != nil {
-		t.Fatalf("DeleteServerById() failed: %v", err)
-	}
-
-	deleting, err = database.GetLoadBalancerById(lbID)
-	if err != nil {
-		t.Fatalf("GetLoadBalancerById() failed before final delete reconcile: %v", err)
-	}
-	ctrl.reconcileApplicationLoadBalancerDeleting(deleting)
-
-	_, err = database.GetLoadBalancerById(lbID)
-	if !errors.Is(err, db.ErrNotFound) {
-		t.Fatalf("GetLoadBalancerById() error = %v, want ErrNotFound", err)
-	}
-	if _, err := os.Stat(desiredConfigPath); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("desired config file still exists after delete reconcile: %v", err)
-	}
-}
-
-func TestLoadBalancerControllerDegradedRecoveryByBackendMatch(t *testing.T) {
-	database := newGatewayTestDatabase(t)
-	setupApplicationLoadBalancerAnsibleTestHooks(t, func(playbookPath, targetAddress, privateKeyPath string) error {
-		return nil
-	}, func(targetAddress, privateKeyPath string) (applicationLoadBalancerAgentState, error) {
-		return applicationLoadBalancerAgentState{}, nil
-	})
-	ctrl := &albController{
-		db:            database,
-		marmot:        &marmotd.Marmot{NodeName: "hvc", Db: database},
-		deletionDelay: 15 * time.Second,
-	}
-
-	_ = mustCreateVirtualNetwork(t, database, "web-servers")
-	created := mustCreateLoadBalancer(t, database, "lb-degraded", "web-servers", "192.168.1.122")
-
-	ctrl.reconcileApplicationLoadBalancerPending(created)
-	lbID := api.LoadBalancerID(created)
-	afterPending, err := database.GetLoadBalancerById(lbID)
-	if err != nil {
-		t.Fatalf("GetLoadBalancerById() failed after pending reconcile: %v", err)
-	}
-	serverID := applicationLoadBalancerManagedServerID(afterPending)
-	if err := database.UpdateServerStatus(serverID, db.SERVER_RUNNING, ""); err != nil {
-		t.Fatalf("UpdateServerStatus() failed for running transition: %v", err)
-	}
-
-	ctrl.reconcileApplicationLoadBalancerProvisioning(afterPending)
-	configuring, err := database.GetLoadBalancerById(lbID)
-	if err != nil {
-		t.Fatalf("GetLoadBalancerById() failed after provisioning reconcile: %v", err)
-	}
-	ctrl.reconcileApplicationLoadBalancerConfiguring(configuring)
-
-	degraded, err := database.GetLoadBalancerById(lbID)
-	if err != nil {
-		t.Fatalf("GetLoadBalancerById() failed after configuring reconcile: %v", err)
-	}
-	if degraded.Status == nil || degraded.Status.StatusCode != db.LOAD_BALANCER_DEGRADED {
-		t.Fatalf("load balancer status after configuring without backend = %v, want %d(DEGRADED)", degraded.Status, db.LOAD_BALANCER_DEGRADED)
-	}
-
-	mustCreateLoadBalancerBackendServer(t, database, "web-a", "web-servers", "172.16.10.11")
-	ctrl.reconcileApplicationLoadBalancerActive(degraded)
-
-	afterRecoveryCheck, err := database.GetLoadBalancerById(lbID)
-	if err != nil {
-		t.Fatalf("GetLoadBalancerById() failed after recovery check: %v", err)
-	}
-	if afterRecoveryCheck.Status == nil || afterRecoveryCheck.Status.StatusCode != db.LOAD_BALANCER_CONFIGURING {
-		t.Fatalf("load balancer status after backend recovery check = %v, want %d(CONFIGURING)", afterRecoveryCheck.Status, db.LOAD_BALANCER_CONFIGURING)
-	}
-}
-
-func mustCreateLoadBalancer(t *testing.T, database *db.Database, name, internalNetwork, publicIP string) api.ApplicationLoadBalancer {
-	t.Helper()
+func mustCreateLoadBalancer(database *db.Database, name, internalNetwork, publicIP string) api.ApplicationLoadBalancer {
+	GinkgoHelper()
 	item, err := database.CreateLoadBalancer(api.ApplicationLoadBalancer{
 		ApiVersion: "v1",
 		Kind:       "ApplicationLoadBalancer",
@@ -659,17 +424,13 @@ func mustCreateLoadBalancer(t *testing.T, database *db.Database, name, internalN
 			}},
 		},
 	})
-	if err != nil {
-		t.Fatalf("CreateLoadBalancer() failed: %v", err)
-	}
-	if api.LoadBalancerID(item) == "" {
-		t.Fatalf("CreateLoadBalancer() returned empty load balancer id")
-	}
+	Expect(err).NotTo(HaveOccurred())
+	Expect(api.LoadBalancerID(item)).NotTo(BeEmpty())
 	return item
 }
 
-func mustCreateLoadBalancerBackendServer(t *testing.T, database *db.Database, name, networkName, ipAddress string) api.Server {
-	t.Helper()
+func mustCreateLoadBalancerBackendServer(database *db.Database, name, networkName, ipAddress string) api.Server {
+	GinkgoHelper()
 	labels := map[string]interface{}{"app": "web"}
 	server, err := database.MakeServerEntry(api.Server{
 		ApiVersion: "v1",
@@ -686,17 +447,15 @@ func mustCreateLoadBalancerBackendServer(t *testing.T, database *db.Database, na
 			}},
 		},
 	})
-	if err != nil {
-		t.Fatalf("MakeServerEntry() failed for load balancer backend server: %v", err)
-	}
-	if err := database.UpdateServerStatus(api.ServerID(server), db.SERVER_RUNNING, ""); err != nil {
-		t.Fatalf("UpdateServerStatus() failed for running transition: %v", err)
-	}
+	Expect(err).NotTo(HaveOccurred())
+	Expect(database.UpdateServerStatus(api.ServerID(server), db.SERVER_RUNNING, "")).To(Succeed())
 	return server
 }
 
-func setupApplicationLoadBalancerAnsibleTestHooks(t *testing.T, runner func(playbookPath, targetAddress, privateKeyPath string) error, stateReader func(targetAddress, privateKeyPath string) (applicationLoadBalancerAgentState, error)) {
-	t.Helper()
+// setupApplicationLoadBalancerAnsibleTestHooks は ansible 実行とエージェント状態取得をテスト用に差し替え、
+// スペック終了時に元へ戻す。
+func setupApplicationLoadBalancerAnsibleTestHooks(runner func(playbookPath, targetAddress, privateKeyPath string) error, stateReader func(targetAddress, privateKeyPath string) (applicationLoadBalancerAgentState, error)) {
+	GinkgoHelper()
 	oldRunner := runApplicationLoadBalancerPlaybook
 	oldDir := applicationLoadBalancerPlaybookDir
 	oldDesiredDir := applicationLoadBalancerDesiredDir
@@ -704,11 +463,9 @@ func setupApplicationLoadBalancerAnsibleTestHooks(t *testing.T, runner func(play
 	oldStateReader := readApplicationLoadBalancerAgentState
 	oldDesiredHashReader := readApplicationLoadBalancerDesiredConfigHash
 
-	tempDir := t.TempDir()
+	tempDir := GinkgoT().TempDir()
 	keyPath := filepath.Join(tempDir, "private.key")
-	if err := os.WriteFile(keyPath, []byte("dummy-private-key"), 0o600); err != nil {
-		t.Fatalf("WriteFile() failed for test private key: %v", err)
-	}
+	Expect(os.WriteFile(keyPath, []byte("dummy-private-key"), 0o600)).To(Succeed())
 
 	runApplicationLoadBalancerPlaybook = runner
 	applicationLoadBalancerPlaybookDir = filepath.Join(tempDir, "playbooks")
@@ -719,7 +476,7 @@ func setupApplicationLoadBalancerAnsibleTestHooks(t *testing.T, runner func(play
 		return fileSHA256Hex(desiredConfigPath)
 	}
 
-	t.Cleanup(func() {
+	DeferCleanup(func() {
 		runApplicationLoadBalancerPlaybook = oldRunner
 		applicationLoadBalancerPlaybookDir = oldDir
 		applicationLoadBalancerDesiredDir = oldDesiredDir
@@ -727,31 +484,4 @@ func setupApplicationLoadBalancerAnsibleTestHooks(t *testing.T, runner func(play
 		readApplicationLoadBalancerAgentState = oldStateReader
 		readApplicationLoadBalancerDesiredConfigHash = oldDesiredHashReader
 	})
-}
-
-func TestLoadBalancerControllerSettingsFromEnv(t *testing.T) {
-	oldInterval := applicationLoadBalancerControllerInterval
-	oldMaxFailures := applicationLoadBalancerAgentStateReadMaxFailures
-	oldRecovery := applicationLoadBalancerAgentStateRecoverySuccessRequired
-	t.Cleanup(func() {
-		applicationLoadBalancerControllerInterval = oldInterval
-		applicationLoadBalancerAgentStateReadMaxFailures = oldMaxFailures
-		applicationLoadBalancerAgentStateRecoverySuccessRequired = oldRecovery
-	})
-
-	t.Setenv("MARMOT_LB_CONTROLLER_INTERVAL_SECONDS", "9")
-	t.Setenv("MARMOT_LB_AGENT_STATE_READ_MAX_FAILURES", "5")
-	t.Setenv("MARMOT_LB_AGENT_RECOVERY_SUCCESS_REQUIRED", "4")
-
-	applicationLoadBalancerControllerSettingsFromEnv()
-
-	if applicationLoadBalancerControllerInterval != 9*time.Second {
-		t.Fatalf("applicationLoadBalancerControllerInterval = %v, want %v", applicationLoadBalancerControllerInterval, 9*time.Second)
-	}
-	if applicationLoadBalancerAgentStateReadMaxFailures != 5 {
-		t.Fatalf("applicationLoadBalancerAgentStateReadMaxFailures = %d, want 5", applicationLoadBalancerAgentStateReadMaxFailures)
-	}
-	if applicationLoadBalancerAgentStateRecoverySuccessRequired != 4 {
-		t.Fatalf("applicationLoadBalancerAgentStateRecoverySuccessRequired = %d, want 4", applicationLoadBalancerAgentStateRecoverySuccessRequired)
-	}
 }
