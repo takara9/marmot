@@ -309,7 +309,9 @@ func (c *albController) reconcileApplicationLoadBalancerConfiguring(loadBalancer
 			return
 		}
 		refreshed, err := c.db.GetLoadBalancerById(loadBalancerID)
-		if err == nil {
+		if err != nil {
+			slog.Warn("GetLoadBalancerById() failed after applying load balancer config; using stale load balancer", "id", loadBalancerID, "err", err)
+		} else {
 			loadBalancer = refreshed
 		}
 	}
@@ -375,10 +377,10 @@ func (c *albController) reconcileApplicationLoadBalancerActive(loadBalancer api.
 	}
 
 	targetIP, err := c.resolveApplicationLoadBalancerTargetAddress(loadBalancer)
-	if err == nil {
-		if observed := c.observeApplicationLoadBalancerAgentState(loadBalancer, targetIP, applicationLoadBalancerAppliedConfigHash(loadBalancer), applicationLoadBalancerStagedConfigAt(loadBalancer), ""); observed {
-			return
-		}
+	if err != nil {
+		slog.Warn("resolveApplicationLoadBalancerTargetAddress() failed; skip agent state observation", "id", loadBalancerID, "err", err)
+	} else if observed := c.observeApplicationLoadBalancerAgentState(loadBalancer, targetIP, applicationLoadBalancerAppliedConfigHash(loadBalancer), applicationLoadBalancerStagedConfigAt(loadBalancer), ""); observed {
+		return
 	}
 
 	if loadBalancer.Status != nil && loadBalancer.Status.StatusCode == db.LOAD_BALANCER_DEGRADED {
@@ -628,14 +630,22 @@ func (c *albController) findServerByName(name string) (api.Server, error) {
 
 func (c *albController) ensureApplicationLoadBalancerServerEntry(loadBalancer api.ApplicationLoadBalancer) (string, error) {
 	if serverID := applicationLoadBalancerManagedServerID(loadBalancer); strings.TrimSpace(serverID) != "" {
-		if _, err := c.db.GetServerById(serverID); err == nil {
+		_, err := c.db.GetServerById(serverID)
+		if err == nil {
 			return serverID, nil
+		}
+		if !errors.Is(err, db.ErrNotFound) {
+			return "", err
 		}
 	}
 
 	serverName := applicationLoadBalancerServerName(loadBalancer)
-	if existing, err := c.findServerByName(serverName); err == nil {
+	existing, err := c.findServerByName(serverName)
+	if err == nil {
 		return api.ServerID(existing), nil
+	}
+	if !errors.Is(err, db.ErrNotFound) {
+		return "", err
 	}
 
 	serverSpec, err := c.buildApplicationLoadBalancerServerSpec(loadBalancer, serverName)
@@ -669,19 +679,25 @@ func (c *albController) buildApplicationLoadBalancerServerSpec(loadBalancer api.
 	publicNIC := api.NetworkInterface{Networkname: publicNetwork, Address: util.StringPtr(publicIP)}
 	if cidrMaskLen > 0 {
 		publicNIC.Netmasklen = util.IntPtrInt(cidrMaskLen)
-	} else if maskLen, err := c.lookupNetworkMaskLen(publicNetwork); err == nil && maskLen > 0 {
+	} else if maskLen, err := c.lookupNetworkMaskLen(publicNetwork); err != nil {
+		slog.Warn("lookupNetworkMaskLen() failed; netmask left unset", "network", publicNetwork, "err", err)
+	} else if maskLen > 0 {
 		publicNIC.Netmasklen = util.IntPtrInt(maskLen)
 	}
 	if loadBalancer.Spec.Routes != nil && len(*loadBalancer.Spec.Routes) > 0 {
 		publicNIC.Routes = loadBalancer.Spec.Routes
-	} else if gw, err := c.lookupNetworkGateway(publicNetwork); err == nil && strings.TrimSpace(gw) != "" {
+	} else if gw, err := c.lookupNetworkGateway(publicNetwork); err != nil {
+		slog.Warn("lookupNetworkGateway() failed; default route left unset", "network", publicNetwork, "err", err)
+	} else if strings.TrimSpace(gw) != "" {
 		defaultTo := "default"
 		publicNIC.Routes = &[]api.Route{{To: &defaultTo, Via: util.StringPtr(gw)}}
 	}
 	nics = append(nics, publicNIC)
 
 	internalNIC := api.NetworkInterface{Networkname: internalNetwork}
-	if ip, err := c.deriveGatewayInternalInterfaceAddress(internalNetwork); err == nil && strings.TrimSpace(ip) != "" {
+	if ip, err := c.deriveGatewayInternalInterfaceAddress(internalNetwork); err != nil {
+		slog.Warn("deriveGatewayInternalInterfaceAddress() failed; internal address left unset", "network", internalNetwork, "err", err)
+	} else if strings.TrimSpace(ip) != "" {
 		internalNIC.Address = util.StringPtr(ip)
 	}
 	nics = append(nics, internalNIC)
@@ -783,17 +799,17 @@ func (c *albController) observeApplicationLoadBalancerAgentState(loadBalancer ap
 		return true
 	}
 	if strings.TrimSpace(state.LastError) != "" {
-		_ = c.resetApplicationLoadBalancerAgentStateReadSuccesses(loadBalancerID)
+		c.resetApplicationLoadBalancerAgentStateReadSuccessesOrWarn(loadBalancerID)
 		_ = c.setStatus(loadBalancerID, db.LOAD_BALANCER_DEGRADED, state.LastError)
 		return true
 	}
 	if strings.TrimSpace(state.LastAppliedHash) != strings.TrimSpace(desiredHash) {
-		_ = c.resetApplicationLoadBalancerAgentStateReadSuccesses(loadBalancerID)
+		c.resetApplicationLoadBalancerAgentStateReadSuccessesOrWarn(loadBalancerID)
 		_ = c.setStatus(loadBalancerID, db.LOAD_BALANCER_CONFIGURING, "waiting for load balancer agent to apply desired config")
 		return true
 	}
 	if applicationLoadBalancerAgentApplyResultIsStale(state.LastAppliedAt, stagedAt) {
-		_ = c.resetApplicationLoadBalancerAgentStateReadSuccesses(loadBalancerID)
+		c.resetApplicationLoadBalancerAgentStateReadSuccessesOrWarn(loadBalancerID)
 		_ = c.setStatus(loadBalancerID, db.LOAD_BALANCER_CONFIGURING, "waiting for newer load balancer agent apply result")
 		return true
 	}
@@ -878,7 +894,10 @@ func normalizePublicBindAddress(raw string) (string, int, error) {
 		if err != nil {
 			return "", 0, err
 		}
-		bits, _ := ipNet.Mask.Size()
+		bits, size := ipNet.Mask.Size()
+		if size == 0 {
+			return "", 0, fmt.Errorf("non-canonical network mask in %q", trimmed)
+		}
 		return strings.TrimSpace(ip.String()), bits, nil
 	}
 	if parsed := net.ParseIP(trimmed); parsed != nil {
@@ -937,6 +956,12 @@ func (c *albController) resetApplicationLoadBalancerAgentStateReadSuccesses(load
 	return c.updateApplicationLoadBalancerLabels(loadBalancerID, func(labels map[string]interface{}) {
 		db.SetLoadBalancerAgentStateReadSuccesses(labels, 0)
 	})
+}
+
+func (c *albController) resetApplicationLoadBalancerAgentStateReadSuccessesOrWarn(loadBalancerID string) {
+	if err := c.resetApplicationLoadBalancerAgentStateReadSuccesses(loadBalancerID); err != nil {
+		slog.Warn("failed to reset load balancer agent state read successes", "id", loadBalancerID, "err", err)
+	}
 }
 
 func applicationLoadBalancerServerName(loadBalancer api.ApplicationLoadBalancer) string {
