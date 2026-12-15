@@ -79,6 +79,22 @@ jobs:
         sudo env PATH=/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin make test
         cd ../..
 
+  package-controller:
+    runs-on: [ self-hosted, any ]
+    needs: 
+      - module-tests
+    if: always() 
+    steps:
+    - uses: actions/checkout@v5
+    #- uses: actions/setup-go@v6
+    #  with:
+    #    go-version: '1.27.4'
+    - name: コントローラー パッケージ ロードバランサーテスト
+      run: | 
+        cd pkg/controller
+        sudo env PATH=/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin make test-alb
+        cd ../..
+
   package-qcow2-manipulation:
     runs-on: [ self-hosted, any ]
     needs: 
@@ -500,6 +516,7 @@ jobs:
       - package-qcow2-manipulation
       - package-config
       - package-etcd-access
+      - package-controller
       - package-util
       - package-lvm
       - package-virsh
