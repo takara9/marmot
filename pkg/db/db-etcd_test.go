@@ -1,7 +1,10 @@
 package db_test
 
 import (
+	"bytes"
+	"context"
 	"fmt"
+	"log/slog"
 	"os/exec"
 	"time"
 
@@ -57,6 +60,59 @@ var _ = Describe("Etcd", Ordered, func() {
 				mutex, err := d.LockKey("/lock/test/stale-session-recovery")
 				Expect(err).NotTo(HaveOccurred())
 				d.UnlockKey(mutex)
+			})
+		})
+
+		Context("Test UnlockKey", func() {
+			It("releases a lock without logging an error", func() {
+				mutex, err := d.LockKey("/lock/test/unlock-success")
+				Expect(err).NotTo(HaveOccurred())
+				key := mutex.Key()
+				var logs bytes.Buffer
+				oldLogger := slog.Default()
+				slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+				DeferCleanup(func() { slog.SetDefault(oldLogger) })
+
+				d.UnlockKey(mutex)
+
+				Expect(logs.String()).To(BeEmpty())
+				result, err := d.Cli.Get(context.Background(), key)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(result.Count).To(BeZero())
+			})
+
+			It("logs an unlock failure and leaves the lock available for retry", func() {
+				mutex, err := d.LockKey("/lock/test/unlock-failure")
+				Expect(err).NotTo(HaveOccurred())
+				key := mutex.Key()
+				DeferCleanup(func() {
+					if mutex.Key() == key {
+						d.UnlockKey(mutex)
+					}
+				})
+				ctx, cancel := context.WithCancel(context.Background())
+				cancel()
+				cancelledDB := &db.Database{Ctx: ctx}
+				var logs bytes.Buffer
+				oldLogger := slog.Default()
+				slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+				DeferCleanup(func() { slog.SetDefault(oldLogger) })
+
+				cancelledDB.UnlockKey(mutex)
+
+				Expect(logs.String()).To(And(
+					ContainSubstring("level=ERROR"),
+					ContainSubstring("failed to release etcd lock"),
+					ContainSubstring(key),
+					ContainSubstring("context canceled"),
+				))
+				result, err := d.Cli.Get(context.Background(), key)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(result.Count).To(Equal(int64(1)))
+				d.UnlockKey(mutex)
+				result, err = d.Cli.Get(context.Background(), key)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(result.Count).To(BeZero())
 			})
 		})
 
