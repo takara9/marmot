@@ -217,9 +217,7 @@ func (c *gwController) reconcileGatewayProvisioning(gateway api.Gateway) {
 	gatewayID := api.GatewayID(gateway)
 	serverID := gatewayManagedServerID(gateway)
 	if strings.TrimSpace(serverID) == "" {
-		_ = c.updateGatewayLabels(gatewayID, func(labels map[string]interface{}) {
-			db.ClearGatewayConfiguringSince(labels)
-		})
+		c.clearGatewayConfiguringSince(gatewayID)
 		_ = c.setStatus(gatewayID, db.GATEWAY_PENDING, "gateway server reference is missing")
 		return
 	}
@@ -227,9 +225,7 @@ func (c *gwController) reconcileGatewayProvisioning(gateway api.Gateway) {
 	server, err := c.db.GetServerById(serverID)
 	if err != nil {
 		if errors.Is(err, db.ErrNotFound) {
-			_ = c.updateGatewayLabels(gatewayID, func(labels map[string]interface{}) {
-				db.ClearGatewayConfiguringSince(labels)
-			})
+			c.clearGatewayConfiguringSince(gatewayID)
 			_ = c.setStatus(gatewayID, db.GATEWAY_PENDING, "gateway server not found, recreating")
 			return
 		}
@@ -257,9 +253,7 @@ func (c *gwController) reconcileGatewayConfiguring(gateway api.Gateway) {
 	gatewayID := api.GatewayID(gateway)
 	serverID := gatewayManagedServerID(gateway)
 	if strings.TrimSpace(serverID) == "" {
-		_ = c.updateGatewayLabels(gatewayID, func(labels map[string]interface{}) {
-			db.ClearGatewayConfiguringSince(labels)
-		})
+		c.clearGatewayConfiguringSince(gatewayID)
 		_ = c.setStatus(gatewayID, db.GATEWAY_PENDING, "gateway server reference is missing")
 		return
 	}
@@ -267,9 +261,7 @@ func (c *gwController) reconcileGatewayConfiguring(gateway api.Gateway) {
 	server, err := c.db.GetServerById(serverID)
 	if err != nil {
 		if errors.Is(err, db.ErrNotFound) {
-			_ = c.updateGatewayLabels(gatewayID, func(labels map[string]interface{}) {
-				db.ClearGatewayConfiguringSince(labels)
-			})
+			c.clearGatewayConfiguringSince(gatewayID)
 			_ = c.setStatus(gatewayID, db.GATEWAY_PENDING, "gateway server not found, recreating")
 			return
 		}
@@ -423,6 +415,15 @@ func (c *gwController) ensureGatewayManagedServerLabel(gatewayID string, serverI
 	return c.db.UpdateGatewayById(gatewayID, gateway)
 }
 
+// clearGatewayConfiguringSince は構成開始時刻ラベルを消去する。失敗しても状態遷移は継続するため、警告ログのみ記録する。
+func (c *gwController) clearGatewayConfiguringSince(gatewayID string) {
+	if err := c.updateGatewayLabels(gatewayID, func(labels map[string]interface{}) {
+		db.ClearGatewayConfiguringSince(labels)
+	}); err != nil {
+		slog.Warn("failed to clear configuring-since label on gateway", "gatewayId", gatewayID, "err", err)
+	}
+}
+
 func (c *gwController) updateGatewayLabels(gatewayID string, mutate func(labels map[string]interface{})) error {
 	gateway, err := c.db.GetGatewayById(gatewayID)
 	if err != nil {
@@ -440,14 +441,20 @@ func (c *gwController) updateGatewayLabels(gatewayID string, mutate func(labels 
 
 func (c *gwController) ensureGatewayServerEntry(gateway api.Gateway) (string, error) {
 	if serverID := gatewayManagedServerID(gateway); strings.TrimSpace(serverID) != "" {
-		if _, err := c.db.GetServerById(serverID); err == nil {
+		_, err := c.db.GetServerById(serverID)
+		if err == nil {
 			return serverID, nil
 		}
+		slog.Warn("GetServerById() failed for managed server; falling back to lookup by name", "serverId", serverID, "err", err)
 	}
 
 	serverName := gatewayServerName(gateway)
-	if existing, err := c.findServerByName(serverName); err == nil {
+	existing, err := c.findServerByName(serverName)
+	if err == nil {
 		return api.ServerID(existing), nil
+	}
+	if !errors.Is(err, db.ErrNotFound) {
+		slog.Warn("findServerByName() failed; creating new server entry", "serverName", serverName, "err", err)
 	}
 
 	serverSpec, err := c.buildGatewayServerSpec(gateway, serverName)
@@ -475,12 +482,16 @@ func (c *gwController) buildGatewayServerSpec(gateway api.Gateway, serverName st
 
 	nics := make([]api.NetworkInterface, 0, 2)
 	publicNIC := api.NetworkInterface{Networkname: "host-bridge", Address: util.StringPtr(publicIP)}
-	if maskLen, err := c.lookupNetworkMaskLen("host-bridge"); err == nil && maskLen > 0 {
+	if maskLen, err := c.lookupNetworkMaskLen("host-bridge"); err != nil {
+		slog.Warn("lookupNetworkMaskLen() failed; netmask length is left unset", "network", "host-bridge", "err", err)
+	} else if maskLen > 0 {
 		publicNIC.Netmasklen = util.IntPtrInt(maskLen)
 	}
 	nics = append(nics, publicNIC)
 	internalNIC := api.NetworkInterface{Networkname: internalNetwork}
-	if ip, err := c.deriveGatewayInternalInterfaceAddress(internalNetwork); err == nil && strings.TrimSpace(ip) != "" {
+	if ip, err := c.deriveGatewayInternalInterfaceAddress(internalNetwork); err != nil {
+		slog.Warn("deriveGatewayInternalInterfaceAddress() failed; internal address is left unset", "network", internalNetwork, "err", err)
+	} else if strings.TrimSpace(ip) != "" {
 		internalNIC.Address = util.StringPtr(ip)
 	}
 	nics = append(nics, internalNIC)

@@ -14,3 +14,8 @@ test-nlb:
 test-vpn:
 	$(GO) test . -run 'VpnGateway|TestController' -ginkgo.focus='VpnGateway' -v -race -count=1 -ginkgo.v -coverprofile cover-vpn.out
 	chown ubuntu:ubuntu cover-vpn.out
+
+.PHONY: test-gateway
+test-gateway:
+	$(GO) test . -run 'Gateway|TestController' -ginkgo.focus='InternetGateway コントローラー' -v -race -count=1 -ginkgo.v -coverprofile cover-gateway.out
+	chown ubuntu:ubuntu cover-gateway.out
