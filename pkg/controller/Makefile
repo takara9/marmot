@@ -9,3 +9,8 @@ test-alb:
 test-nlb:
 	$(GO) test . -run 'NetworkLoadBalancer|TestController' -ginkgo.focus='NetworkLoadBalancer' -v -race -count=1 -ginkgo.v -coverprofile cover-nlb.out
 	chown ubuntu:ubuntu cover-nlb.out
+
+.PHONY: test-vpn
+test-vpn:
+	$(GO) test . -run 'VpnGateway|TestController' -ginkgo.focus='VpnGateway' -v -race -count=1 -ginkgo.v -coverprofile cover-vpn.out
+	chown ubuntu:ubuntu cover-vpn.out
