@@ -474,14 +474,20 @@ func (c *vpnController) updateVpnGatewayLabels(vpnGatewayID string, mutate func(
 
 func (c *vpnController) ensureVpnGatewayServerEntry(vpnGateway api.VpnGateway) (string, error) {
 	if serverID := vpnGatewayManagedServerID(vpnGateway); strings.TrimSpace(serverID) != "" {
-		if _, err := c.db.GetServerById(serverID); err == nil {
+		_, err := c.db.GetServerById(serverID)
+		if err == nil {
 			return serverID, nil
 		}
+		slog.Warn("GetServerById() failed for managed server; falling back to lookup by name", "serverId", serverID, "err", err)
 	}
 
 	serverName := vpnGatewayServerName(vpnGateway)
-	if existing, err := c.findServerByName(serverName); err == nil {
+	existing, err := c.findServerByName(serverName)
+	if err == nil {
 		return api.ServerID(existing), nil
+	}
+	if !errors.Is(err, db.ErrNotFound) {
+		slog.Warn("findServerByName() failed; creating new server entry", "serverName", serverName, "err", err)
 	}
 
 	serverSpec, err := c.buildVpnGatewayServerSpec(vpnGateway, serverName)
@@ -509,19 +515,25 @@ func (c *vpnController) buildVpnGatewayServerSpec(vpnGateway api.VpnGateway, ser
 
 	nics := make([]api.NetworkInterface, 0, 2)
 	publicNIC := api.NetworkInterface{Networkname: "host-bridge", Address: util.StringPtr(publicIP)}
-	if maskLen, err := c.lookupNetworkMaskLen("host-bridge"); err == nil && maskLen > 0 {
+	if maskLen, err := c.lookupNetworkMaskLen("host-bridge"); err != nil {
+		slog.Warn("lookupNetworkMaskLen() failed; netmask length is left unset", "network", "host-bridge", "err", err)
+	} else if maskLen > 0 {
 		publicNIC.Netmasklen = util.IntPtrInt(maskLen)
 	}
 	if vpnGateway.Spec.Routes != nil && len(*vpnGateway.Spec.Routes) > 0 {
 		publicNIC.Routes = vpnGateway.Spec.Routes
-	} else if gw, err := c.lookupNetworkGateway("host-bridge"); err == nil && strings.TrimSpace(gw) != "" {
+	} else if gw, err := c.lookupNetworkGateway("host-bridge"); err != nil {
+		slog.Warn("lookupNetworkGateway() failed; default route is left unset", "network", "host-bridge", "err", err)
+	} else if strings.TrimSpace(gw) != "" {
 		defaultTo := "default"
 		publicNIC.Routes = &[]api.Route{{To: &defaultTo, Via: util.StringPtr(gw)}}
 	}
 	nics = append(nics, publicNIC)
 
 	internalNIC := api.NetworkInterface{Networkname: internalNetwork}
-	if ip, err := c.deriveGatewayInternalInterfaceAddress(internalNetwork); err == nil && strings.TrimSpace(ip) != "" {
+	if ip, err := c.deriveGatewayInternalInterfaceAddress(internalNetwork); err != nil {
+		slog.Warn("deriveGatewayInternalInterfaceAddress() failed; internal address is left unset", "network", internalNetwork, "err", err)
+	} else if strings.TrimSpace(ip) != "" {
 		internalNIC.Address = util.StringPtr(ip)
 	}
 	nics = append(nics, internalNIC)
