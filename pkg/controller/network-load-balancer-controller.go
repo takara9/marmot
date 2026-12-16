@@ -133,12 +133,16 @@ func StartNetworkLoadBalancerController(node string, etcdUrl string) (*nlbContro
 
 func networkLoadBalancerControllerSettingsFromEnv() {
 	if value := strings.TrimSpace(os.Getenv("MARMOT_NLB_APPLY_RETRY_MAX")); value != "" {
-		if parsed, err := strconv.Atoi(value); err == nil && parsed > 0 {
+		if parsed, err := strconv.Atoi(value); err != nil || parsed <= 0 {
+			slog.Warn("MARMOT_NLB_APPLY_RETRY_MAX が不正のためデフォルト値を使用", "value", value, "default", networkLoadBalancerApplyRetryMax, "err", err)
+		} else {
 			networkLoadBalancerApplyRetryMax = parsed
 		}
 	}
 	if value := strings.TrimSpace(os.Getenv("MARMOT_NLB_APPLY_RETRY_BACKOFF_SECONDS")); value != "" {
-		if parsed, err := strconv.Atoi(value); err == nil && parsed >= 0 {
+		if parsed, err := strconv.Atoi(value); err != nil || parsed < 0 {
+			slog.Warn("MARMOT_NLB_APPLY_RETRY_BACKOFF_SECONDS が不正のためデフォルト値を使用", "value", value, "default", networkLoadBalancerApplyRetryBackoffSeconds, "err", err)
+		} else {
 			networkLoadBalancerApplyRetryBackoffSeconds = parsed
 		}
 	}
@@ -505,14 +509,20 @@ func (c *nlbController) updateNetworkLoadBalancerLabels(loadBalancerID string, m
 
 func (c *nlbController) ensureNetworkLoadBalancerServerEntry(loadBalancer api.NetworkLoadBalancer) (string, error) {
 	if serverID := networkLoadBalancerManagedServerID(loadBalancer); strings.TrimSpace(serverID) != "" {
-		if _, err := c.db.GetServerById(serverID); err == nil {
+		_, err := c.db.GetServerById(serverID)
+		if err == nil {
 			return serverID, nil
 		}
+		slog.Warn("GetServerById() failed for managed server; falling back to lookup by name", "serverId", serverID, "err", err)
 	}
 
 	serverName := networkLoadBalancerServerName(loadBalancer)
-	if existing, err := c.findServerByName(serverName); err == nil {
+	existing, err := c.findServerByName(serverName)
+	if err == nil {
 		return api.ServerID(existing), nil
+	}
+	if !errors.Is(err, db.ErrNotFound) {
+		slog.Warn("findServerByName() failed; creating new server entry", "serverName", serverName, "err", err)
 	}
 
 	serverSpec, err := c.buildNetworkLoadBalancerServerSpec(loadBalancer, serverName)
@@ -540,13 +550,17 @@ func (c *nlbController) buildNetworkLoadBalancerServerSpec(loadBalancer api.Netw
 
 	nics := make([]api.NetworkInterface, 0, 2)
 	publicNIC := api.NetworkInterface{Networkname: "host-bridge", Address: util.StringPtr(publicIP)}
-	if maskLen, err := c.lookupNetworkMaskLen("host-bridge"); err == nil && maskLen > 0 {
+	if maskLen, err := c.lookupNetworkMaskLen("host-bridge"); err != nil {
+		slog.Warn("lookupNetworkMaskLen() failed; netmask length is left unset", "network", "host-bridge", "err", err)
+	} else if maskLen > 0 {
 		publicNIC.Netmasklen = util.IntPtrInt(maskLen)
 	}
 	nics = append(nics, publicNIC)
 
 	internalNIC := api.NetworkInterface{Networkname: internalNetwork}
-	if ip, err := c.deriveGatewayInternalInterfaceAddress(internalNetwork); err == nil && strings.TrimSpace(ip) != "" {
+	if ip, err := c.deriveGatewayInternalInterfaceAddress(internalNetwork); err != nil {
+		slog.Warn("deriveGatewayInternalInterfaceAddress() failed; internal address is left unset", "network", internalNetwork, "err", err)
+	} else if strings.TrimSpace(ip) != "" {
 		internalNIC.Address = util.StringPtr(ip)
 	}
 	nics = append(nics, internalNIC)
@@ -639,10 +653,12 @@ func (c *nlbController) handleNetworkLoadBalancerConfigFailure(loadBalancerID st
 		return
 	}
 	if desiredHash != "" {
-		_ = c.updateNetworkLoadBalancerLabels(loadBalancerID, func(labels map[string]interface{}) {
+		if stageErr := c.updateNetworkLoadBalancerLabels(loadBalancerID, func(labels map[string]interface{}) {
 			db.SetNetworkLoadBalancerStagedConfigHash(labels, desiredHash)
 			db.SetNetworkLoadBalancerStagedConfigAt(labels, time.Now().UTC())
-		})
+		}); stageErr != nil {
+			slog.Warn("failed to record staged config hash on network load balancer", "id", loadBalancerID, "err", stageErr)
+		}
 	}
 	message := fmt.Sprintf("network load balancer ansible apply failed (%d/%d): %v", retries, networkLoadBalancerApplyRetryMax, err)
 	if retries >= networkLoadBalancerApplyRetryMax {

@@ -95,6 +95,12 @@ jobs:
         sudo env PATH=/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin make test-alb
         cd ../..
 
+    - name: コントローラー パッケージ ネットワークロードバランサーテスト
+      run: | 
+        cd pkg/controller
+        sudo env PATH=/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin make test-nlb
+        cd ../..
+
   package-qcow2-manipulation:
     runs-on: [ self-hosted, any ]
     needs: 
