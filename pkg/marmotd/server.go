@@ -905,7 +905,13 @@ func (m *Marmot) CreateServerManage(id string) (string, error) {
 	}
 
 	slog.Debug("データボリュームの情報確認2", "server Id", api.ServerID(serverConfig))
-	data3, err := json.MarshalIndent(serverConfig, "", "  ")
+	logServerConfig := serverConfig
+	if serverConfig.Spec.Auth != nil {
+		logAuth := *serverConfig.Spec.Auth
+		logAuth.RootPassword = nil
+		logServerConfig.Spec.Auth = &logAuth
+	}
+	data3, err := json.MarshalIndent(logServerConfig, "", "  ")
 	if err != nil {
 		slog.Error("json.MarshalIndent()", "err", err)
 	} else {
