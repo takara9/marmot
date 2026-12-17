@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"log/slog"
 	"net"
 	"net/netip"
@@ -201,7 +200,7 @@ func (c *controller) handleRequest(w dns.ResponseWriter, r *dns.Msg) {
 		foundInEtcd = true
 
 		if ip != nil && (q.Qtype == dns.TypeA || q.Qtype == dns.TypeANY) {
-			log.Printf("Resolved from etcd: %s -> %s", q.Name[:len(q.Name)-1], ipStr)
+			slog.Info("Resolved from etcd", "name", q.Name[:len(q.Name)-1], "ip", ipStr)
 			m := new(dns.Msg)
 			m.SetReply(r)
 			m.Answer = append(m.Answer, &dns.A{

@@ -153,12 +153,12 @@ func (d *Database) UpdateServer(id string, spec api.Server) error {
 		break
 	}
 
-	debugPrintln("=== 書き込みデータの情報確認 ===", "server Id", id)
+	slog.Debug("書き込みデータの情報確認", "server Id", id)
 	data, err := json.MarshalIndent(spec, "", "  ")
 	if err != nil {
 		slog.Error("json.MarshalIndent()", "err", err)
 	} else {
-		debugPrintln("サーバー情報(server): ", string(data))
+		slog.Debug("サーバー情報(server)", "server", string(data))
 	}
 
 	return nil

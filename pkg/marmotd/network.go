@@ -142,7 +142,7 @@ func (m *Marmot) GetVirtualNetworksAndPutDB() ([]api.VirtualNetwork, error) {
 			slog.Error("Failed to get virtual network XML", "err", err)
 			continue
 		}
-		debugPrintln(string(xml))
+		slog.Debug("libvirt network XML", "xml", string(xml))
 
 		// libvirt XMLをパースして、APIのVirtualNetworkに変換る
 		var libnet libvirtxml.Network
@@ -332,12 +332,12 @@ func (m *Marmot) DeleteVirtualNetwork(networkId string) error {
 		return err
 	}
 
-	debugPrintln("==== Deleting virtual network:", vnet.Metadata.Name, "====")
+	slog.Debug("Deleting virtual network", "name", vnet.Metadata.Name)
 	jsonBytes, err := json.MarshalIndent(vnet, "", "  ")
 	if err != nil {
 		slog.Error("Failed to marshal virtual network for deletion", "err", err)
 	} else {
-		debugPrintln(string(jsonBytes))
+		slog.Debug("virtual network to delete", "network", string(jsonBytes))
 	}
 
 	// 仮想ネットワークに関連付いているIPネットワークをチェックして、使用していれば消せないエラーを返す

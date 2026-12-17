@@ -524,7 +524,7 @@ func (m *Marmot) CreateServerManage(id string) (string, error) {
 			if err != nil {
 				slog.Error("failed to marshal network interface", "err", err)
 			} else {
-				debugPrintln("=== ネットワークインターフェースの情報 ===", "ni", string(jsonBytes0))
+				slog.Debug("ネットワークインターフェースの情報", "ni", string(jsonBytes0))
 			}
 
 			reqNic.Networkid = api.VirtualNetworkID(vnet) // ネットワークIDをセット
@@ -762,14 +762,14 @@ func (m *Marmot) CreateServerManage(id string) (string, error) {
 				ni.Nameservers = defaultNameserversForNetwork(reqNic.Networkname)
 			}
 
-			debugPrintln("=== ネットワークインターフェースの情報確認 ===", "network interface", "ipaddr", ipaddr, "bitmask", bitmask)
+			slog.Debug("ネットワークインターフェースの情報確認", "ipaddr", ipaddr, "bitmask", bitmask)
 
 			// DEBUG
 			jsonBytes, err := json.MarshalIndent(ni, "", "  ")
 			if err != nil {
 				slog.Error("failed to marshal network interface", "err", err)
 			} else {
-				debugPrintln("ネットワークインターフェースの情報", "ni", string(jsonBytes))
+				slog.Debug("ネットワークインターフェースの情報", "ni", string(jsonBytes))
 			}
 
 			// DEBUG
@@ -777,7 +777,7 @@ func (m *Marmot) CreateServerManage(id string) (string, error) {
 			if err != nil {
 				slog.Error("failed to marshal requested network interface", "err", err)
 			} else {
-				debugPrintln("要求されたネットワークインターフェースの情報", "reqNic", string(jsonBytes2))
+				slog.Debug("要求されたネットワークインターフェースの情報", "reqNic", string(jsonBytes2))
 			}
 
 			// netplanで静的IPアドレスを設定する場合のために、IPアドレス情報もサーバーに保存しておく
@@ -787,7 +787,7 @@ func (m *Marmot) CreateServerManage(id string) (string, error) {
 				if err != nil {
 					slog.Error("failed to marshal IP network", "err", err)
 				} else {
-					debugPrintln("IPネットワークの情報", "ipnet", string(jsonBytes3))
+					slog.Debug("IPネットワークの情報", "ipnet", string(jsonBytes3))
 				}
 
 				if ipnet.Netmasklen != nil {
@@ -904,12 +904,12 @@ func (m *Marmot) CreateServerManage(id string) (string, error) {
 		}
 	}
 
-	debugPrintln("=== データボリュームの情報確認2 ===", "server Id", api.ServerID(serverConfig))
+	slog.Debug("データボリュームの情報確認2", "server Id", api.ServerID(serverConfig))
 	data3, err := json.MarshalIndent(serverConfig, "", "  ")
 	if err != nil {
 		slog.Error("json.MarshalIndent()", "err", err)
 	} else {
-		debugPrintln("サーバー情報(serverConfig): ", string(data3))
+		slog.Debug("サーバー情報(serverConfig)", "serverConfig", string(data3))
 	}
 
 	// データボリュームのIDをサーバーに設定
@@ -1131,7 +1131,7 @@ func (m *Marmot) CreateServerManage(id string) (string, error) {
 
 	dom := virt.CreateDomainXML(virtSpec)
 	xml, err := dom.Marshal()
-	debugPrintln("Generated", "libvirt XML:\n", string(xml))
+	slog.Debug("Generated libvirt XML", "xml", string(xml))
 
 	l, err := virt.NewLibVirtEp("qemu:///system")
 	if err != nil {
@@ -1178,7 +1178,7 @@ func (m *Marmot) CreateServerManage(id string) (string, error) {
 		if fallbackApplied {
 			dom = virt.CreateDomainXML(virtSpec)
 			if xml2, marshalErr := dom.Marshal(); marshalErr == nil {
-				debugPrintln("Generated", "libvirt XML (fallback):\n", string(xml2))
+				slog.Debug("Generated libvirt XML (fallback)", "xml", string(xml2))
 			}
 			consolePath, err = l.DefineAndStartVM(*dom)
 		}

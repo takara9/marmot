@@ -337,12 +337,12 @@ func (d *Database) UpdateVirtualNetworkById(vnetId string, spec api.VirtualNetwo
 		break
 	}
 
-	debugPrintln("=== 書き込みデータの情報確認 ===", "network Id", vnetId)
+	slog.Debug("書き込みデータの情報確認", "network Id", vnetId)
 	data3, err := json.MarshalIndent(spec, "", "  ")
 	if err != nil {
 		slog.Error("json.MarshalIndent()", "err", err)
 	} else {
-		debugPrintln("仮想ネットワーク情報(network): ", string(data3))
+		slog.Debug("仮想ネットワーク情報(network)", "network", string(data3))
 	}
 
 	return nil

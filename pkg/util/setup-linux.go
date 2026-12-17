@@ -507,7 +507,7 @@ func MountVolume(v api.Volume) (string, string, error) {
 			waitForAnyDeviceFile(mountCandidates, 10*time.Second)
 		}, func(attempt int) bool {
 			for _, dev := range mountCandidates {
-				debugPrintln("Mounting", "mount", "-t", "ext4", dev, mountPoint)
+				slog.Debug("Mounting", "device", dev, "mountPoint", mountPoint, "fstype", "ext4")
 				out, err := exec.Command("mount", "-t", "ext4", dev, mountPoint).CombinedOutput()
 				if err == nil {
 					return true
@@ -697,14 +697,12 @@ func CreateNetplanInterfaces(requestConfig []api.NetworkInterface, mountPoint st
 			slog.Debug("Configuring interface", "index", idx, "ifaceName", ifaceName, "nic", nic)
 
 			// IPアドレスの設定が無ければ、DHCPでIPアドレスを取得する設定にする
-			debugPrintln("DEBUG ===============================================================")
 			json, err := json.MarshalIndent(nic, "", "  ")
 			if err != nil {
 				slog.Error("json.MarshalIndent()", "err", err)
 			} else {
-				debugPrintln("NIC情報(nic): ", string(json))
+				slog.Debug("NIC情報(nic)", "nic", string(json))
 			}
-			debugPrintln("=====================================================================")
 
 			// IPアドレスとネットマスク長があれば、DHCPは無効にする
 			if nic.Address != nil && nic.Netmasklen != nil {
@@ -784,7 +782,7 @@ func CreateNetplanInterfaces(requestConfig []api.NetworkInterface, mountPoint st
 		return fmt.Errorf("write netplan config failed: %w", err)
 	}
 
-	debugPrintln(fmt.Sprintf("Generated %s successfully:\n\n%s", filePath, string(data)))
+	slog.Debug("Generated file successfully", "path", filePath, "content", string(data))
 
 	return nil
 }
@@ -928,7 +926,7 @@ func writeIfupdownInterfaceFile(interfacesDir, ifaceName string, cfg ifupdownInt
 		return fmt.Errorf("failed to write ifupdown interface file %s: %w", filePath, err)
 	}
 
-	debugPrintln(fmt.Sprintf("Generated %s successfully:\n\n%s", filePath, b.String()))
+	slog.Debug("Generated file successfully", "path", filePath, "content", b.String())
 
 	return nil
 }
@@ -1149,7 +1147,7 @@ func writeNMConnectionFile(connDir, ifaceName string, cfg nmConnectionConfig) er
 		return fmt.Errorf("write NetworkManager connection file failed: %w", err)
 	}
 
-	debugPrintln(fmt.Sprintf("Generated %s successfully:\n\n%s", filePath, b.String()))
+	slog.Debug("Generated file successfully", "path", filePath, "content", b.String())
 
 	return nil
 }

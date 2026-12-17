@@ -2,7 +2,7 @@ package main
 
 import (
 	"context"
-	"log"
+	"log/slog"
 	"strings"
 
 	"github.com/takara9/marmot/pkg/cloudprovider"
@@ -19,14 +19,14 @@ const kubernetesEngineNodeUninitializedTaintKey = "node.cloudprovider.kubernetes
 func reconcile(ctx context.Context, kc *kubeClient, instances cloudprovider.Instances) {
 	nodes, err := kc.ListNodes(ctx)
 	if err != nil {
-		log.Printf("failed to list nodes: %v", err)
+		slog.Error("failed to list nodes", "err", err)
 		return
 	}
 
 	for _, node := range nodes {
 		meta, err := instances.InstanceMetadata(ctx, node.Name)
 		if err != nil {
-			log.Printf("failed to fetch instance metadata for node %s: %v", node.Name, err)
+			slog.Error("failed to fetch instance metadata for node", "name", node.Name, "err", err)
 			continue
 		}
 
@@ -40,12 +40,12 @@ func reconcile(ctx context.Context, kc *kubeClient, instances cloudprovider.Inst
 			}
 		}
 		if desiredInternalIP == "" {
-			log.Printf("skipping node address update (InternalIP missing in instance metadata): name=%s", node.Name)
+			slog.Warn("skipping node address update (InternalIP missing in instance metadata)", "name", node.Name)
 		} else if node.InternalIP != desiredInternalIP || node.ExternalIP != desiredExternalIP {
 			if err := kc.SetNodeAddresses(ctx, node.Name, desiredInternalIP, desiredExternalIP); err != nil {
-				log.Printf("failed to set addresses for node %s: %v", node.Name, err)
+				slog.Error("failed to set addresses for node", "name", node.Name, "err", err)
 			} else {
-				log.Printf("node addresses set: name=%s internalIP=%s externalIP=%s", node.Name, desiredInternalIP, desiredExternalIP)
+				slog.Info("node addresses set", "name", node.Name, "internalIP", desiredInternalIP, "externalIP", desiredExternalIP)
 			}
 		}
 
@@ -57,9 +57,9 @@ func reconcile(ctx context.Context, kc *kubeClient, instances cloudprovider.Inst
 		}
 		if needsProviderIDUpdate || hadUninitializedTaint {
 			if err := kc.PatchNodeSpec(ctx, node.Name, providerID, remainingTaints); err != nil {
-				log.Printf("failed to patch spec for node %s: %v", node.Name, err)
+				slog.Error("failed to patch spec for node", "name", node.Name, "err", err)
 			} else {
-				log.Printf("node spec patched: name=%s providerID=%s taintRemoved=%t", node.Name, providerID, hadUninitializedTaint)
+				slog.Info("node spec patched", "name", node.Name, "providerID", providerID, "taintRemoved", hadUninitializedTaint)
 			}
 		}
 	}
@@ -93,7 +93,7 @@ func serviceKey(namespace, name string) string {
 func reconcileLoadBalancer(ctx context.Context, kc *kubeClient, lb cloudprovider.LoadBalancer, clusterID string, knownServiceVIPs map[string]struct{}) {
 	services, err := kc.ListLoadBalancerServices(ctx)
 	if err != nil {
-		log.Printf("failed to list load balancer services: %v", err)
+		slog.Error("failed to list load balancer services", "err", err)
 		return
 	}
 
@@ -107,15 +107,15 @@ func reconcileLoadBalancer(ctx context.Context, kc *kubeClient, lb cloudprovider
 		}
 		vip, err := lb.EnsureLoadBalancer(ctx, clusterID, cloudprovider.LoadBalancerService{Namespace: svc.Namespace, Name: svc.Name})
 		if err != nil {
-			log.Printf("failed to ensure load balancer for %s: %v", key, err)
+			slog.Error("failed to ensure load balancer", "service", key, "err", err)
 			continue
 		}
 		if err := kc.SetServiceLoadBalancerIngressIP(ctx, svc.Namespace, svc.Name, vip); err != nil {
-			log.Printf("failed to set load balancer ingress IP for %s: %v", key, err)
+			slog.Error("failed to set load balancer ingress IP", "service", key, "err", err)
 			continue
 		}
 		knownServiceVIPs[key] = struct{}{}
-		log.Printf("load balancer VIP allocated: service=%s vip=%s", key, vip)
+		slog.Info("load balancer VIP allocated", "service", key, "vip", vip)
 	}
 
 	for key := range knownServiceVIPs {
@@ -128,10 +128,10 @@ func reconcileLoadBalancer(ctx context.Context, kc *kubeClient, lb cloudprovider
 			continue
 		}
 		if err := lb.EnsureLoadBalancerDeleted(ctx, clusterID, cloudprovider.LoadBalancerService{Namespace: parts[0], Name: parts[1]}); err != nil {
-			log.Printf("failed to release load balancer VIP for %s: %v", key, err)
+			slog.Error("failed to release load balancer VIP", "service", key, "err", err)
 			continue
 		}
 		delete(knownServiceVIPs, key)
-		log.Printf("load balancer VIP released: service=%s", key)
+		slog.Info("load balancer VIP released", "service", key)
 	}
 }
