@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -494,7 +495,7 @@ func (c *kubernetesEngineController) reconcileKubernetesEngineDeleting(ke api.Ku
 	// 別インスタンスが先に削除を完了していた場合はスキップする。
 	current, err := c.db.GetKubernetesEngineById(id)
 	if err != nil {
-		if err == db.ErrNotFound {
+		if errors.Is(err, db.ErrNotFound) {
 			return
 		}
 		slog.Warn("reconcileKubernetesEngineDeleting: GetKubernetesEngineById() failed", "id", id, "err", err)
@@ -680,7 +681,7 @@ func (c *kubernetesEngineController) ensureKubernetesEngineNetwork(ke api.Kubern
 			return nil
 		}
 		return fmt.Errorf("network name %q already used by another network (id=%s)", networkName, api.VirtualNetworkID(existing))
-	} else if err != db.ErrNotFound {
+	} else if !errors.Is(err, db.ErrNotFound) {
 		return err
 	}
 

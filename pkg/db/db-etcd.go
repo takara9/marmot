@@ -232,12 +232,15 @@ func (d *Database) ensureLiveSession() error {
 	return nil
 }
 
-// UnlockKey: エラーを無視してでも必ず呼ぶ想定
+// UnlockKey は分散ロックを解放し、失敗した場合はログに記録する。
 func (d *Database) UnlockKey(m *concurrency.Mutex) {
 	// etcd への RPC が完了しない場合に、呼び出し元のコントローラーのループが停止し続けないよう期限を付ける
 	ctx, cancel := context.WithTimeout(d.Ctx, 5*time.Second)
 	defer cancel()
-	_ = m.Unlock(ctx)
+	key := m.Key()
+	if err := m.Unlock(ctx); err != nil {
+		slog.Error("failed to release etcd lock", "key", key, "err", err)
+	}
 }
 
 // 単純 Put（ロック前提・上書きで良い場合）
