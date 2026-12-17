@@ -1137,7 +1137,7 @@ func (m *Marmot) CreateServerManage(id string) (string, error) {
 
 	dom := virt.CreateDomainXML(virtSpec)
 	xml, err := dom.Marshal()
-	slog.Debug("Generated libvirt XML", "xml", string(xml))
+	slog.Debug("Generated libvirt XML", "xmlBytes", len(xml))
 
 	l, err := virt.NewLibVirtEp("qemu:///system")
 	if err != nil {
