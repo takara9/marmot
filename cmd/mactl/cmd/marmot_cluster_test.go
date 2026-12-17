@@ -60,3 +60,30 @@ func TestPrintHostClusterUsesAgeColumn(t *testing.T) {
 		t.Fatalf("stdout = %q, want creation age text", out)
 	}
 }
+
+func TestPrintHostClusterShowsMarmotVersion(t *testing.T) {
+	nodeNameWithVersion := "hv1"
+	version := "0.40.0"
+	nodeNameWithoutVersion := "hv2"
+
+	out := captureStdoutForIDTest(t, func() {
+		printHostCluster([]api.HostStatus{
+			{NodeName: &nodeNameWithoutVersion},
+			{NodeName: &nodeNameWithVersion, MarmotVersion: &version},
+		})
+	})
+
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("stdout = %q, want header + 2 rows", out)
+	}
+	if !strings.Contains(lines[0], "VERSION") {
+		t.Fatalf("header = %q, want VERSION column", lines[0])
+	}
+	if fields := strings.Fields(lines[1]); len(fields) < 2 || fields[0] != nodeNameWithVersion || fields[1] != version {
+		t.Fatalf("row = %q, want %s version %s", lines[1], nodeNameWithVersion, version)
+	}
+	if fields := strings.Fields(lines[2]); len(fields) < 2 || fields[0] != nodeNameWithoutVersion || fields[1] != "N/A" {
+		t.Fatalf("row = %q, want %s version N/A", lines[2], nodeNameWithoutVersion)
+	}
+}

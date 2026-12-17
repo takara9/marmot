@@ -77,6 +77,9 @@ func (m *Marmot) CollectHostStatus() (api.HostStatus, error) {
 	var status api.HostStatus
 	now := time.Now()
 	status.LastUpdated = &now
+	if version := strings.TrimSpace(Version); version != "" {
+		status.MarmotVersion = util.StringPtr(version)
+	}
 	if m != nil && m.NodeName != "" {
 		slog.Debug("CollectHostStatus()", "NodeName", m.NodeName)
 		status.NodeName = util.StringPtr(m.NodeName)
