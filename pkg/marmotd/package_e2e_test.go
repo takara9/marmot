@@ -9,6 +9,23 @@ import (
 	"testing"
 )
 
+func TestMarmotdBuildSynchronizesVersionBeforeBuild(t *testing.T) {
+	repoRoot := findRepoRootForTest(t)
+	cmd := exec.Command("make", "-n", "marmotd")
+	cmd.Dir = repoRoot
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("make -n marmotd failed: %v\n%s", err, output)
+	}
+
+	buildPlan := string(output)
+	syncIndex := strings.Index(buildPlan, "cp TAG pkg/marmotd/version.txt")
+	buildIndex := strings.Index(buildPlan, "cd cmd/marmotd")
+	if syncIndex < 0 || buildIndex < 0 || syncIndex > buildIndex {
+		t.Fatalf("marmotd version sync must precede its build:\n%s", buildPlan)
+	}
+}
+
 func TestDebPackageIncludesGatewayAssets(t *testing.T) {
 	if os.Getenv("MARMOT_RUN_PACKAGE_E2E") != "1" {
 		t.Skip("set MARMOT_RUN_PACKAGE_E2E=1 to run deb packaging e2e test")

@@ -11,6 +11,12 @@ $(PROGRAMS):
 	mkdir -p $(BINDIR)
 	cd cmd/$@ && $(MAKE)
 
+.PHONY: sync-marmotd-version
+sync-marmotd-version:
+	cp TAG pkg/marmotd/version.txt
+
+marmotd: sync-marmotd-version
+
 generate:
 	oapi-codegen -config api/config-v1.yaml api/marmot-api-v1.yaml
 	npx @redocly/cli build-docs api/marmot-api-v1.yaml -o api/marmot-api-v1.html
