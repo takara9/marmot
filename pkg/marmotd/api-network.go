@@ -46,7 +46,7 @@ func (s *Server) ApiCreateNetwork(ctx echo.Context) error {
 		slog.Error("failed to marshal request body", "err", err)
 		return echo.NewHTTPError(500, "failed to marshal request body")
 	}
-	debugPrintln("request body", "body", string(jsonbytes))
+	slog.Debug("request body", "body", string(jsonbytes))
 
 	// 仮想ネットワークを作成する
 	network, err := s.Ma.Db.CreateVirtualNetwork(spec)

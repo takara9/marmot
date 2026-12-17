@@ -7,7 +7,8 @@ package main
 import (
 	"context"
 	"flag"
-	"log"
+	"log/slog"
+	"os"
 	"os/signal"
 	"strings"
 	"syscall"
@@ -26,8 +27,10 @@ func main() {
 	cloudControllerManagerEnabled := flag.Bool("cloud-controller-manager-enabled", false, "Set when the cluster's cloud-controller-manager (mke-node-controller) owns Node status.addresses; disables this controller's own SetNodeAddresses calls to avoid conflicting writes")
 	flag.Parse()
 
+	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, nil)))
+
 	if *intervalSeconds <= 0 {
-		log.Fatalf("interval-seconds must be positive")
+		fatal("interval-seconds must be positive")
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -35,21 +38,21 @@ func main() {
 
 	client, err := loadKubeClient(*kubeconfigPath)
 	if err != nil {
-		log.Fatalf("failed to load kubeconfig %q: %v", *kubeconfigPath, err)
+		fatal("failed to load kubeconfig", "path", *kubeconfigPath, "err", err)
 	}
 
 	var mClient *marmotdClient
 	if strings.TrimSpace(*marmotdURL) == "" {
-		log.Printf("marmotd-url is not set, host-bridge address collection and VIP allocation are disabled")
+		slog.Info("marmotd-url is not set, host-bridge address collection and VIP allocation are disabled")
 	} else if mClient, err = loadMarmotdClient(*marmotdURL, *marmotdApiKeyFile, *kubernetesEngineID, *marmotdCAFile); err != nil {
-		log.Fatalf("failed to initialize marmotd client")
+		fatal("failed to initialize marmotd client")
 	}
 
 	ticker := time.NewTicker(time.Duration(*intervalSeconds) * time.Second)
 	defer ticker.Stop()
 
 	if strings.TrimSpace(*vipInterface) == "" {
-		log.Printf("vip-interface is not set, VIP will not be assigned to a network interface on this host")
+		slog.Info("vip-interface is not set, VIP will not be assigned to a network interface on this host")
 	}
 
 	lastAppliedHash := ""
@@ -64,13 +67,18 @@ func main() {
 	}
 }
 
+func fatal(msg string, args ...any) {
+	slog.Error(msg, args...)
+	os.Exit(1)
+}
+
 func reconcile(ctx context.Context, client *kubeClient, mClient *marmotdClient, haproxyConfigPath, vipInterface, lastAppliedHash string, knownServiceVIPs map[string]string, cloudControllerManagerEnabled bool) (string, map[string]string) {
 	nodes, err := client.ListNodes(ctx)
 	if err != nil {
-		log.Printf("failed to list nodes: %v", err)
+		slog.Error("failed to list nodes", "err", err)
 	} else {
 		for _, node := range nodes {
-			log.Printf("node observed: name=%s internalIP=%s", node.Name, node.InternalIP)
+			slog.Info("node observed", "name", node.Name, "internalIP", node.InternalIP)
 		}
 	}
 
@@ -80,16 +88,16 @@ func reconcile(ctx context.Context, client *kubeClient, mClient *marmotdClient, 
 	if mClient != nil {
 		hostBridgeAddresses, hbErr := mClient.hostBridgeAddressesByServerName(ctx)
 		if hbErr != nil {
-			log.Printf("failed to collect host-bridge addresses from marmotd: %v", hbErr)
+			slog.Error("failed to collect host-bridge addresses from marmotd", "err", hbErr)
 		}
 		haproxyNodes = make([]nodeInfo, 0, len(nodes))
 		for _, node := range nodes {
 			addr, ok := hostBridgeAddresses[node.Name]
 			if !ok {
-				log.Printf("node host-bridge address not found in marmotd, excluding from HAProxy backend: name=%s", node.Name)
+				slog.Warn("node host-bridge address not found in marmotd, excluding from HAProxy backend", "name", node.Name)
 				continue
 			}
-			log.Printf("node host-bridge address observed: name=%s hostBridgeAddress=%s", node.Name, addr)
+			slog.Info("node host-bridge address observed", "name", node.Name, "hostBridgeAddress", addr)
 			haproxyNodes = append(haproxyNodes, nodeInfo{Name: node.Name, InternalIP: addr})
 
 			// cloud-controller-manager(mke-node-controller)がNode.status.addressesを設定する
@@ -99,9 +107,9 @@ func reconcile(ctx context.Context, client *kubeClient, mClient *marmotdClient, 
 			}
 			if node.ExternalIP != addr {
 				if err := client.SetNodeAddresses(ctx, node.Name, node.InternalIP, addr); err != nil {
-					log.Printf("failed to set ExternalIP for node %s: %v", node.Name, err)
+					slog.Error("failed to set ExternalIP for node", "name", node.Name, "err", err)
 				} else {
-					log.Printf("node ExternalIP set: name=%s externalIP=%s", node.Name, addr)
+					slog.Info("node ExternalIP set", "name", node.Name, "externalIP", addr)
 				}
 			}
 		}
@@ -109,7 +117,7 @@ func reconcile(ctx context.Context, client *kubeClient, mClient *marmotdClient, 
 
 	services, err := client.ListLoadBalancerServices(ctx)
 	if err != nil {
-		log.Printf("failed to list LoadBalancer services: %v", err)
+		slog.Error("failed to list LoadBalancer services", "err", err)
 		return lastAppliedHash, knownServiceVIPs
 	}
 
@@ -120,25 +128,25 @@ func reconcile(ctx context.Context, client *kubeClient, mClient *marmotdClient, 
 		if svc.VIP == "" && mClient != nil && !cloudControllerManagerEnabled {
 			vip, err := mClient.requestVip(ctx, svc.Namespace, svc.Name)
 			if err != nil {
-				log.Printf("failed to request VIP for service %s/%s: %v", svc.Namespace, svc.Name, err)
+				slog.Error("failed to request VIP for service", "namespace", svc.Namespace, "name", svc.Name, "err", err)
 			} else if err := client.SetServiceLoadBalancerIngressIP(ctx, svc.Namespace, svc.Name, vip); err != nil {
-				log.Printf("failed to set EXTERNAL-IP for service %s/%s: %v", svc.Namespace, svc.Name, err)
+				slog.Error("failed to set EXTERNAL-IP for service", "namespace", svc.Namespace, "name", svc.Name, "err", err)
 			} else {
 				svc.VIP = vip
-				log.Printf("VIP allocated and set: namespace=%s name=%s vip=%s", svc.Namespace, svc.Name, vip)
+				slog.Info("VIP allocated and set", "namespace", svc.Namespace, "name", svc.Name, "vip", vip)
 			}
 		}
 
 		if svc.VIP == "" {
-			log.Printf("LoadBalancer service %s/%s has no VIP assigned yet, skipping", svc.Namespace, svc.Name)
+			slog.Info("LoadBalancer service has no VIP assigned yet, skipping", "namespace", svc.Namespace, "name", svc.Name)
 			continue
 		}
 		currentServiceVIPs[svc.Namespace+"/"+svc.Name] = svc.VIP
-		log.Printf("LoadBalancer service observed: namespace=%s name=%s vip=%s ports=%d", svc.Namespace, svc.Name, svc.VIP, len(svc.Ports))
+		slog.Info("LoadBalancer service observed", "namespace", svc.Namespace, "name", svc.Name, "vip", svc.VIP, "ports", len(svc.Ports))
 
 		if vipInterface != "" {
 			if err := ensureVipAddress(vipInterface, svc.VIP); err != nil {
-				log.Printf("failed to assign VIP %s to interface %s: %v", svc.VIP, vipInterface, err)
+				slog.Error("failed to assign VIP to interface", "vip", svc.VIP, "interface", vipInterface, "err", err)
 			}
 		}
 	}
@@ -155,13 +163,13 @@ func reconcile(ctx context.Context, client *kubeClient, mClient *marmotdClient, 
 				continue
 			}
 			if err := mClient.releaseVip(ctx, namespace, name); err != nil {
-				log.Printf("failed to release VIP for removed service %s/%s: %v", namespace, name, err)
+				slog.Error("failed to release VIP for removed service", "namespace", namespace, "name", name, "err", err)
 				continue
 			}
-			log.Printf("VIP released for removed service: namespace=%s name=%s", namespace, name)
+			slog.Info("VIP released for removed service", "namespace", namespace, "name", name)
 			if vipInterface != "" && vip != "" {
 				if err := removeVipAddress(vipInterface, vip); err != nil {
-					log.Printf("failed to remove VIP %s from interface %s: %v", vip, vipInterface, err)
+					slog.Error("failed to remove VIP from interface", "vip", vip, "interface", vipInterface, "err", err)
 				}
 			}
 		}
@@ -170,11 +178,11 @@ func reconcile(ctx context.Context, client *kubeClient, mClient *marmotdClient, 
 	config := renderHAProxyConfig(haproxyNodes, services)
 	newHash, changed, err := applyHAProxyConfig(haproxyConfigPath, config, lastAppliedHash)
 	if err != nil {
-		log.Printf("failed to apply HAProxy config: %v", err)
+		slog.Error("failed to apply HAProxy config", "err", err)
 		return lastAppliedHash, currentServiceVIPs
 	}
 	if changed {
-		log.Printf("applied HAProxy config: hash=%s", newHash)
+		slog.Info("applied HAProxy config", "hash", newHash)
 	}
 	return newHash, currentServiceVIPs
 }

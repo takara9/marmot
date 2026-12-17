@@ -12,7 +12,7 @@ import (
 	"crypto/x509"
 	"flag"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -38,17 +38,19 @@ func main() {
 	zone := flag.String("zone", "", "Zone reported in Node InstanceMetadata (empty disables Zone)")
 	flag.Parse()
 
+	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, nil)))
+
 	if *intervalSeconds <= 0 {
-		log.Fatalf("interval-seconds must be positive")
+		fatal("interval-seconds must be positive")
 	}
 	if strings.TrimSpace(*kubernetesEngineID) == "" {
-		log.Fatalf("kubernetes-engine-id is required")
+		fatal("kubernetes-engine-id is required")
 	}
 	if strings.TrimSpace(*internalNetworkName) == "" {
-		log.Fatalf("internal-network is required")
+		fatal("internal-network is required")
 	}
 	if strings.TrimSpace(*marmotdURL) == "" {
-		log.Fatalf("marmotd-url is required")
+		fatal("marmotd-url is required")
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -56,12 +58,12 @@ func main() {
 
 	kc, err := loadKubeClient(*kubeconfigPath)
 	if err != nil {
-		log.Fatalf("failed to load kubeconfig %q: %v", *kubeconfigPath, err)
+		fatal("failed to load kubeconfig", "path", *kubeconfigPath, "err", err)
 	}
 
 	endpoint, err := loadMarmotdEndpoint(*marmotdURL, *marmotdApiKeyFile, *marmotdCAFile)
 	if err != nil {
-		log.Fatalf("failed to initialize marmotd endpoint: %v", err)
+		fatal("failed to initialize marmotd endpoint", "err", err)
 	}
 	instances := cloudprovider.NewMarmotdInstances(endpoint, *kubernetesEngineID, *internalNetworkName, *externalNetworkName, *region, *zone)
 	loadBalancer := cloudprovider.NewMarmotdLoadBalancer(endpoint)
@@ -79,6 +81,11 @@ func main() {
 		case <-ticker.C:
 		}
 	}
+}
+
+func fatal(msg string, args ...any) {
+	slog.Error(msg, args...)
+	os.Exit(1)
 }
 
 // loadMarmotdEndpoint は、apiKeyFileからmarmotd APIKeyトークンを読み込み、必要に応じて

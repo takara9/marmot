@@ -666,12 +666,12 @@ func (d *Database) UpdateImage(id string, spec api.Image) error {
 		break
 	}
 
-	debugPrintln("=== 書き込みデータの情報確認 ===", "image Id", id)
+	slog.Debug("書き込みデータの情報確認", "image Id", id)
 	data3, err := json.MarshalIndent(spec, "", "  ")
 	if err != nil {
 		slog.Error("json.MarshalIndent()", "err", err)
 	} else {
-		debugPrintln("イメージ情報(image): ", string(data3))
+		slog.Debug("イメージ情報(image)", "image", string(data3))
 	}
 
 	return nil

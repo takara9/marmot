@@ -3,6 +3,7 @@ package marmotd
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -33,7 +34,7 @@ func StartMockServer(ctx context.Context, marmotPort int, etcdPort int) (*Server
 		// サーバー起動
 		go func() {
 			if err := e.Start("0.0.0.0:" + fmt.Sprintf("%d", marmotPort)); err != nil && err != http.ErrServerClosed {
-				debugPrintln("server error:", err)
+				slog.Error("server error", "err", err)
 			}
 		}()
 
@@ -47,7 +48,7 @@ func StartMockServer(ctx context.Context, marmotPort int, etcdPort int) (*Server
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if err := e.Shutdown(shutdownCtx); err != nil {
-			debugPrintln("shutdown error:", err)
+			slog.Error("shutdown error", "err", err)
 		}
 	}()
 

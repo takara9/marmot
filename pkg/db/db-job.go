@@ -257,7 +257,7 @@ func (d *Job) RunJob(job api.Job) error {
 	}
 
 	// ジョブの実行
-	debugPrintln("===", (*job.Spec.Command)[0], (*job.Spec.Command)[1:], "===")
+	slog.Debug("job command", "command", (*job.Spec.Command)[0], "args", (*job.Spec.Command)[1:])
 	cmd := exec.Command((*job.Spec.Command)[0], (*job.Spec.Command)[1:]...)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {

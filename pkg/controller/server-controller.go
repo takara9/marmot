@@ -448,9 +448,7 @@ func (c *serverController) cleanupDeletedServerNetwork(spec api.Server) error {
 			if jsonbyte, err := json.MarshalIndent(nic, "", "  "); err != nil {
 				slog.Error("json.MarshalIndent()", "err", err)
 			} else {
-				debugPrintln("NIC=========================================")
-				debugPrintln(string(jsonbyte))
-				debugPrintln("=========================================")
+				slog.Debug("NIC to delete", "nic", string(jsonbyte))
 			}
 
 			// OVN論理ポートを削除する(issue #696)

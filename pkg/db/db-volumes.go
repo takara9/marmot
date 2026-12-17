@@ -153,7 +153,7 @@ func (d *Database) createVolumeOnDB2(inputVol api.Volume, initialStatus int) (*a
 	}
 
 	byteData, _ := json.MarshalIndent(volume, "", "    ")
-	debugPrintln("Volume to be created:", string(byteData))
+	slog.Debug("Volume to be created", "volume", string(byteData))
 
 	// データベースに登録
 	if err := d.PutJSON(key, volume); err != nil {

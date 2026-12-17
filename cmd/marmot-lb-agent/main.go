@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"log"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -29,13 +29,17 @@ func main() {
 	lockFile := flag.String("lock-file", "/var/lib/marmot/lb-agent/agent.lock", "Path to single-instance lock file")
 	flag.Parse()
 
+	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, nil)))
+
 	if *intervalSeconds <= 0 {
-		log.Fatalf("interval-seconds must be positive")
+		slog.Error("interval-seconds must be positive")
+		os.Exit(1)
 	}
 
 	lockHandle, err := acquireLock(*lockFile)
 	if err != nil {
-		log.Fatalf("failed to acquire lock: %v", err)
+		slog.Error("failed to acquire lock", "err", err)
+		os.Exit(1)
 	}
 	defer releaseLock(lockHandle)
 
@@ -78,10 +82,10 @@ func reconcile(desiredConfig, activeConfig, stateFile string) {
 	desired, err := os.ReadFile(desiredConfig)
 	if err != nil {
 		if os.IsNotExist(err) {
-			log.Printf("desired config not found yet: %s", desiredConfig)
+			slog.Info("desired config not found yet", "path", desiredConfig)
 			return
 		}
-		log.Printf("failed to read desired config: %v", err)
+		slog.Error("failed to read desired config", "err", err)
 		return
 	}
 
@@ -97,14 +101,14 @@ func reconcile(desiredConfig, activeConfig, stateFile string) {
 	if err := os.WriteFile(tmpPath, desired, 0o644); err != nil {
 		state.LastError = fmt.Sprintf("failed to write candidate config: %v", err)
 		saveState(stateFile, state)
-		log.Printf("%s", state.LastError)
+		slog.Error("failed to write candidate config", "err", err)
 		return
 	}
 
 	if output, err := exec.Command("haproxy", "-c", "-f", tmpPath).CombinedOutput(); err != nil {
 		state.LastError = fmt.Sprintf("haproxy validation failed: %v: %s", err, strings.TrimSpace(string(output)))
 		saveState(stateFile, state)
-		log.Printf("%s", state.LastError)
+		slog.Error("haproxy validation failed", "err", state.LastError)
 		_ = os.Remove(tmpPath)
 		return
 	}
@@ -112,14 +116,14 @@ func reconcile(desiredConfig, activeConfig, stateFile string) {
 	if err := os.Rename(tmpPath, activeConfig); err != nil {
 		state.LastError = fmt.Sprintf("failed to activate config: %v", err)
 		saveState(stateFile, state)
-		log.Printf("%s", state.LastError)
+		slog.Error("failed to activate config", "err", state.LastError)
 		return
 	}
 
 	if output, err := exec.Command("systemctl", "reload", "haproxy").CombinedOutput(); err != nil {
 		state.LastError = fmt.Sprintf("haproxy reload failed: %v: %s", err, strings.TrimSpace(string(output)))
 		saveState(stateFile, state)
-		log.Printf("%s", state.LastError)
+		slog.Error("haproxy reload failed", "err", state.LastError)
 		return
 	}
 
@@ -127,7 +131,7 @@ func reconcile(desiredConfig, activeConfig, stateFile string) {
 	state.LastAppliedAt = time.Now()
 	state.LastError = ""
 	saveState(stateFile, state)
-	log.Printf("applied desired haproxy config: hash=%s", desiredHash)
+	slog.Info("applied desired haproxy config", "hash", desiredHash)
 }
 
 func loadState(path string) agentState {
@@ -144,15 +148,15 @@ func loadState(path string) agentState {
 
 func saveState(path string, state agentState) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		log.Printf("failed to create state directory: %v", err)
+		slog.Error("failed to create state directory", "err", err)
 		return
 	}
 	data, err := json.Marshal(state)
 	if err != nil {
-		log.Printf("failed to marshal state: %v", err)
+		slog.Error("failed to marshal state", "err", err)
 		return
 	}
 	if err := os.WriteFile(path, data, 0o644); err != nil {
-		log.Printf("failed to write state: %v", err)
+		slog.Error("failed to write state", "err", err)
 	}
 }
