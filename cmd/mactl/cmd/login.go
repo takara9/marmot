@@ -57,9 +57,8 @@ var loginCmd = &cobra.Command{
 				fmt.Fprintln(os.Stderr, "Warning: Failed to initialize client for previous session logout:", oldErr)
 			} else {
 				oldSessionClient.SetAccessToken(previousToken)
-				if err := oldSessionClient.AuthLogout(); err != nil {
-					fmt.Fprintln(os.Stderr, "Warning: Failed to logout previous session:", err)
-				}
+				// 別サーバーのトークンなどで失敗し得るベストエフォート処理のため、エラーは表示しない
+				_ = oldSessionClient.AuthLogout()
 			}
 		}
 
