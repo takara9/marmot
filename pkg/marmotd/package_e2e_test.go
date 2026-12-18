@@ -11,18 +11,30 @@ import (
 
 func TestMarmotdBuildSynchronizesVersionBeforeBuild(t *testing.T) {
 	repoRoot := findRepoRootForTest(t)
-	cmd := exec.Command("make", "-n", "marmotd")
-	cmd.Dir = repoRoot
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("make -n marmotd failed: %v\n%s", err, output)
-	}
 
-	buildPlan := string(output)
-	syncIndex := strings.Index(buildPlan, "cp TAG pkg/marmotd/version.txt")
-	buildIndex := strings.Index(buildPlan, "cd cmd/marmotd")
-	if syncIndex < 0 || buildIndex < 0 || syncIndex > buildIndex {
-		t.Fatalf("marmotd version sync must precede its build:\n%s", buildPlan)
+	for _, build := range []struct {
+		name string
+		dir  string
+		args []string
+	}{
+		{name: "root", dir: repoRoot, args: []string{"-n", "marmotd"}},
+		{name: "direct", dir: filepath.Join(repoRoot, "cmd", "marmotd"), args: []string{"-n"}},
+	} {
+		t.Run(build.name, func(t *testing.T) {
+			cmd := exec.Command("make", build.args...)
+			cmd.Dir = build.dir
+			output, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("make %v failed: %v\n%s", build.args, err, output)
+			}
+
+			buildPlan := string(output)
+			syncIndex := strings.Index(buildPlan, "cp ../../TAG ../../pkg/marmotd/version.txt")
+			buildIndex := strings.Index(buildPlan, "go build")
+			if syncIndex < 0 || buildIndex < 0 || syncIndex > buildIndex {
+				t.Fatalf("marmotd version sync must precede go build:\n%s", buildPlan)
+			}
+		})
 	}
 }
 
