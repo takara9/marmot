@@ -8,6 +8,7 @@ BINDIR = ../../dist/marmot-v$(TAG)
 include ../../buildinfo.mk
 
 $(PROGRAM): $(%.go)
+	cp ../../TAG ../../pkg/marmotd/version.txt
 	echo $(BINDIR)
 	mkdir -p $(BINDIR)
 	go build -ldflags "$(BUILD_LDFLAGS)" -o $(BINDIR)/$@ $^

@@ -303,7 +303,10 @@ type HostStatus struct {
 	IpAddress         *string         `json:"ipAddress,omitempty" yaml:"ipAddress,omitempty"`
 	IscsiServer       *bool           `json:"iscsiServer,omitempty" yaml:"iscsiServer,omitempty"`
 	LastUpdated       *time.Time      `json:"lastUpdated,omitempty" yaml:"lastUpdated,omitempty"`
-	NodeName          *string         `json:"nodeName,omitempty" yaml:"nodeName,omitempty"`
+
+	// MarmotVersion Marmot version running on this node.
+	MarmotVersion *string `json:"marmotVersion,omitempty" yaml:"marmotVersion,omitempty"`
+	NodeName      *string `json:"nodeName,omitempty" yaml:"nodeName,omitempty"`
 
 	// SchedulerLeader True when this node is the current scheduler leader (computed by the server).
 	SchedulerLeader *bool `json:"schedulerLeader,omitempty" yaml:"schedulerLeader,omitempty"`

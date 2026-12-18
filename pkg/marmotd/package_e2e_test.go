@@ -9,6 +9,35 @@ import (
 	"testing"
 )
 
+func TestMarmotdBuildSynchronizesVersionBeforeBuild(t *testing.T) {
+	repoRoot := findRepoRootForTest(t)
+
+	for _, build := range []struct {
+		name string
+		dir  string
+		args []string
+	}{
+		{name: "root", dir: repoRoot, args: []string{"-n", "marmotd"}},
+		{name: "direct", dir: filepath.Join(repoRoot, "cmd", "marmotd"), args: []string{"-n"}},
+	} {
+		t.Run(build.name, func(t *testing.T) {
+			cmd := exec.Command("make", build.args...)
+			cmd.Dir = build.dir
+			output, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("make %v failed: %v\n%s", build.args, err, output)
+			}
+
+			buildPlan := string(output)
+			syncIndex := strings.Index(buildPlan, "cp ../../TAG ../../pkg/marmotd/version.txt")
+			buildIndex := strings.Index(buildPlan, "go build")
+			if syncIndex < 0 || buildIndex < 0 || syncIndex > buildIndex {
+				t.Fatalf("marmotd version sync must precede go build:\n%s", buildPlan)
+			}
+		})
+	}
+}
+
 func TestDebPackageIncludesGatewayAssets(t *testing.T) {
 	if os.Getenv("MARMOT_RUN_PACKAGE_E2E") != "1" {
 		t.Skip("set MARMOT_RUN_PACKAGE_E2E=1 to run deb packaging e2e test")

@@ -95,8 +95,8 @@ func printHostCluster(statuses []api.HostStatus) {
 		return stringVal(statuses[i].NodeName) < stringVal(statuses[j].NodeName)
 	})
 
-	fmt.Printf("%-16s %-10s %-15s %-6s %7s %10s %6s %7s %7s %8s %8s %8s %s\n",
-		"NODE", "HOSTID", "IP", "LEADER", "CAP_CPU", "CAP_MEM(MB)", "TOTAL", "RUNNING", "STOPPED", "VCPU", "MEM(MB)", "VNETS", "AGE")
+	fmt.Printf("%-16s %-10s %-10s %-15s %-6s %7s %10s %6s %7s %7s %8s %8s %8s %s\n",
+		"NODE", "VERSION", "HOSTID", "IP", "LEADER", "CAP_CPU", "CAP_MEM(MB)", "TOTAL", "RUNNING", "STOPPED", "VCPU", "MEM(MB)", "VNETS", "AGE")
 	for _, s := range statuses {
 		a := s.Allocation
 		c := s.Capacity
@@ -104,8 +104,9 @@ func printHostCluster(statuses []api.HostStatus) {
 		if s.SchedulerLeader != nil && *s.SchedulerLeader {
 			leader = "*"
 		}
-		fmt.Printf("%-16s %-10s %-15s %-6s %7d %10d %6d %7d %7d %8d %8d %8d %s\n",
+		fmt.Printf("%-16s %-10s %-10s %-15s %-6s %7d %10d %6d %7d %7d %8d %8d %8d %s\n",
 			stringVal(s.NodeName),
+			stringVal(s.MarmotVersion),
 			stringVal(s.HostId),
 			stringVal(s.IpAddress),
 			leader,

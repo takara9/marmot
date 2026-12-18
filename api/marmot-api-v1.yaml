@@ -3310,6 +3310,9 @@ components:
           format: date-time
         nodeName:
           type: string
+        marmotVersion:
+          type: string
+          description: Marmot version running on this node.
         hostId:
           type: string
         ipAddress:
