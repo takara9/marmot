@@ -1116,22 +1116,24 @@ func outputServers(servers []api.Server) error {
 		})
 		//fmt.Println("NAME            NODE       STATUS     CPU  RAM(MB)  IP-ADDRESS       NETWORK        AGE")
 		//fmt.Println("----            ----       ------     ---  -------  ----------       -------        ---")
-		fmt.Printf("%-15s  %-12s  %-12s  %-3s  %-7s  %-15s  %-15s  %s\n",
+		fmt.Printf("%-15s  %-12s  %-12s  %-3s  %-7s  %-12s  %-15s  %-15s  %s\n",
 			"NAME",
 			"NODE",
 			"STATUS",
 			"CPU",
 			"RAM(MB)",
+			"IMAGE",
 			"IP-ADDRESS",
 			"NETWORK",
 			"AGE",
 		)
-		fmt.Printf("%-15s  %-12s  %-12s  %-3s  %-7s  %-15s  %-15s  %s\n",
+		fmt.Printf("%-15s  %-12s  %-12s  %-3s  %-7s  %-12s  %-15s  %-15s  %s\n",
 			"----",
 			"----",
 			"------",
 			"---",
 			"-------",
+			"-----",
 			"----------",
 			"-------",
 			"---",
@@ -1149,6 +1151,10 @@ func outputServers(servers []api.Server) error {
 			ram := "-"
 			if s.Spec.Memory != nil {
 				ram = fmt.Sprintf("%d", *s.Spec.Memory)
+			}
+			image := "-"
+			if s.Spec.MmImage != nil && *s.Spec.MmImage != "" {
+				image = truncateRight(*s.Spec.MmImage, 12)
 			}
 			status := "-"
 			if s.Status != nil && s.Status.Status != nil && *s.Status.Status != "" {
@@ -1187,18 +1193,20 @@ func outputServers(servers []api.Server) error {
 				}
 			}
 
-			fmt.Printf("%-15s  %-12s  %-12s  %-3s  %-7s  %-15s  %-15s  %s\n",
+			fmt.Printf("%-15s  %-12s  %-12s  %-3s  %-7s  %-12s  %-15s  %-15s  %s\n",
 				s.Metadata.Name,
 				node,
 				status,
 				cpu,
 				ram,
+				image,
 				filteredLines[0].address,
 				filteredLines[0].network,
 				age,
 			)
 			for _, networkLine := range filteredLines[1:] {
-				fmt.Printf("%-15s  %-12s  %-12s  %-3s  %-7s  %-15s  %-15s  %s\n",
+				fmt.Printf("%-15s  %-12s  %-12s  %-3s  %-7s  %-12s  %-15s  %-15s  %s\n",
+					"",
 					"",
 					"",
 					"",
