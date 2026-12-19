@@ -9,6 +9,7 @@ if [ "$1" = "purge" ]; then
     rm -f /etc/systemd/system/marmot-etcd-defrag.timer \
           /etc/systemd/system/marmot-etcd-defrag.service \
           /etc/systemd/system/etcd.service.d/marmot-compaction.conf \
+          /etc/systemd/system/etcd.service.d/marmot-ordering.conf \
           /etc/systemd/system/etcd.service.d/marmot-cluster.conf
     rmdir /etc/systemd/system/etcd.service.d 2>/dev/null || true
 fi
