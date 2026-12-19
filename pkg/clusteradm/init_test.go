@@ -65,6 +65,9 @@ var _ = Describe("maadm cluster init", func() {
 			dropIn, err := os.ReadFile(f.env.DropInPath)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(string(dropIn)).To(ContainSubstring("--listen-client-urls http://10.1.0.13:2379 --advertise-client-urls http://10.1.0.13:2379"))
+			Expect(string(dropIn)).To(ContainSubstring("After=network-online.target"), "IP が割り当てられる前に etcd を起動しないこと")
+			Expect(string(dropIn)).To(ContainSubstring(`grep -qF "inet 10.1.0.13/"`), "待ち受け IP の割り当てを待つこと")
+			Expect(string(dropIn)).To(ContainSubstring("$$(seq 1 60)"), "systemd が $ を展開しないよう $$ と書くこと")
 
 			var cfg map[string]json.RawMessage
 			Expect(json.Unmarshal([]byte(f.config(GinkgoT())), &cfg)).To(Succeed())
