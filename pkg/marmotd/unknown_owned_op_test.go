@@ -59,6 +59,27 @@ func TestUnknownOwnedMessage(t *testing.T) {
 	}
 }
 
+func TestShouldRejectUnknownLoadBalancerOp(t *testing.T) {
+	exists := func(string) (bool, error) { return true, nil }
+	lb := func(status int) api.ApplicationLoadBalancer {
+		return api.ApplicationLoadBalancer{
+			Metadata: api.Metadata{Name: "alb1", NodeName: util.StringPtr("node2")},
+			Status:   &api.Status{StatusCode: status},
+		}
+	}
+	if got, err := shouldRejectUnknownLoadBalancerOp(lb(db.LOAD_BALANCER_UNKNOWN), true, exists); err != nil || !got {
+		t.Fatalf("an UNKNOWN load balancer must be rejected: %v, %v", got, err)
+	}
+	for _, status := range []int{db.LOAD_BALANCER_ACTIVE, db.LOAD_BALANCER_DEGRADED, db.LOAD_BALANCER_FAILED, db.LOAD_BALANCER_CONFIGURING, db.LOAD_BALANCER_DELETING} {
+		if got, err := shouldRejectUnknownLoadBalancerOp(lb(status), true, exists); err != nil || got {
+			t.Fatalf("status %d must not be rejected: %v, %v", status, got, err)
+		}
+	}
+	if got, err := shouldRejectUnknownLoadBalancerOp(api.ApplicationLoadBalancer{Metadata: api.Metadata{NodeName: util.StringPtr("node2")}}, true, exists); err != nil || got {
+		t.Fatalf("a load balancer without status must not be rejected: %v, %v", got, err)
+	}
+}
+
 func TestShouldRejectUnknownVpnGatewayOp(t *testing.T) {
 	exists := func(string) (bool, error) { return true, nil }
 	vpn := func(status int) api.VpnGateway {

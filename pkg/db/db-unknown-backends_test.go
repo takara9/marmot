@@ -252,5 +252,44 @@ var _ = Describe("UnknownBackends", Ordered, func() {
 			Expect(got.Status.StatusCode).To(Equal(db.LOAD_BALANCER_ACTIVE))
 			Expect(got.Status.Message).To(BeNil())
 		})
+
+		It("UpdateLoadBalancerUnless と SetDeleteTimestampLoadBalancerUnless は、拒否された場合に更新しない", func() {
+			rejectUnknown := func(lb api.ApplicationLoadBalancer) (bool, error) {
+				return lb.Status != nil && lb.Status.StatusCode == db.LOAD_BALANCER_UNKNOWN, nil
+			}
+			patch := api.ApplicationLoadBalancer{Spec: api.ApplicationLoadBalancerSpec{RemoteCIDR: "198.51.100.0/24"}}
+
+			By("UNKNOWN のときは、更新も削除の受け付けも拒否する")
+			applied, err := v.UpdateLoadBalancerStatusIfCode(id, db.LOAD_BALANCER_ACTIVE, db.LOAD_BALANCER_UNKNOWN, "no contact")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(applied).To(BeTrue())
+			applied, err = v.UpdateLoadBalancerUnless(id, patch, rejectUnknown)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(applied).To(BeFalse())
+			applied, err = v.SetDeleteTimestampLoadBalancerUnless(id, rejectUnknown)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(applied).To(BeFalse())
+			got, err := v.GetLoadBalancerById(id)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(got.Spec.RemoteCIDR).To(BeEmpty())
+			Expect(got.Status.StatusCode).To(Equal(db.LOAD_BALANCER_UNKNOWN))
+			Expect(got.Status.DeletionTimeStamp).To(BeNil())
+
+			By("UNKNOWN 以外のときは、更新して、削除を受け付ける（DELETING になる）")
+			applied, err = v.UpdateLoadBalancerStatusIfCode(id, db.LOAD_BALANCER_UNKNOWN, db.LOAD_BALANCER_ACTIVE, "")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(applied).To(BeTrue())
+			applied, err = v.UpdateLoadBalancerUnless(id, patch, rejectUnknown)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(applied).To(BeTrue())
+			applied, err = v.SetDeleteTimestampLoadBalancerUnless(id, rejectUnknown)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(applied).To(BeTrue())
+			got, err = v.GetLoadBalancerById(id)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(got.Spec.RemoteCIDR).To(Equal("198.51.100.0/24"))
+			Expect(got.Status.StatusCode).To(Equal(db.LOAD_BALANCER_DELETING))
+			Expect(got.Status.DeletionTimeStamp).NotTo(BeNil())
+		})
 	})
 })

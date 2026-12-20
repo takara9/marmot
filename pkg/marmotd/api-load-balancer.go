@@ -76,27 +76,58 @@ func (s *Server) ApiUpdateLoadBalancerById(ctx echo.Context, id string) error {
 
 	current.Spec.Listeners = req.Spec.Listeners
 	current.Spec.RemoteCIDR = req.Spec.RemoteCIDR
-	if err := s.Ma.Db.UpdateLoadBalancerById(id, current); err != nil {
+	// 取得時点の状態で、最新の状態を上書きしないよう、状態は更新に含めない
+	patch := current
+	patch.Status = nil
+	// UNKNOWN の判定と更新は、同じロックの中で行う
+	var rejected api.ApplicationLoadBalancer
+	applied, err := s.Ma.Db.UpdateLoadBalancerUnless(id, patch, s.rejectUnknownLoadBalancer(false, &rejected))
+	if err != nil {
 		return ctx.JSON(http.StatusInternalServerError, api.Error{Code: 1, Message: err.Error()})
+	}
+	if !applied {
+		return ctx.JSON(http.StatusConflict, api.Error{Code: 1, Message: loadBalancerUnknownMessage(rejected, "更新")})
 	}
 
 	return ctx.JSON(http.StatusOK, api.Success{Id: id, Message: util.StringPtr("Accepted the request to update the load balancer")})
 }
 
 func (s *Server) ApiDeleteLoadBalancerById(ctx echo.Context, id string) error {
-	if _, err := s.Ma.Db.GetLoadBalancerById(id); err != nil {
+	// UNKNOWN の判定と更新は、同じロックの中で行う。所有ノードが取り除かれている場合は、削除を拒否しない
+	var rejected api.ApplicationLoadBalancer
+	applied, err := s.Ma.Db.SetDeleteTimestampLoadBalancerUnless(id, s.rejectUnknownLoadBalancer(true, &rejected))
+	if err != nil {
 		if errors.Is(err, db.ErrNotFound) {
 			return ctx.JSON(http.StatusNotFound, api.Error{Code: 1, Message: "IDが存在しません"})
 		}
 		return ctx.JSON(http.StatusInternalServerError, api.Error{Code: 1, Message: err.Error()})
 	}
-	if err := s.Ma.Db.SetDeleteTimestampLoadBalancer(id); err != nil {
-		if errors.Is(err, db.ErrNotFound) {
-			return ctx.JSON(http.StatusNotFound, api.Error{Code: 1, Message: "IDが存在しません"})
-		}
-		return ctx.JSON(http.StatusInternalServerError, api.Error{Code: 1, Message: err.Error()})
+	if !applied {
+		return ctx.JSON(http.StatusConflict, api.Error{Code: 1, Message: loadBalancerUnknownMessage(rejected, "削除")})
 	}
 	return ctx.JSON(http.StatusOK, api.Success{Id: id, Message: util.StringPtr("Accepted the request to delete the load balancer")})
+}
+
+// shouldRejectUnknownLoadBalancerOp は、UNKNOWN の ALB への操作（更新、削除）を拒否するかを返す。
+func shouldRejectUnknownLoadBalancerOp(loadBalancer api.ApplicationLoadBalancer, allowWhenNodeRemoved bool, hostExists func(nodeName string) (bool, error)) (bool, error) {
+	isUnknown := loadBalancer.Status != nil && loadBalancer.Status.StatusCode == db.LOAD_BALANCER_UNKNOWN
+	return shouldRejectUnknownOwnedOp(isUnknown, loadBalancer.Metadata.NodeName, allowWhenNodeRemoved, hostExists)
+}
+
+func loadBalancerUnknownMessage(loadBalancer api.ApplicationLoadBalancer, operation string) string {
+	return unknownOwnedMessage("ALB", loadBalancer.Metadata.Name, loadBalancer.Metadata.NodeName, operation)
+}
+
+// rejectUnknownLoadBalancer は、UNKNOWN の ALB への操作を拒否する判定関数を返す。
+// 拒否した ALB は、メッセージの作成に使うため、rejected に保存する。
+func (s *Server) rejectUnknownLoadBalancer(allowWhenNodeRemoved bool, rejected *api.ApplicationLoadBalancer) func(api.ApplicationLoadBalancer) (bool, error) {
+	return func(latest api.ApplicationLoadBalancer) (bool, error) {
+		reject, err := shouldRejectUnknownLoadBalancerOp(latest, allowWhenNodeRemoved, s.hostExistsInCluster)
+		if reject {
+			*rejected = latest
+		}
+		return reject, err
+	}
 }
 
 func changedImmutableLoadBalancerField(current api.ApplicationLoadBalancer, req api.ApplicationLoadBalancer) bool {
