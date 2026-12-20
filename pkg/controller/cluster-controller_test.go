@@ -34,6 +34,9 @@ type fakeClusterStore struct {
 	cordons     []cordonCall
 	statuses    []statusCall
 	getServers  int
+	volumes     []api.Volume
+	volStatuses []statusCall
+	getVolumes  int
 }
 
 func newFakeClusterStore() *fakeClusterStore {
@@ -71,6 +74,16 @@ func (f *fakeClusterStore) GetServers() (api.Servers, error) {
 
 func (f *fakeClusterStore) UpdateServerStatusIfCode(id string, expected, status int, message string) (bool, error) {
 	f.statuses = append(f.statuses, statusCall{id, expected, status, message})
+	return true, nil
+}
+
+func (f *fakeClusterStore) GetVolumes() ([]api.Volume, error) {
+	f.getVolumes++
+	return f.volumes, nil
+}
+
+func (f *fakeClusterStore) UpdateVolumeStatusIfCode(id string, expected, status int, message string) (bool, error) {
+	f.volStatuses = append(f.volStatuses, statusCall{id, expected, status, message})
 	return true, nil
 }
 
@@ -188,6 +201,71 @@ func TestClusterControllerMarksADownNode(t *testing.T) {
 		if got[id] != from {
 			t.Fatalf("updated servers = %v, want %v", got, want)
 		}
+	}
+}
+
+func volumeOn(id, node, volType string, status int) api.Volume {
+	v := api.Volume{
+		Metadata: api.Metadata{Name: id},
+		Spec:     api.VolSpec{Type: util.StringPtr(volType)},
+		Status:   &api.Status{StatusCode: status},
+	}
+	if node != "" {
+		v.Metadata.NodeName = util.StringPtr(node)
+	}
+	api.SetVolumeID(&v, id)
+	return v
+}
+
+func TestClusterControllerMarksOnlyNodeLocalAvailableVolumes(t *testing.T) {
+	env := newClusterTestEnv(true)
+	env.store.volumes = []api.Volume{
+		volumeOn("qcow2-vol", "node2", "qcow2", db.VOLUME_AVAILABLE),
+		volumeOn("lvm-vol", "node2", "lvm", db.VOLUME_AVAILABLE),
+		volumeOn("ceph-vol", "node2", "ceph", db.VOLUME_AVAILABLE),
+		volumeOn("pending-vol", "node2", "qcow2", db.VOLUME_PENDING),
+		volumeOn("provisioning-vol", "node2", "qcow2", db.VOLUME_PROVISIONING),
+		volumeOn("deleting-vol", "node2", "qcow2", db.VOLUME_DELETING),
+		volumeOn("error-vol", "node2", "qcow2", db.VOLUME_ERROR),
+		volumeOn("unavailable-vol", "node2", "qcow2", db.VOLUME_UNAVAILABLE),
+		volumeOn("other-node-vol", "node3", "qcow2", db.VOLUME_AVAILABLE),
+		volumeOn("unassigned-vol", "", "qcow2", db.VOLUME_AVAILABLE),
+	}
+
+	env.store.hosts = hostsWithDownNode(env.now, healthHost("node2", 0, statePtr(api.Active)))
+	env.loop()
+	if len(env.store.volStatuses) != 0 {
+		t.Fatalf("the first confirmation must not change volumes: %+v", env.store.volStatuses)
+	}
+
+	env.store.hosts = hostsWithDownNode(env.now.Add(CLUSTER_CONTROLLER_INTERVAL), healthHost("node2", 0, statePtr(api.Suspect)))
+	env.loop()
+
+	got := map[string]statusCall{}
+	for _, s := range env.store.volStatuses {
+		got[s.id] = s
+	}
+	if len(got) != 2 {
+		t.Fatalf("updated volumes = %+v, want only qcow2-vol and lvm-vol", env.store.volStatuses)
+	}
+	for _, id := range []string{"qcow2-vol", "lvm-vol"} {
+		s, ok := got[id]
+		if !ok || s.from != db.VOLUME_AVAILABLE || s.to != db.VOLUME_UNKNOWN || s.msg == "" {
+			t.Fatalf("volume %s: %+v", id, s)
+		}
+	}
+}
+
+func TestClusterControllerDoesNotChangeVolumesOfASuspectNode(t *testing.T) {
+	env := newClusterTestEnv(true)
+	env.store.volumes = []api.Volume{volumeOn("qcow2-vol", "node2", "qcow2", db.VOLUME_AVAILABLE)}
+	node1 := withHeartbeat(healthHost("node1", 0, nil), env.now)
+	stale := env.now.Add(-(marmotd.SuspectHostThreshold + 5*time.Second))
+	env.store.hosts = []api.HostStatus{node1, withHeartbeat(healthHost("node2", 0, statePtr(api.Active)), stale)}
+	env.loop()
+
+	if len(env.store.volStatuses) != 0 || env.store.getVolumes != 0 {
+		t.Fatalf("a Suspect node must not change volumes: %+v", env.store)
 	}
 }
 

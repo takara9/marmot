@@ -110,6 +110,7 @@ API キー:
   - `CORDON` 列に、新規サーバーの配置対象から外れているノードの設定者を表示。`controller` はクラスタコントローラーによる自動 cordon（ノードの復帰時に自動で解除）、`operator` は `maadm cluster leave` などの運用者の操作。配置対象のノードは `-`、設定者が不明な場合は `N/A`
   - `JUDGED` 列に、最後に判定してからの経過時間を表示。未判定の場合は `N/A`
   - `Down` のノードに割り当てられたサーバー（RUNNING / STARTING / STOPPING）は `UNKNOWN` になる。VM は動作を続けている可能性があり、別ノードでの起動は二重起動（Split Brain）の危険がある。`UNKNOWN` のサーバーの起動・停止・削除は、API が HTTP 409 で拒否する（割当ノードがクラスタから取り除かれている場合の削除を除く）。ノードの復帰後は、自動で実際の状態に戻る
+  - `Down` のノードに割り当てられたボリュームのうち、実体がノードのローカルにあるもの（`qcow2`、`lvm`）の `AVAILABLE` は、`UNKNOWN` になる（`ceph` は対象外）。`UNKNOWN` のボリュームの更新・削除は、API が HTTP 409 で拒否する（割当ノードがクラスタから取り除かれている場合の削除を除く）。ノードの復帰後は、実体を確認して、`AVAILABLE`（実体あり）または `UNAVAILABLE`（実体なし）に戻る
   - クラスタが有効でない場合（`maadm cluster init` 未実行）はエラー
   - `-o json` / `-o yaml` 指定時は、メンバーの一覧だけを出力
   - クラスタの構成は `maadm cluster init` / `join` / `leave` で行う（[HOWTO-install-marmot-cluster.md](HOWTO-install-marmot-cluster.md) を参照）

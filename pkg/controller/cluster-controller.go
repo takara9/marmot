@@ -23,6 +23,8 @@ type clusterStore interface {
 	SetHostUnschedulable(nodeName string, unschedulable bool, by api.HostStatusUnschedulableBy) error
 	GetServers() (api.Servers, error)
 	UpdateServerStatusIfCode(id string, expectedStatus, status int, message string) (bool, error)
+	GetVolumes() ([]api.Volume, error)
+	UpdateVolumeStatusIfCode(id string, expectedStatus, status int, message string) (bool, error)
 }
 
 // clusterController は、スケジューラーのリーダーで動き、ノードの状態を判定して、必要な処置をとる。
@@ -193,12 +195,13 @@ func logHealthTransition(v healthVerdict) {
 	}
 }
 
-// act は、判定結果に応じて、cordon の設定と、サーバーの状態更新を行う。どの処置も、繰り返して実行しても安全。
+// act は、判定結果に応じて、cordon の設定と、サーバーとボリュームの状態更新を行う。どの処置も、繰り返して実行しても安全。
 func (c *clusterController) act(v healthVerdict, host api.HostStatus) {
 	switch v.State {
 	case api.Down:
 		c.cordon(v.NodeName, host)
 		c.markServersUnknown(v.NodeName)
+		c.markVolumesUnknown(v.NodeName)
 	case api.Active:
 		c.uncordon(v.NodeName, host)
 	}
@@ -272,4 +275,33 @@ func isServerStatusMarkedUnknown(status int) bool {
 		}
 	}
 	return false
+}
+
+// markVolumesUnknown は、Down のノードに割り当てられたボリュームのうち、実体がノードのローカルにある
+// もの（qcow2、lvm）の AVAILABLE を、UNKNOWN にする。
+// ceph のボリュームは、実体がノードにないため、対象外。作成中や削除中などの状態は、そのまま残す。
+func (c *clusterController) markVolumesUnknown(node string) {
+	volumes, err := c.store.GetVolumes()
+	if err != nil {
+		slog.Error("GetVolumes() failed", "node", node, "err", err)
+		return
+	}
+	message := fmt.Sprintf("ノード %s と疎通がありません。ボリュームの実体を確認できません", node)
+	for _, vol := range volumes {
+		if vol.Metadata.NodeName == nil || strings.TrimSpace(*vol.Metadata.NodeName) != node || vol.Status == nil {
+			continue
+		}
+		if vol.Status.StatusCode != db.VOLUME_AVAILABLE || !marmotd.IsNodeLocalVolume(vol) {
+			continue
+		}
+		applied, err := c.store.UpdateVolumeStatusIfCode(api.VolumeID(vol), db.VOLUME_AVAILABLE, db.VOLUME_UNKNOWN, message)
+		if err != nil {
+			slog.Error("UpdateVolumeStatusIfCode() failed", "volumeId", api.VolumeID(vol), "node", node, "err", err)
+			continue
+		}
+		if applied {
+			slog.Warn("割当ノードと疎通がないため、ボリュームを UNKNOWN にしました",
+				"volumeId", api.VolumeID(vol), "volumeName", vol.Metadata.Name, "node", node)
+		}
+	}
 }
