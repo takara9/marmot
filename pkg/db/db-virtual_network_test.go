@@ -247,6 +247,51 @@ var _ = Describe("Networks", Ordered, func() {
 				Expect(got.Status.StatusCode).To(Equal(db.NETWORK_ACTIVE))
 				Expect(got.Status.Message).To(BeNil())
 			})
+
+			It("UpdateVirtualNetworkUnless と SetDeleteTimestampVirtualNetworkUnless は、拒否された場合に更新しない", func() {
+				created, err := v.CreateVirtualNetwork(api.VirtualNetwork{
+					Metadata: api.Metadata{Name: "net-unless"},
+					Spec: api.VirtualNetworkSpec{
+						BridgeName:       util.StringPtr("br-unless"),
+						DhcpEndAddress:   util.StringPtr("192.168.125.254"),
+						DhcpStartAddress: util.StringPtr("192.168.125.2"),
+						MacAddress:       util.StringPtr("52:54:00:6b:3c:5a"),
+						ForwardMode:      util.StringPtr("NAT"),
+					},
+				})
+				Expect(err).NotTo(HaveOccurred())
+				id := api.VirtualNetworkID(created)
+				rejectUnknown := func(n api.VirtualNetwork) (bool, error) {
+					return n.Status != nil && n.Status.StatusCode == db.NETWORK_UNKNOWN, nil
+				}
+				patch := api.VirtualNetwork{Spec: api.VirtualNetworkSpec{BridgeName: util.StringPtr("br-patched")}}
+
+				By("UNKNOWN のときは、更新も削除タイムスタンプのセットも拒否する")
+				v.UpdateVirtualNetworkStatus(id, db.NETWORK_UNKNOWN)
+				applied, err := v.UpdateVirtualNetworkUnless(id, patch, rejectUnknown)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(applied).To(BeFalse())
+				applied, err = v.SetDeleteTimestampVirtualNetworkUnless(id, rejectUnknown)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(applied).To(BeFalse())
+				got, err := v.GetVirtualNetworkById(id)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(*got.Spec.BridgeName).To(Equal("br-unless"))
+				Expect(got.Status.DeletionTimeStamp).To(BeNil())
+
+				By("UNKNOWN 以外のときは、更新する")
+				v.UpdateVirtualNetworkStatus(id, db.NETWORK_ACTIVE)
+				applied, err = v.UpdateVirtualNetworkUnless(id, patch, rejectUnknown)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(applied).To(BeTrue())
+				applied, err = v.SetDeleteTimestampVirtualNetworkUnless(id, rejectUnknown)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(applied).To(BeTrue())
+				got, err = v.GetVirtualNetworkById(id)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(*got.Spec.BridgeName).To(Equal("br-patched"))
+				Expect(got.Status.DeletionTimeStamp).NotTo(BeNil())
+			})
 		})
 	})
 })
