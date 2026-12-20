@@ -90,38 +90,31 @@ func (s *Server) ApiGetServerById(ctx echo.Context, id string) error {
 func (s *Server) ApiDeleteServerById(ctx echo.Context, id string) error {
 	slog.Debug("===ApiDeleteServerById() is called ===", "id", id)
 
-	server, err := s.Ma.Db.GetServerById(id)
-	if err != nil {
-		slog.Error("ApiDeleteServerById() GetServerById failed", "id", id, "err", err)
-		if errors.Is(err, db.ErrNotFound) {
-			return ctx.JSON(http.StatusNotFound, api.Error{Code: 1, Message: "IDが存在しません"})
-		}
-		return ctx.JSON(http.StatusInternalServerError, api.Error{Code: 1, Message: err.Error()})
-	}
-
-	reject, err := shouldRejectUnknownServerDelete(server, func(nodeName string) (bool, error) {
-		if _, err := s.Ma.Db.GetHostStatus(nodeName); err != nil {
-			if errors.Is(err, db.ErrNotFound) {
-				return false, nil
+	var rejectedServer api.Server
+	applied, err := s.Ma.Db.SetDeleteTimestampUnless(id, func(latest api.Server) (bool, error) {
+		reject, err := shouldRejectUnknownServerDelete(latest, func(nodeName string) (bool, error) {
+			if _, err := s.Ma.Db.GetHostStatus(nodeName); err != nil {
+				if errors.Is(err, db.ErrNotFound) {
+					return false, nil
+				}
+				return false, err
 			}
-			return false, err
+			return true, nil
+		})
+		if reject {
+			rejectedServer = latest
 		}
-		return true, nil
+		return reject, err
 	})
 	if err != nil {
-		slog.Error("ApiDeleteServerById() GetHostStatus failed", "id", id, "err", err)
-		return ctx.JSON(http.StatusInternalServerError, api.Error{Code: 1, Message: err.Error()})
-	}
-	if reject {
-		return ctx.JSON(http.StatusConflict, api.Error{Code: 1, Message: serverUnknownMessage(server, "削除")})
-	}
-
-	if err := s.Ma.Db.SetDeleteTimestamp(id); err != nil {
-		slog.Error("SetDeleteTimestamp()", "err", err)
+		slog.Error("SetDeleteTimestampUnless()", "err", err)
 		if errors.Is(err, db.ErrNotFound) {
 			return ctx.JSON(http.StatusNotFound, api.Error{Code: 1, Message: "IDが存在しません"})
 		}
 		return ctx.JSON(http.StatusInternalServerError, api.Error{Code: 1, Message: err.Error()})
+	}
+	if !applied {
+		return ctx.JSON(http.StatusConflict, api.Error{Code: 1, Message: serverUnknownMessage(rejectedServer, "削除")})
 	}
 
 	var resp api.Success

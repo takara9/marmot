@@ -393,6 +393,63 @@ func (d *Database) AssignNodeToServer(id, nodeName string) error {
 	return d.PutJSONCAS(key, expected, server)
 }
 
+// SetDeleteTimestampUnless は、ロックの中で読み直したレコードを reject に渡し、true が返った場合は
+// 削除日時をセットせず false を返す。それ以外は、削除日時をセットして true を返す。
+// 拒否の判定と削除日時の更新を同じロックの中で行うため、判定の後に状態が変わっても、
+// 拒否すべき状態のサーバーの削除を受け付けない。
+func (d *Database) SetDeleteTimestampUnless(id string, reject func(api.Server) (bool, error)) (bool, error) {
+	for {
+		applied, err := d.setDeleteTimestampUnless(id, reject)
+		if err == ErrUpdateConflict {
+			slog.Warn("SetDeleteTimestampUnless() retrying due to update conflict", "serverId", id)
+			continue
+		} else if err != nil {
+			slog.Error("SetDeleteTimestampUnless() failed", "err", err, "serverId", id)
+			return false, err
+		}
+		return applied, nil
+	}
+}
+
+func (d *Database) setDeleteTimestampUnless(id string, reject func(api.Server) (bool, error)) (bool, error) {
+	lockKey := "/lock/server/" + id
+	mutex, err := d.LockKey(lockKey)
+	if err != nil {
+		slog.Error("failed to lock", "err", err, "lockKey", lockKey)
+		return false, err
+	}
+	defer d.UnlockKey(mutex)
+
+	var rec api.Server
+	key := ServerPrefix + "/" + id
+	resp, err := d.GetJSON(key, &rec)
+	if err != nil {
+		slog.Error("GetJSON() failed", "err", err, "key", key)
+		return false, err
+	}
+
+	rejected, err := reject(rec)
+	if err != nil {
+		return false, err
+	}
+	if rejected {
+		return false, nil
+	}
+
+	if rec.Status == nil {
+		rec.Status = &api.Status{}
+	}
+	rec.Status.DeletionTimeStamp = util.TimePtr(time.Now())
+
+	api.SetServerID(&rec, id)
+	expected := resp.Kvs[0].ModRevision
+	if err := d.PutJSONCAS(key, expected, &rec); err != nil {
+		slog.Error("PutJSONCAS() failed", "err", err, "key", key, "expected", expected)
+		return false, err
+	}
+	return true, nil
+}
+
 // サーバーオブジェクトの削除日時をセット
 func (d *Database) SetDeleteTimestamp(id string) error {
 	server, err := d.GetServerById(id)
