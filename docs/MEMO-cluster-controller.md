@@ -224,7 +224,7 @@
 |---|---|---|---|
 | ボリューム | `VOLUME_UNKNOWN = 7` | AVAILABLE | PENDING、PROVISIONING、ERROR、UNAVAILABLE、DELETING |
 | イメージ | `IMAGE_UNKNOWN = 7` | AVAILABLE | PENDING、CREATING、FAILED、WAITING、DELETING、DELETED |
-| ネットワーク | `NETWORK_UNKNOWN = 7` | ACTIVE | PENDING、PROVISIONING、INACTIVE、ERROR、DELETING、WAITING |
+| ネットワーク | `NETWORK_UNKNOWN = 8`（7 は `NETWORK_DEL_PENDING` が使用済み） | ACTIVE | PENDING、PROVISIONING、INACTIVE、ERROR、DELETING、DEL-PENDING、WAITING |
 
 #### 対象を絞る条件
 
@@ -241,7 +241,7 @@
 |---|---|---|
 | ボリューム | 既存の `CheckVolumeBackingStore` | 実体あり：AVAILABLE、実体なし：UNAVAILABLE（実体欠損の既存の状態） |
 | イメージ | 実体（qcow2 または LV）の有無 | 実体あり：AVAILABLE、実体なし：DELETED（既存の AVAILABLE の照合と同じ扱い） |
-| ネットワーク | 既存の ACTIVE の照合処理を再実行 | 成功：ACTIVE、失敗：ERROR |
+| ネットワーク | 既存のフォロワーの ACTIVE の照合処理（`reconcileFollowerActiveNetwork`：libvirt の定義とオーバーレイの確認）を再利用 | 成功：ACTIVE、失敗：ERROR（その後は、既存の ERROR の自動復旧） |
 
 - 実状態を確認できない場合は、UNKNOWN のまま、次の周期で再確認する。
 - 各コントローラーの状態ごとの分岐に、UNKNOWN を追加する。ボリュームは、現状、未知の状態を「不明なステータスのボリュームをスキップ」と警告するため、UNKNOWN の間、毎周期、警告が出ないようにする。
@@ -252,7 +252,9 @@
 - イメージの削除 API は、同じ名前の全イメージ（ヘッドとフォロワー）に削除日時をセットする。UNKNOWN のイメージが1つでもある場合は、削除全体を拒否する（割当ノードが取り除かれたイメージは、対象外）。一部だけを削除して、UNKNOWN のフォロワーを残すと、ノードの復帰後に、削除済みの名前のイメージが残るため。この結果、フォロワーのノードが Down の間は、そのイメージを削除できない（ノードの復帰、または `maadm cluster prune-node` まで）。
 - 割当ノードが `HostStatus` から取り除かれている場合（`maadm cluster prune-node` の実行後）は、削除を拒否しない。
 - 確認と更新は、サーバーの `UpdateServerStatusUnlessCode` と同様に、種類ごとに、同じロックの中で行う関数を DB に追加する。
-- `maadm cluster prune-node` と `leave` が、UNKNOWN のネットワークを扱えることを、実装時に確認する。
+- `maadm cluster prune-node` と `leave` は、フォロワーのネットワークの削除を、DB を直接操作して行う（`DeleteFollowerNetworks`）ため、状態に依存せず、UNKNOWN のネットワークでも動作する（実装時に確認済み）。
+- ネットワークの API の拒否は、操作の対象のネットワーク自身（更新、削除）に適用する。ヘッドの削除が、フォロワーへ削除意図を配布する処理は、内部の処理（DB を直接操作）のため、拒否の対象外とする。UNKNOWN のフォロワーは、ノードの復帰後に削除される。
+- ヘッドの引き継ぎの候補は、ACTIVE のフォロワーだけのため、UNKNOWN のフォロワーは、候補から自動的に外れる。
 
 #### 表示
 
