@@ -27,6 +27,8 @@ type clusterStore interface {
 	UpdateVolumeStatusIfCode(id string, expectedStatus, status int, message string) (bool, error)
 	GetImages() ([]api.Image, error)
 	UpdateImageStatusIfCode(id string, expectedStatus, status int, message string) (bool, error)
+	GetVirtualNetworks() ([]api.VirtualNetwork, error)
+	UpdateVirtualNetworkStatusIfCode(id string, expectedStatus, status int, message string) (bool, error)
 }
 
 // clusterController は、スケジューラーのリーダーで動き、ノードの状態を判定して、必要な処置をとる。
@@ -205,6 +207,7 @@ func (c *clusterController) act(v healthVerdict, host api.HostStatus) {
 		c.markServersUnknown(v.NodeName)
 		c.markVolumesUnknown(v.NodeName)
 		c.markImagesUnknown(v.NodeName)
+		c.markNetworksUnknown(v.NodeName)
 	case api.Active:
 		c.uncordon(v.NodeName, host)
 	}
@@ -278,6 +281,35 @@ func isServerStatusMarkedUnknown(status int) bool {
 		}
 	}
 	return false
+}
+
+// markNetworksUnknown は、Down のノードに割り当てられたフォロワーのネットワークの ACTIVE を、UNKNOWN にする。
+// ヘッドのネットワークは、オーバーレイ全体の整合の処理への影響を確認するまで、対象外とする。
+// 作成中、同期待ち、削除中、エラーなどの状態は、そのまま残す。
+func (c *clusterController) markNetworksUnknown(node string) {
+	networks, err := c.store.GetVirtualNetworks()
+	if err != nil {
+		slog.Error("GetVirtualNetworks() failed", "node", node, "err", err)
+		return
+	}
+	message := fmt.Sprintf("ノード %s と疎通がありません。ネットワークの実体を確認できません", node)
+	for _, vnet := range networks {
+		if vnet.Metadata.NodeName == nil || strings.TrimSpace(*vnet.Metadata.NodeName) != node || vnet.Status == nil {
+			continue
+		}
+		if vnet.Status.StatusCode != db.NETWORK_ACTIVE || !marmotd.IsFollowerNetwork(vnet) {
+			continue
+		}
+		applied, err := c.store.UpdateVirtualNetworkStatusIfCode(api.VirtualNetworkID(vnet), db.NETWORK_ACTIVE, db.NETWORK_UNKNOWN, message)
+		if err != nil {
+			slog.Error("UpdateVirtualNetworkStatusIfCode() failed", "networkId", api.VirtualNetworkID(vnet), "node", node, "err", err)
+			continue
+		}
+		if applied {
+			slog.Warn("割当ノードと疎通がないため、ネットワークを UNKNOWN にしました",
+				"networkId", api.VirtualNetworkID(vnet), "networkName", vnet.Metadata.Name, "node", node)
+		}
+	}
 }
 
 // markImagesUnknown は、Down のノードに割り当てられたフォロワーのイメージの AVAILABLE を、UNKNOWN にする。

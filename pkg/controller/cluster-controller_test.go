@@ -40,6 +40,9 @@ type fakeClusterStore struct {
 	images      []api.Image
 	imgStatuses []statusCall
 	getImages   int
+	networks    []api.VirtualNetwork
+	netStatuses []statusCall
+	getNetworks int
 }
 
 func newFakeClusterStore() *fakeClusterStore {
@@ -97,6 +100,16 @@ func (f *fakeClusterStore) GetImages() ([]api.Image, error) {
 
 func (f *fakeClusterStore) UpdateImageStatusIfCode(id string, expected, status int, message string) (bool, error) {
 	f.imgStatuses = append(f.imgStatuses, statusCall{id, expected, status, message})
+	return true, nil
+}
+
+func (f *fakeClusterStore) GetVirtualNetworks() ([]api.VirtualNetwork, error) {
+	f.getNetworks++
+	return f.networks, nil
+}
+
+func (f *fakeClusterStore) UpdateVirtualNetworkStatusIfCode(id string, expected, status int, message string) (bool, error) {
+	f.netStatuses = append(f.netStatuses, statusCall{id, expected, status, message})
 	return true, nil
 }
 
@@ -340,6 +353,69 @@ func TestClusterControllerDoesNotChangeImagesOfASuspectNode(t *testing.T) {
 
 	if len(env.store.imgStatuses) != 0 || env.store.getImages != 0 {
 		t.Fatalf("a Suspect node must not change images: %+v", env.store)
+	}
+}
+
+func networkOn(id, node, role string, status int) api.VirtualNetwork {
+	labels := map[string]interface{}{}
+	if role != "" {
+		labels[db.NetworkLabelSyncRole] = role
+	}
+	n := api.VirtualNetwork{
+		Metadata: api.Metadata{Name: id, Labels: &labels},
+		Status:   &api.Status{StatusCode: status},
+	}
+	if node != "" {
+		n.Metadata.NodeName = util.StringPtr(node)
+	}
+	api.SetVirtualNetworkID(&n, id)
+	return n
+}
+
+func TestClusterControllerMarksOnlyActiveFollowerNetworks(t *testing.T) {
+	env := newClusterTestEnv(true)
+	env.store.networks = []api.VirtualNetwork{
+		networkOn("follower-active", "node2", "follower", db.NETWORK_ACTIVE),
+		networkOn("head-active", "node2", "head", db.NETWORK_ACTIVE),
+		networkOn("no-role-active", "node2", "", db.NETWORK_ACTIVE),
+		networkOn("follower-waiting", "node2", "follower", db.NETWORK_WAITING),
+		networkOn("follower-provisioning", "node2", "follower", db.NETWORK_PROVISIONING),
+		networkOn("follower-error", "node2", "follower", db.NETWORK_ERROR),
+		networkOn("follower-inactive", "node2", "follower", db.NETWORK_INACTIVE),
+		networkOn("follower-deleting", "node2", "follower", db.NETWORK_DELETING),
+		networkOn("follower-del-pending", "node2", "follower", db.NETWORK_DEL_PENDING),
+		networkOn("other-node", "node3", "follower", db.NETWORK_ACTIVE),
+		networkOn("unassigned", "", "follower", db.NETWORK_ACTIVE),
+	}
+
+	env.store.hosts = hostsWithDownNode(env.now, healthHost("node2", 0, statePtr(api.Active)))
+	env.loop()
+	if len(env.store.netStatuses) != 0 {
+		t.Fatalf("the first confirmation must not change networks: %+v", env.store.netStatuses)
+	}
+
+	env.store.hosts = hostsWithDownNode(env.now.Add(CLUSTER_CONTROLLER_INTERVAL), healthHost("node2", 0, statePtr(api.Suspect)))
+	env.loop()
+
+	if len(env.store.netStatuses) != 1 {
+		t.Fatalf("updated networks = %+v, want only follower-active", env.store.netStatuses)
+	}
+	s := env.store.netStatuses[0]
+	if s.id != "follower-active" || s.from != db.NETWORK_ACTIVE || s.to != db.NETWORK_UNKNOWN || s.msg == "" {
+		t.Fatalf("unexpected update: %+v", s)
+	}
+}
+
+func TestClusterControllerDoesNotChangeNetworksOfASuspectNode(t *testing.T) {
+	env := newClusterTestEnv(true)
+	env.store.networks = []api.VirtualNetwork{networkOn("follower-active", "node2", "follower", db.NETWORK_ACTIVE)}
+	node1 := withHeartbeat(healthHost("node1", 0, nil), env.now)
+	stale := env.now.Add(-(marmotd.SuspectHostThreshold + 5*time.Second))
+	env.store.hosts = []api.HostStatus{node1, withHeartbeat(healthHost("node2", 0, statePtr(api.Active)), stale)}
+	env.loop()
+
+	if len(env.store.netStatuses) != 0 || env.store.getNetworks != 0 {
+		t.Fatalf("a Suspect node must not change networks: %+v", env.store)
 	}
 }
 
