@@ -349,6 +349,78 @@ func (d *Database) SetDeleteTimestampNetworkLoadBalancer(id string) error {
 	}
 }
 
+// UpdateNetworkLoadBalancerUnless は、ロックの中で読み直した NLB を reject に渡し、true が返った場合は
+// 更新せず false を返す。それ以外は、spec を適用して true を返す。
+// 拒否の判定と更新を同じロックの中で行うため、判定の後に状態が変わっても、拒否すべき状態の
+// NLB を更新しない。
+func (d *Database) UpdateNetworkLoadBalancerUnless(id string, spec api.NetworkLoadBalancer, reject func(api.NetworkLoadBalancer) (bool, error)) (bool, error) {
+	return d.networkLoadBalancerUnlessLoop("UpdateNetworkLoadBalancerUnless", id, reject, func(rec *api.NetworkLoadBalancer) {
+		util.PatchStruct(rec, spec)
+	})
+}
+
+// SetDeleteTimestampNetworkLoadBalancerUnless は、ロックの中で読み直した NLB を reject に渡し、true が返った
+// 場合は削除予定日時と DELETING をセットせず false を返す。それ以外は、セットして true を返す。
+func (d *Database) SetDeleteTimestampNetworkLoadBalancerUnless(id string, reject func(api.NetworkLoadBalancer) (bool, error)) (bool, error) {
+	return d.networkLoadBalancerUnlessLoop("SetDeleteTimestampNetworkLoadBalancerUnless", id, reject, func(rec *api.NetworkLoadBalancer) {
+		if rec.Status == nil {
+			rec.Status = &api.Status{}
+		}
+		rec.Status.StatusCode = NETWORK_LOAD_BALANCER_DELETING
+		rec.Status.Status = util.StringPtr(NetworkLoadBalancerStatus[NETWORK_LOAD_BALANCER_DELETING])
+		rec.Status.LastUpdateTimeStamp = util.TimePtr(time.Now())
+		if rec.Status.DeletionTimeStamp == nil {
+			rec.Status.DeletionTimeStamp = util.TimePtr(time.Now())
+		}
+		rec.Status.Message = nil
+	})
+}
+
+func (d *Database) networkLoadBalancerUnlessLoop(name, id string, reject func(api.NetworkLoadBalancer) (bool, error), apply func(*api.NetworkLoadBalancer)) (bool, error) {
+	for {
+		applied, err := d.updateNetworkLoadBalancerUnless(id, reject, apply)
+		if err == ErrUpdateConflict {
+			slog.Warn(name+"() retrying due to update conflict", "networkLoadBalancerId", id)
+			continue
+		} else if err != nil {
+			slog.Error(name+"() failed", "err", err, "networkLoadBalancerId", id)
+			return false, err
+		}
+		return applied, nil
+	}
+}
+
+func (d *Database) updateNetworkLoadBalancerUnless(id string, reject func(api.NetworkLoadBalancer) (bool, error), apply func(*api.NetworkLoadBalancer)) (bool, error) {
+	lockKey := "/lock/network-load-balancer/" + id
+	mutex, err := d.LockKey(lockKey)
+	if err != nil {
+		return false, err
+	}
+	defer d.UnlockKey(mutex)
+
+	var rec api.NetworkLoadBalancer
+	key := NetworkLoadBalancerPrefix + "/" + id
+	resp, err := d.GetJSON(key, &rec)
+	if err != nil {
+		return false, err
+	}
+
+	rejected, err := reject(rec)
+	if err != nil {
+		return false, err
+	}
+	if rejected {
+		return false, nil
+	}
+
+	apply(&rec)
+	api.SetNetworkLoadBalancerID(&rec, id)
+	if err := d.PutJSONCAS(key, resp.Kvs[0].ModRevision, &rec); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // UpdateNetworkLoadBalancerStatusIfCode は、更新時に読み直した NLB の状態コードが expectedStatus と一致する
 // 場合だけ、状態とメッセージを更新する。一致しなければ更新せず false を返す。
 // 確認と更新を同じロックの中で行うため、運用者の操作や、他の更新を上書きしない。
