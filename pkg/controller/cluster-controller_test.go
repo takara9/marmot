@@ -46,6 +46,9 @@ type fakeClusterStore struct {
 	gateways    []api.Gateway
 	gwStatuses  []statusCall
 	getGateways int
+	vpns        []api.VpnGateway
+	vpnStatuses []statusCall
+	getVpns     int
 }
 
 func newFakeClusterStore() *fakeClusterStore {
@@ -123,6 +126,16 @@ func (f *fakeClusterStore) GetGateways() ([]api.Gateway, error) {
 
 func (f *fakeClusterStore) UpdateGatewayStatusIfCode(id string, expected, status int, message string) (bool, error) {
 	f.gwStatuses = append(f.gwStatuses, statusCall{id, expected, status, message})
+	return true, nil
+}
+
+func (f *fakeClusterStore) GetVpnGateways() ([]api.VpnGateway, error) {
+	f.getVpns++
+	return f.vpns, nil
+}
+
+func (f *fakeClusterStore) UpdateVpnGatewayStatusIfCode(id string, expected, status int, message string) (bool, error) {
+	f.vpnStatuses = append(f.vpnStatuses, statusCall{id, expected, status, message})
 	return true, nil
 }
 
@@ -506,6 +519,62 @@ func TestClusterControllerDoesNotChangeGatewaysOfASuspectNode(t *testing.T) {
 
 	if len(env.store.gwStatuses) != 0 || env.store.getGateways != 0 {
 		t.Fatalf("a Suspect node must not change gateways: %+v", env.store)
+	}
+}
+
+func vpnOn(id, node string, status int) api.VpnGateway {
+	g := api.VpnGateway{
+		Metadata: api.Metadata{Name: id},
+		Status:   &api.Status{StatusCode: status},
+	}
+	if node != "" {
+		g.Metadata.NodeName = util.StringPtr(node)
+	}
+	api.SetVpnGatewayID(&g, id)
+	return g
+}
+
+func TestClusterControllerMarksOnlyActiveVpnGatewaysOfTheDownOwnerNode(t *testing.T) {
+	env := newClusterTestEnv(true)
+	env.store.vpns = []api.VpnGateway{
+		vpnOn("active", "node2", db.VPN_GATEWAY_ACTIVE),
+		vpnOn("pending", "node2", db.VPN_GATEWAY_PENDING),
+		vpnOn("provisioning", "node2", db.VPN_GATEWAY_PROVISIONING),
+		vpnOn("configuring", "node2", db.VPN_GATEWAY_CONFIGURING),
+		vpnOn("failed", "node2", db.VPN_GATEWAY_FAILED),
+		vpnOn("deleting", "node2", db.VPN_GATEWAY_DELETING),
+		vpnOn("other-node", "node3", db.VPN_GATEWAY_ACTIVE),
+		vpnOn("unassigned", "", db.VPN_GATEWAY_ACTIVE),
+	}
+
+	env.store.hosts = hostsWithDownNode(env.now, healthHost("node2", 0, statePtr(api.Active)))
+	env.loop()
+	if len(env.store.vpnStatuses) != 0 {
+		t.Fatalf("the first confirmation must not change vpn gateways: %+v", env.store.vpnStatuses)
+	}
+
+	env.store.hosts = hostsWithDownNode(env.now.Add(CLUSTER_CONTROLLER_INTERVAL), healthHost("node2", 0, statePtr(api.Suspect)))
+	env.loop()
+
+	if len(env.store.vpnStatuses) != 1 {
+		t.Fatalf("updated vpn gateways = %+v, want only the active one of node2", env.store.vpnStatuses)
+	}
+	s := env.store.vpnStatuses[0]
+	if s.id != "active" || s.from != db.VPN_GATEWAY_ACTIVE || s.to != db.VPN_GATEWAY_UNKNOWN || s.msg == "" {
+		t.Fatalf("unexpected update: %+v", s)
+	}
+}
+
+func TestClusterControllerDoesNotChangeVpnGatewaysOfASuspectNode(t *testing.T) {
+	env := newClusterTestEnv(true)
+	env.store.vpns = []api.VpnGateway{vpnOn("active", "node2", db.VPN_GATEWAY_ACTIVE)}
+	node1 := withHeartbeat(healthHost("node1", 0, nil), env.now)
+	stale := env.now.Add(-(marmotd.SuspectHostThreshold + 5*time.Second))
+	env.store.hosts = []api.HostStatus{node1, withHeartbeat(healthHost("node2", 0, statePtr(api.Active)), stale)}
+	env.loop()
+
+	if len(env.store.vpnStatuses) != 0 || env.store.getVpns != 0 {
+		t.Fatalf("a Suspect node must not change vpn gateways: %+v", env.store)
 	}
 }
 

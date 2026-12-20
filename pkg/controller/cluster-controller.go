@@ -31,6 +31,8 @@ type clusterStore interface {
 	UpdateVirtualNetworkStatusIfCode(id string, expectedStatus, status int, message string) (bool, error)
 	GetGateways() ([]api.Gateway, error)
 	UpdateGatewayStatusIfCode(id string, expectedStatus, status int, message string) (bool, error)
+	GetVpnGateways() ([]api.VpnGateway, error)
+	UpdateVpnGatewayStatusIfCode(id string, expectedStatus, status int, message string) (bool, error)
 }
 
 // clusterController は、スケジューラーのリーダーで動き、ノードの状態を判定して、必要な処置をとる。
@@ -211,6 +213,7 @@ func (c *clusterController) act(v healthVerdict, host api.HostStatus) {
 		c.markImagesUnknown(v.NodeName)
 		c.markNetworksUnknown(v.NodeName)
 		c.markGatewaysUnknown(v.NodeName)
+		c.markVpnGatewaysUnknown(v.NodeName)
 	case api.Active:
 		c.uncordon(v.NodeName, host)
 	}
@@ -284,6 +287,35 @@ func isServerStatusMarkedUnknown(status int) bool {
 		}
 	}
 	return false
+}
+
+// markVpnGatewaysUnknown は、所有ノード（metadata.nodeName）が Down の VPN ゲートウェイの ACTIVE を、UNKNOWN にする。
+// 所有ノードのコントローラーが動かず、状態が固定されるため。作成中、エラー、削除中などの状態は、そのまま残す。
+// バックエンドのサーバーが Down のノードにある場合は、所有ノードのコントローラーが、UNKNOWN にする。
+func (c *clusterController) markVpnGatewaysUnknown(node string) {
+	vpnGateways, err := c.store.GetVpnGateways()
+	if err != nil {
+		slog.Error("GetVpnGateways() failed", "node", node, "err", err)
+		return
+	}
+	message := fmt.Sprintf("所有ノード %s と疎通がありません。VPN ゲートウェイの状態を確認できません", node)
+	for _, vpn := range vpnGateways {
+		if vpn.Metadata.NodeName == nil || strings.TrimSpace(*vpn.Metadata.NodeName) != node || vpn.Status == nil {
+			continue
+		}
+		if vpn.Status.StatusCode != db.VPN_GATEWAY_ACTIVE {
+			continue
+		}
+		applied, err := c.store.UpdateVpnGatewayStatusIfCode(api.VpnGatewayID(vpn), db.VPN_GATEWAY_ACTIVE, db.VPN_GATEWAY_UNKNOWN, message)
+		if err != nil {
+			slog.Error("UpdateVpnGatewayStatusIfCode() failed", "id", api.VpnGatewayID(vpn), "node", node, "err", err)
+			continue
+		}
+		if applied {
+			slog.Warn("所有ノードと疎通がないため、VPN ゲートウェイを UNKNOWN にしました",
+				"id", api.VpnGatewayID(vpn), "name", vpn.Metadata.Name, "node", node)
+		}
+	}
 }
 
 // markGatewaysUnknown は、所有ノード（metadata.nodeName）が Down のゲートウェイの ACTIVE を、UNKNOWN にする。
