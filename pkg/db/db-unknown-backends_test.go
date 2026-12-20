@@ -14,8 +14,8 @@ import (
 
 // ゲートウェイ、VPN ゲートウェイ、ロードバランサーの UNKNOWN に関する、状態の更新と、拒否の判定付きの更新を確認する
 var _ = Describe("UnknownBackends", Ordered, func() {
-	var port string = "23379"
-	var url string = fmt.Sprintf("http://127.0.0.1:%s", port)
+	port := "23379"
+	url := fmt.Sprintf("http://127.0.0.1:%s", port)
 	var containerID string
 	var v *db.Database
 
