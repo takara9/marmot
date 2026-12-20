@@ -119,6 +119,11 @@ func (c *clusterController) clusterControllerLoop() {
 		return
 	}
 
+	// 読み取りの間にリーダーでなくなった場合は、古い情報で保存や処置をしない
+	if !c.isLeader() {
+		return
+	}
+
 	now := c.now()
 	// 壁時計と単調時計の差で、時刻の飛びを検出するため、判定には単調時計を含まない時刻を渡す
 	wall := now.Round(0)
@@ -146,6 +151,11 @@ func (c *clusterController) clusterControllerLoop() {
 	}
 
 	for _, v := range result.Verdicts {
+		// 各ノードの保存と処置の前に、リーダー資格を再確認する
+		if !c.isLeader() {
+			slog.Warn("リーダーでなくなったため、残りのノードの保存と処置を中断")
+			return
+		}
 		host := byName[v.NodeName]
 		if shouldWriteHealth(host, v, c.self, wall) {
 			err := c.store.UpdateHostHealth(v.NodeName, db.HostHealthUpdate{
