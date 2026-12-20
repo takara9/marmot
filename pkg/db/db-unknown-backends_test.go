@@ -209,4 +209,48 @@ var _ = Describe("UnknownBackends", Ordered, func() {
 			Expect(got.Status.DeletionTimeStamp).NotTo(BeNil())
 		})
 	})
+
+	Describe("ALB", func() {
+		var id string
+
+		It("ALB の作成", func() {
+			created, err := v.CreateLoadBalancer(api.ApplicationLoadBalancer{
+				Metadata: api.Metadata{Name: "alb-unknown", NodeName: util.StringPtr("node2")},
+				Spec: api.ApplicationLoadBalancerSpec{
+					BindPublicIpAddress:    "192.0.2.30",
+					InternalVirtualNetwork: "net-alb",
+				},
+			})
+			Expect(err).NotTo(HaveOccurred())
+			id = api.LoadBalancerID(created)
+			Expect(v.UpdateLoadBalancerStatusWithMessage(id, db.LOAD_BALANCER_DEGRADED, "backend down")).NotTo(HaveOccurred())
+		})
+
+		It("UpdateLoadBalancerStatusIfCode は、期待する状態のときだけ更新する（DEGRADED からも更新できる）", func() {
+			applied, err := v.UpdateLoadBalancerStatusIfCode(id, db.LOAD_BALANCER_DEGRADED, db.LOAD_BALANCER_UNKNOWN, "no contact")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(applied).To(BeTrue())
+			got, err := v.GetLoadBalancerById(id)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(got.Status.StatusCode).To(Equal(db.LOAD_BALANCER_UNKNOWN))
+			Expect(*got.Status.Status).To(Equal("UNKNOWN"))
+			Expect(*got.Status.Message).To(Equal("no contact"))
+
+			applied, err = v.UpdateLoadBalancerStatusIfCode(id, db.LOAD_BALANCER_ACTIVE, db.LOAD_BALANCER_FAILED, "must not apply")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(applied).To(BeFalse())
+			got, err = v.GetLoadBalancerById(id)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(got.Status.StatusCode).To(Equal(db.LOAD_BALANCER_UNKNOWN))
+
+			By("ACTIVE に戻すと、メッセージが消える")
+			applied, err = v.UpdateLoadBalancerStatusIfCode(id, db.LOAD_BALANCER_UNKNOWN, db.LOAD_BALANCER_ACTIVE, "")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(applied).To(BeTrue())
+			got, err = v.GetLoadBalancerById(id)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(got.Status.StatusCode).To(Equal(db.LOAD_BALANCER_ACTIVE))
+			Expect(got.Status.Message).To(BeNil())
+		})
+	})
 })

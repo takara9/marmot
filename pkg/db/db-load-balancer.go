@@ -20,6 +20,7 @@ const (
 	LOAD_BALANCER_DELETING     = 4
 	LOAD_BALANCER_PROVISIONING = 5
 	LOAD_BALANCER_CONFIGURING  = 6
+	LOAD_BALANCER_UNKNOWN      = 7 // 所有ノード、またはバックエンドのサーバーと疎通がなく、状態を確認できない
 
 	LoadBalancerLabelManagedServerID         = "loadBalancerServerId"
 	LoadBalancerLabelManagedBy               = "managedBy"
@@ -43,6 +44,7 @@ var LoadBalancerStatus = map[int]string{
 	4: "DELETING",
 	5: "PROVISIONING",
 	6: "CONFIGURING",
+	7: "UNKNOWN",
 }
 
 func SetLoadBalancerManagedServerID(labels map[string]interface{}, serverID string) {
@@ -345,6 +347,56 @@ func (d *Database) SetDeleteTimestampLoadBalancer(id string) error {
 		}
 		return err
 	}
+}
+
+// UpdateLoadBalancerStatusIfCode は、更新時に読み直したロードバランサーの状態コードが expectedStatus と一致する
+// 場合だけ、状態とメッセージを更新する。一致しなければ更新せず false を返す。
+// 確認と更新を同じロックの中で行うため、運用者の操作や、他の更新を上書きしない。
+func (d *Database) UpdateLoadBalancerStatusIfCode(id string, expectedStatus, status int, message string) (bool, error) {
+	for {
+		applied, err := d.updateLoadBalancerStatusIfCode(id, expectedStatus, status, message)
+		if err == ErrUpdateConflict {
+			slog.Warn("UpdateLoadBalancerStatusIfCode() retrying due to update conflict", "loadBalancerId", id)
+			continue
+		} else if err != nil {
+			slog.Error("UpdateLoadBalancerStatusIfCode() failed", "err", err, "loadBalancerId", id)
+			return false, err
+		}
+		return applied, nil
+	}
+}
+
+func (d *Database) updateLoadBalancerStatusIfCode(id string, expectedStatus, status int, message string) (bool, error) {
+	lockKey := "/lock/load-balancer/" + id
+	mutex, err := d.LockKey(lockKey)
+	if err != nil {
+		return false, err
+	}
+	defer d.UnlockKey(mutex)
+
+	var rec api.ApplicationLoadBalancer
+	key := LoadBalancerPrefix + "/" + id
+	resp, err := d.GetJSON(key, &rec)
+	if err != nil {
+		return false, err
+	}
+	if rec.Status == nil || rec.Status.StatusCode != expectedStatus {
+		return false, nil
+	}
+
+	rec.Status.StatusCode = status
+	rec.Status.Status = util.StringPtr(LoadBalancerStatus[status])
+	rec.Status.LastUpdateTimeStamp = util.TimePtr(time.Now())
+	rec.Status.Message = nil
+	if trimmed := strings.TrimSpace(message); trimmed != "" {
+		rec.Status.Message = util.StringPtr(trimmed)
+	}
+
+	api.SetLoadBalancerID(&rec, id)
+	if err := d.PutJSONCAS(key, resp.Kvs[0].ModRevision, &rec); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (d *Database) UpdateLoadBalancerStatusWithMessage(id string, status int, message string) error {
