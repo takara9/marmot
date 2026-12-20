@@ -59,6 +59,27 @@ func TestUnknownOwnedMessage(t *testing.T) {
 	}
 }
 
+func TestShouldRejectUnknownVpnGatewayOp(t *testing.T) {
+	exists := func(string) (bool, error) { return true, nil }
+	vpn := func(status int) api.VpnGateway {
+		return api.VpnGateway{
+			Metadata: api.Metadata{Name: "vpn1", NodeName: util.StringPtr("node2")},
+			Status:   &api.Status{StatusCode: status},
+		}
+	}
+	if got, err := shouldRejectUnknownVpnGatewayOp(vpn(db.VPN_GATEWAY_UNKNOWN), true, exists); err != nil || !got {
+		t.Fatalf("an UNKNOWN vpn gateway must be rejected: %v, %v", got, err)
+	}
+	for _, status := range []int{db.VPN_GATEWAY_ACTIVE, db.VPN_GATEWAY_FAILED, db.VPN_GATEWAY_CONFIGURING, db.VPN_GATEWAY_DELETING} {
+		if got, err := shouldRejectUnknownVpnGatewayOp(vpn(status), true, exists); err != nil || got {
+			t.Fatalf("status %d must not be rejected: %v, %v", status, got, err)
+		}
+	}
+	if got, err := shouldRejectUnknownVpnGatewayOp(api.VpnGateway{Metadata: api.Metadata{NodeName: util.StringPtr("node2")}}, true, exists); err != nil || got {
+		t.Fatalf("a vpn gateway without status must not be rejected: %v, %v", got, err)
+	}
+}
+
 func TestShouldRejectUnknownGatewayOp(t *testing.T) {
 	exists := func(string) (bool, error) { return true, nil }
 	gateway := func(status int) api.Gateway {

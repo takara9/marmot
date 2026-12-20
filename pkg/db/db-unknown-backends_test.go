@@ -169,5 +169,44 @@ var _ = Describe("UnknownBackends", Ordered, func() {
 			Expect(got.Status.StatusCode).To(Equal(db.VPN_GATEWAY_ACTIVE))
 			Expect(got.Status.Message).To(BeNil())
 		})
+
+		It("UpdateVpnGatewayUnless と SetDeleteTimestampVpnGatewayUnless は、拒否された場合に更新しない", func() {
+			rejectUnknown := func(g api.VpnGateway) (bool, error) {
+				return g.Status != nil && g.Status.StatusCode == db.VPN_GATEWAY_UNKNOWN, nil
+			}
+			patch := api.VpnGateway{Spec: api.VpnGatewaySpec{RemoteCIDRs: &[]string{"198.51.100.0/24"}}}
+
+			By("UNKNOWN のときは、更新も削除の受け付けも拒否する")
+			applied, err := v.UpdateVpnGatewayStatusIfCode(id, db.VPN_GATEWAY_ACTIVE, db.VPN_GATEWAY_UNKNOWN, "no contact")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(applied).To(BeTrue())
+			applied, err = v.UpdateVpnGatewayUnless(id, patch, rejectUnknown)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(applied).To(BeFalse())
+			applied, err = v.SetDeleteTimestampVpnGatewayUnless(id, rejectUnknown)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(applied).To(BeFalse())
+			got, err := v.GetVpnGatewayById(id)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(got.Spec.RemoteCIDRs).To(BeNil())
+			Expect(got.Status.StatusCode).To(Equal(db.VPN_GATEWAY_UNKNOWN))
+			Expect(got.Status.DeletionTimeStamp).To(BeNil())
+
+			By("UNKNOWN 以外のときは、更新して、削除を受け付ける（DELETING になる）")
+			applied, err = v.UpdateVpnGatewayStatusIfCode(id, db.VPN_GATEWAY_UNKNOWN, db.VPN_GATEWAY_ACTIVE, "")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(applied).To(BeTrue())
+			applied, err = v.UpdateVpnGatewayUnless(id, patch, rejectUnknown)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(applied).To(BeTrue())
+			applied, err = v.SetDeleteTimestampVpnGatewayUnless(id, rejectUnknown)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(applied).To(BeTrue())
+			got, err = v.GetVpnGatewayById(id)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(*got.Spec.RemoteCIDRs).To(Equal([]string{"198.51.100.0/24"}))
+			Expect(got.Status.StatusCode).To(Equal(db.VPN_GATEWAY_DELETING))
+			Expect(got.Status.DeletionTimeStamp).NotTo(BeNil())
+		})
 	})
 })
