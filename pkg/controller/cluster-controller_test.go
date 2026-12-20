@@ -1,0 +1,304 @@
+package controller
+
+import (
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/takara9/marmot/api"
+	"github.com/takara9/marmot/pkg/db"
+	"github.com/takara9/marmot/pkg/marmotd"
+	"github.com/takara9/marmot/pkg/util"
+)
+
+type cordonCall struct {
+	node          string
+	unschedulable bool
+	by            api.HostStatusUnschedulableBy
+}
+
+type statusCall struct {
+	id   string
+	from int
+	to   int
+	msg  string
+}
+
+type fakeClusterStore struct {
+	clusterErr  error
+	hosts       []api.HostStatus
+	hostsErr    error
+	servers     api.Servers
+	healthErr   error
+	healthCalls map[string][]db.HostHealthUpdate
+	cordons     []cordonCall
+	statuses    []statusCall
+	getServers  int
+}
+
+func newFakeClusterStore() *fakeClusterStore {
+	return &fakeClusterStore{healthCalls: map[string][]db.HostHealthUpdate{}}
+}
+
+func (f *fakeClusterStore) GetClusterInfo() (*api.ClusterInfo, error) {
+	if f.clusterErr != nil {
+		return nil, f.clusterErr
+	}
+	return &api.ClusterInfo{}, nil
+}
+
+func (f *fakeClusterStore) GetAllHostStatus() ([]api.HostStatus, error) {
+	return f.hosts, f.hostsErr
+}
+
+func (f *fakeClusterStore) UpdateHostHealth(node string, u db.HostHealthUpdate) error {
+	if f.healthErr != nil {
+		return f.healthErr
+	}
+	f.healthCalls[node] = append(f.healthCalls[node], u)
+	return nil
+}
+
+func (f *fakeClusterStore) SetHostUnschedulable(node string, unschedulable bool, by api.HostStatusUnschedulableBy) error {
+	f.cordons = append(f.cordons, cordonCall{node, unschedulable, by})
+	return nil
+}
+
+func (f *fakeClusterStore) GetServers() (api.Servers, error) {
+	f.getServers++
+	return f.servers, nil
+}
+
+func (f *fakeClusterStore) UpdateServerStatusIfCode(id string, expected, status int, message string) (bool, error) {
+	f.statuses = append(f.statuses, statusCall{id, expected, status, message})
+	return true, nil
+}
+
+type clusterTestEnv struct {
+	store *fakeClusterStore
+	c     *clusterController
+	now   time.Time
+}
+
+func newClusterTestEnv(leader bool) *clusterTestEnv {
+	env := &clusterTestEnv{store: newFakeClusterStore(), now: healthTestNow}
+	env.c = &clusterController{
+		store:    env.store,
+		self:     "node1",
+		isLeader: func() bool { return leader },
+		now:      func() time.Time { return env.now },
+		judge:    newClusterHealthJudge(),
+	}
+	return env
+}
+
+// loop は、時刻を5秒進めて、制御ループを1回実行する。
+func (e *clusterTestEnv) loop() {
+	e.now = e.now.Add(CLUSTER_CONTROLLER_INTERVAL)
+	e.c.clusterControllerLoop()
+}
+
+func withHeartbeat(h api.HostStatus, at time.Time) api.HostStatus {
+	h.LastUpdated = &at
+	return h
+}
+
+func serverOn(id, node string, status int) api.Server {
+	s := api.Server{
+		Metadata: api.Metadata{Name: id, NodeName: util.StringPtr(node)},
+		Status:   &api.Status{StatusCode: status},
+	}
+	api.SetServerID(&s, id)
+	return s
+}
+
+// hostsWithDownNode は、node1（リーダー）と、ハートビートが90秒を超えて止まった node2 を返す。
+func hostsWithDownNode(now time.Time, node2 api.HostStatus) []api.HostStatus {
+	node1 := withHeartbeat(healthHost("node1", 0, nil), now)
+	stale := now.Add(-(marmotd.DownHostThreshold + 10*time.Second))
+	return []api.HostStatus{node1, withHeartbeat(node2, stale)}
+}
+
+func TestClusterControllerDoesNothingWithoutLeadership(t *testing.T) {
+	env := newClusterTestEnv(false)
+	env.store.hosts = hostsWithDownNode(env.now, healthHost("node2", 0, nil))
+	env.loop()
+	env.loop()
+	if len(env.store.healthCalls) != 0 || len(env.store.cordons) != 0 || len(env.store.statuses) != 0 {
+		t.Fatalf("a non-leader must not act: %+v", env.store)
+	}
+}
+
+func TestClusterControllerDoesNothingWhenTheClusterIsDisabled(t *testing.T) {
+	env := newClusterTestEnv(true)
+	env.store.clusterErr = db.ErrNotFound
+	env.store.hosts = hostsWithDownNode(env.now, healthHost("node2", 0, nil))
+	env.loop()
+	env.loop()
+	if len(env.store.healthCalls) != 0 || len(env.store.cordons) != 0 {
+		t.Fatalf("a single node must not be judged: %+v", env.store)
+	}
+}
+
+func TestClusterControllerMarksADownNode(t *testing.T) {
+	env := newClusterTestEnv(true)
+	node2 := healthHost("node2", 0, statePtr(api.Active))
+	env.store.servers = api.Servers{
+		serverOn("running", "node2", db.SERVER_RUNNING),
+		serverOn("starting", "node2", db.SERVER_STARTING),
+		serverOn("stopping", "node2", db.SERVER_STOPPING),
+		serverOn("stopped", "node2", db.SERVER_STOPPED),
+		serverOn("provisioning", "node2", db.SERVER_PROVISIONING),
+		serverOn("pending", "node2", db.SERVER_PENDING),
+		serverOn("other-node", "node3", db.SERVER_RUNNING),
+		{Metadata: api.Metadata{Name: "unassigned"}, Status: &api.Status{StatusCode: db.SERVER_RUNNING}},
+	}
+
+	env.store.hosts = hostsWithDownNode(env.now, node2)
+	env.loop()
+	if len(env.store.cordons) != 0 || len(env.store.statuses) != 0 {
+		t.Fatalf("the first confirmation must not act: cordons=%+v statuses=%+v", env.store.cordons, env.store.statuses)
+	}
+
+	// 1回目に保存した Suspect を反映して、2回目の確認で Down になる
+	hosts := hostsWithDownNode(env.now.Add(CLUSTER_CONTROLLER_INTERVAL), healthHost("node2", 0, statePtr(api.Suspect)))
+	env.store.hosts = hosts
+	env.loop()
+
+	last := env.store.healthCalls["node2"]
+	if len(last) == 0 || last[len(last)-1].State != api.Down || last[len(last)-1].JudgedBy != "node1" {
+		t.Fatalf("Down must be recorded by the leader: %+v", last)
+	}
+	if len(env.store.cordons) != 1 || env.store.cordons[0] != (cordonCall{"node2", true, api.Controller}) {
+		t.Fatalf("the Down node must be cordoned by the controller: %+v", env.store.cordons)
+	}
+
+	got := map[string]int{}
+	for _, s := range env.store.statuses {
+		if s.to != db.SERVER_UNKNOWN || s.msg == "" {
+			t.Fatalf("unexpected update: %+v", s)
+		}
+		got[s.id] = s.from
+	}
+	want := map[string]int{"running": db.SERVER_RUNNING, "starting": db.SERVER_STARTING, "stopping": db.SERVER_STOPPING}
+	if len(got) != len(want) {
+		t.Fatalf("updated servers = %v, want %v", got, want)
+	}
+	for id, from := range want {
+		if got[id] != from {
+			t.Fatalf("updated servers = %v, want %v", got, want)
+		}
+	}
+}
+
+func TestClusterControllerKeepsAnOperatorCordon(t *testing.T) {
+	env := newClusterTestEnv(true)
+	unschedulable := true
+	by := api.Operator
+	node2 := healthHost("node2", 0, statePtr(api.Suspect))
+	node2.Unschedulable = &unschedulable
+	node2.UnschedulableBy = &by
+
+	env.store.hosts = hostsWithDownNode(env.now, node2)
+	env.loop()
+	env.store.hosts = hostsWithDownNode(env.now, node2)
+	env.loop()
+
+	if len(env.store.cordons) != 0 {
+		t.Fatalf("an existing cordon must not be touched: %+v", env.store.cordons)
+	}
+}
+
+func TestClusterControllerDoesNotCordonASuspectNode(t *testing.T) {
+	env := newClusterTestEnv(true)
+	node1 := withHeartbeat(healthHost("node1", 0, nil), env.now)
+	stale := env.now.Add(-(marmotd.SuspectHostThreshold + 5*time.Second))
+	env.store.hosts = []api.HostStatus{node1, withHeartbeat(healthHost("node2", 0, statePtr(api.Active)), stale)}
+	env.loop()
+
+	calls := env.store.healthCalls["node2"]
+	if len(calls) != 1 || calls[0].State != api.Suspect {
+		t.Fatalf("the node must be recorded as Suspect: %+v", calls)
+	}
+	if len(env.store.cordons) != 0 || len(env.store.statuses) != 0 {
+		t.Fatalf("a Suspect node must not be cordoned or have servers changed: %+v", env.store)
+	}
+	if env.store.getServers != 0 {
+		t.Fatalf("servers must not be listed for a Suspect node")
+	}
+}
+
+func TestClusterControllerUncordonsOnlyItsOwnCordon(t *testing.T) {
+	tests := []struct {
+		name string
+		by   *api.HostStatusUnschedulableBy
+		want int
+	}{
+		{"cordoned by the controller", func() *api.HostStatusUnschedulableBy { v := api.Controller; return &v }(), 1},
+		{"cordoned by an operator", func() *api.HostStatusUnschedulableBy { v := api.Operator; return &v }(), 0},
+		{"cordoned by an unknown setter", nil, 0},
+	}
+	for _, tc := range tests {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			env := newClusterTestEnv(true)
+			unschedulable := true
+			node2 := healthHost("node2", 2*time.Second, statePtr(api.Active))
+			node2.Unschedulable = &unschedulable
+			node2.UnschedulableBy = tc.by
+			node1 := withHeartbeat(healthHost("node1", 0, nil), env.now)
+			env.store.hosts = []api.HostStatus{node1, node2}
+			env.loop()
+
+			if len(env.store.cordons) != tc.want {
+				t.Fatalf("cordon calls = %+v, want %d", env.store.cordons, tc.want)
+			}
+			if tc.want == 1 && env.store.cordons[0] != (cordonCall{"node2", false, api.Controller}) {
+				t.Fatalf("unexpected call: %+v", env.store.cordons[0])
+			}
+		})
+	}
+}
+
+func TestClusterControllerDoesNotActWhenTheStateCannotBeSaved(t *testing.T) {
+	env := newClusterTestEnv(true)
+	env.store.healthErr = errors.New("etcd down")
+	env.store.hosts = hostsWithDownNode(env.now, healthHost("node2", 0, statePtr(api.Down)))
+	env.loop()
+	if len(env.store.cordons) != 0 || len(env.store.statuses) != 0 {
+		t.Fatalf("no action is allowed when the state is not saved: %+v", env.store)
+	}
+}
+
+func TestClusterControllerDoesNothingWhenTheJudgementIsSkipped(t *testing.T) {
+	env := newClusterTestEnv(true)
+	stale := env.now.Add(-(marmotd.DownHostThreshold + 10*time.Second))
+	env.store.hosts = []api.HostStatus{
+		withHeartbeat(healthHost("node1", 0, nil), env.now),
+		withHeartbeat(healthHost("node2", 0, statePtr(api.Active)), stale),
+		withHeartbeat(healthHost("node3", 0, statePtr(api.Active)), stale),
+		withHeartbeat(healthHost("node4", 0, statePtr(api.Active)), stale),
+	}
+	env.loop()
+	env.loop()
+	if len(env.store.healthCalls) != 0 || len(env.store.cordons) != 0 || len(env.store.statuses) != 0 {
+		t.Fatalf("a skipped judgement must not act: %+v", env.store)
+	}
+}
+
+func TestClusterControllerResetsCountsWhenLeadershipIsLost(t *testing.T) {
+	leader := true
+	env := newClusterTestEnv(true)
+	env.c.isLeader = func() bool { return leader }
+	env.store.hosts = hostsWithDownNode(env.now, healthHost("node2", 0, statePtr(api.Active)))
+	env.loop()
+	if env.c.judge.nodes["node2"] == nil {
+		t.Fatalf("the leader must keep counts")
+	}
+
+	leader = false
+	env.loop()
+	if len(env.c.judge.nodes) != 0 || !env.c.lastRun.IsZero() {
+		t.Fatalf("counts must be discarded when leadership is lost: %+v", env.c.judge.nodes)
+	}
+}

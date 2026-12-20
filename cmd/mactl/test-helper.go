@@ -215,6 +215,15 @@ func startMockServer(etcdEp string, configPath string) (*mockServerHandle, error
 		}
 		stoppers = append(stoppers, schedulerController)
 
+		clusterController, err := controller.StartClusterController(nodeName, etcdEp)
+		if err != nil {
+			slog.Error("Failed to start cluster controller", "err", err)
+			stopControllers()
+			errCh <- err
+			return
+		}
+		stoppers = append(stoppers, clusterController)
+
 		serverErrCh := make(chan error, 1)
 		go func() {
 			serverErrCh <- e.Start("0.0.0.0:8080")
