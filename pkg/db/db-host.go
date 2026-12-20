@@ -176,6 +176,10 @@ func (d *Database) UpdateHostHealth(nodeName string, u HostHealthUpdate) error {
 		if status == nil {
 			return ErrNotFound
 		}
+		if (status.LastUpdated == nil) != (u.LastObservedHeartbeat == nil) ||
+			(status.LastUpdated != nil && u.LastObservedHeartbeat != nil && !status.LastUpdated.Equal(*u.LastObservedHeartbeat)) {
+			return ErrUpdateConflict
+		}
 		applyHostHealth(status, u)
 		err = d.PutJSONCAS(key, rev, *status)
 		if err != ErrUpdateConflict {
