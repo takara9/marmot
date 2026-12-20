@@ -49,6 +49,9 @@ type fakeClusterStore struct {
 	vpns        []api.VpnGateway
 	vpnStatuses []statusCall
 	getVpns     int
+	lbs         []api.ApplicationLoadBalancer
+	lbStatuses  []statusCall
+	getLbs      int
 }
 
 func newFakeClusterStore() *fakeClusterStore {
@@ -136,6 +139,16 @@ func (f *fakeClusterStore) GetVpnGateways() ([]api.VpnGateway, error) {
 
 func (f *fakeClusterStore) UpdateVpnGatewayStatusIfCode(id string, expected, status int, message string) (bool, error) {
 	f.vpnStatuses = append(f.vpnStatuses, statusCall{id, expected, status, message})
+	return true, nil
+}
+
+func (f *fakeClusterStore) GetLoadBalancers() ([]api.ApplicationLoadBalancer, error) {
+	f.getLbs++
+	return f.lbs, nil
+}
+
+func (f *fakeClusterStore) UpdateLoadBalancerStatusIfCode(id string, expected, status int, message string) (bool, error) {
+	f.lbStatuses = append(f.lbStatuses, statusCall{id, expected, status, message})
 	return true, nil
 }
 
@@ -575,6 +588,69 @@ func TestClusterControllerDoesNotChangeVpnGatewaysOfASuspectNode(t *testing.T) {
 
 	if len(env.store.vpnStatuses) != 0 || env.store.getVpns != 0 {
 		t.Fatalf("a Suspect node must not change vpn gateways: %+v", env.store)
+	}
+}
+
+func albOn(id, node string, status int) api.ApplicationLoadBalancer {
+	lb := api.ApplicationLoadBalancer{
+		Metadata: api.Metadata{Name: id},
+		Status:   &api.Status{StatusCode: status},
+	}
+	if node != "" {
+		lb.Metadata.NodeName = util.StringPtr(node)
+	}
+	api.SetLoadBalancerID(&lb, id)
+	return lb
+}
+
+func TestClusterControllerMarksActiveAndDegradedLoadBalancersOfTheDownOwnerNode(t *testing.T) {
+	env := newClusterTestEnv(true)
+	env.store.lbs = []api.ApplicationLoadBalancer{
+		albOn("active", "node2", db.LOAD_BALANCER_ACTIVE),
+		albOn("degraded", "node2", db.LOAD_BALANCER_DEGRADED),
+		albOn("pending", "node2", db.LOAD_BALANCER_PENDING),
+		albOn("provisioning", "node2", db.LOAD_BALANCER_PROVISIONING),
+		albOn("configuring", "node2", db.LOAD_BALANCER_CONFIGURING),
+		albOn("failed", "node2", db.LOAD_BALANCER_FAILED),
+		albOn("deleting", "node2", db.LOAD_BALANCER_DELETING),
+		albOn("other-node", "node3", db.LOAD_BALANCER_ACTIVE),
+		albOn("unassigned", "", db.LOAD_BALANCER_ACTIVE),
+	}
+
+	env.store.hosts = hostsWithDownNode(env.now, healthHost("node2", 0, statePtr(api.Active)))
+	env.loop()
+	if len(env.store.lbStatuses) != 0 {
+		t.Fatalf("the first confirmation must not change load balancers: %+v", env.store.lbStatuses)
+	}
+
+	env.store.hosts = hostsWithDownNode(env.now.Add(CLUSTER_CONTROLLER_INTERVAL), healthHost("node2", 0, statePtr(api.Suspect)))
+	env.loop()
+
+	got := map[string]statusCall{}
+	for _, s := range env.store.lbStatuses {
+		got[s.id] = s
+	}
+	if len(got) != 2 {
+		t.Fatalf("updated load balancers = %+v, want active and degraded of node2", env.store.lbStatuses)
+	}
+	if s := got["active"]; s.from != db.LOAD_BALANCER_ACTIVE || s.to != db.LOAD_BALANCER_UNKNOWN || s.msg == "" {
+		t.Fatalf("active: %+v", s)
+	}
+	if s := got["degraded"]; s.from != db.LOAD_BALANCER_DEGRADED || s.to != db.LOAD_BALANCER_UNKNOWN || s.msg == "" {
+		t.Fatalf("degraded must be updated from DEGRADED: %+v", s)
+	}
+}
+
+func TestClusterControllerDoesNotChangeLoadBalancersOfASuspectNode(t *testing.T) {
+	env := newClusterTestEnv(true)
+	env.store.lbs = []api.ApplicationLoadBalancer{albOn("active", "node2", db.LOAD_BALANCER_ACTIVE)}
+	node1 := withHeartbeat(healthHost("node1", 0, nil), env.now)
+	stale := env.now.Add(-(marmotd.SuspectHostThreshold + 5*time.Second))
+	env.store.hosts = []api.HostStatus{node1, withHeartbeat(healthHost("node2", 0, statePtr(api.Active)), stale)}
+	env.loop()
+
+	if len(env.store.lbStatuses) != 0 || env.store.getLbs != 0 {
+		t.Fatalf("a Suspect node must not change load balancers: %+v", env.store)
 	}
 }
 
