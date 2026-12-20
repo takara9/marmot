@@ -283,8 +283,9 @@ func isServerStatusMarkedUnknown(status int) bool {
 	return false
 }
 
-// markNetworksUnknown は、Down のノードに割り当てられたフォロワーのネットワークの ACTIVE を、UNKNOWN にする。
-// ヘッドのネットワークは、オーバーレイ全体の整合の処理への影響を確認するまで、対象外とする。
+// markNetworksUnknown は、Down のノードに割り当てられたネットワークの ACTIVE を、UNKNOWN にする。
+// 対象は、フォロワーと、他のノードにフォロワーを持たないヘッド（ノード専用の host-bridge など）。
+// フォロワーを持つヘッドは、オーバーレイ全体の整合の処理への影響を確認するまで、対象外とする。
 // 作成中、同期待ち、削除中、エラーなどの状態は、そのまま残す。
 func (c *clusterController) markNetworksUnknown(node string) {
 	networks, err := c.store.GetVirtualNetworks()
@@ -292,12 +293,13 @@ func (c *clusterController) markNetworksUnknown(node string) {
 		slog.Error("GetVirtualNetworks() failed", "node", node, "err", err)
 		return
 	}
+	headsWithFollowers := marmotd.HeadNetworkIDsWithFollowers(networks)
 	message := fmt.Sprintf("ノード %s と疎通がありません。ネットワークの実体を確認できません", node)
 	for _, vnet := range networks {
 		if vnet.Metadata.NodeName == nil || strings.TrimSpace(*vnet.Metadata.NodeName) != node || vnet.Status == nil {
 			continue
 		}
-		if vnet.Status.StatusCode != db.NETWORK_ACTIVE || !marmotd.IsFollowerNetwork(vnet) {
+		if vnet.Status.StatusCode != db.NETWORK_ACTIVE || !marmotd.IsNetworkUnknownTarget(vnet, headsWithFollowers) {
 			continue
 		}
 		applied, err := c.store.UpdateVirtualNetworkStatusIfCode(api.VirtualNetworkID(vnet), db.NETWORK_ACTIVE, db.NETWORK_UNKNOWN, message)

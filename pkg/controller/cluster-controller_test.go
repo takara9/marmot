@@ -372,20 +372,34 @@ func networkOn(id, node, role string, status int) api.VirtualNetwork {
 	return n
 }
 
-func TestClusterControllerMarksOnlyActiveFollowerNetworks(t *testing.T) {
+// followerNetworkOn は、headID のヘッドのフォロワーのネットワークを返す。
+func followerNetworkOn(id, node, headID string, status int) api.VirtualNetwork {
+	n := networkOn(id, node, "follower", status)
+	(*n.Metadata.Labels)[db.NetworkLabelHeadNetworkID] = headID
+	return n
+}
+
+func TestClusterControllerMarksFollowersAndHeadsWithoutFollowers(t *testing.T) {
 	env := newClusterTestEnv(true)
 	env.store.networks = []api.VirtualNetwork{
-		networkOn("follower-active", "node2", "follower", db.NETWORK_ACTIVE),
-		networkOn("head-active", "node2", "head", db.NETWORK_ACTIVE),
-		networkOn("no-role-active", "node2", "", db.NETWORK_ACTIVE),
-		networkOn("follower-waiting", "node2", "follower", db.NETWORK_WAITING),
-		networkOn("follower-provisioning", "node2", "follower", db.NETWORK_PROVISIONING),
-		networkOn("follower-error", "node2", "follower", db.NETWORK_ERROR),
-		networkOn("follower-inactive", "node2", "follower", db.NETWORK_INACTIVE),
-		networkOn("follower-deleting", "node2", "follower", db.NETWORK_DELETING),
-		networkOn("follower-del-pending", "node2", "follower", db.NETWORK_DEL_PENDING),
-		networkOn("other-node", "node3", "follower", db.NETWORK_ACTIVE),
-		networkOn("unassigned", "", "follower", db.NETWORK_ACTIVE),
+		// node2 の対象：フォロワー、フォロワーを持たないヘッド（ラベルあり・なし）
+		followerNetworkOn("mgmt-follower-node2", "node2", "mgmt-head", db.NETWORK_ACTIVE),
+		networkOn("host-bridge-node2", "node2", "head", db.NETWORK_ACTIVE),
+		networkOn("labelless-node2", "node2", "", db.NETWORK_ACTIVE),
+		// node2 の対象外：フォロワーを持つヘッド
+		networkOn("head-with-followers-node2", "node2", "head", db.NETWORK_ACTIVE),
+		// node2 の対象外：ACTIVE 以外
+		followerNetworkOn("follower-waiting", "node2", "mgmt-head", db.NETWORK_WAITING),
+		networkOn("host-bridge-error", "node2", "head", db.NETWORK_ERROR),
+		networkOn("host-bridge-inactive", "node2", "head", db.NETWORK_INACTIVE),
+		networkOn("host-bridge-deleting", "node2", "head", db.NETWORK_DELETING),
+		networkOn("host-bridge-del-pending", "node2", "head", db.NETWORK_DEL_PENDING),
+		// 他のノード、割当なし
+		networkOn("host-bridge-node3", "node3", "head", db.NETWORK_ACTIVE),
+		networkOn("unassigned", "", "head", db.NETWORK_ACTIVE),
+		// ヘッドとフォロワーの関係を作る
+		networkOn("mgmt-head", "node1", "head", db.NETWORK_ACTIVE),
+		followerNetworkOn("follower-of-head-node3", "node3", "head-with-followers-node2", db.NETWORK_ACTIVE),
 	}
 
 	env.store.hosts = hostsWithDownNode(env.now, healthHost("node2", 0, statePtr(api.Active)))
@@ -397,12 +411,19 @@ func TestClusterControllerMarksOnlyActiveFollowerNetworks(t *testing.T) {
 	env.store.hosts = hostsWithDownNode(env.now.Add(CLUSTER_CONTROLLER_INTERVAL), healthHost("node2", 0, statePtr(api.Suspect)))
 	env.loop()
 
-	if len(env.store.netStatuses) != 1 {
-		t.Fatalf("updated networks = %+v, want only follower-active", env.store.netStatuses)
+	got := map[string]statusCall{}
+	for _, s := range env.store.netStatuses {
+		got[s.id] = s
 	}
-	s := env.store.netStatuses[0]
-	if s.id != "follower-active" || s.from != db.NETWORK_ACTIVE || s.to != db.NETWORK_UNKNOWN || s.msg == "" {
-		t.Fatalf("unexpected update: %+v", s)
+	want := []string{"mgmt-follower-node2", "host-bridge-node2", "labelless-node2"}
+	if len(got) != len(want) {
+		t.Fatalf("updated networks = %+v, want %v", env.store.netStatuses, want)
+	}
+	for _, id := range want {
+		s, ok := got[id]
+		if !ok || s.from != db.NETWORK_ACTIVE || s.to != db.NETWORK_UNKNOWN || s.msg == "" {
+			t.Fatalf("network %s: %+v", id, s)
+		}
 	}
 }
 

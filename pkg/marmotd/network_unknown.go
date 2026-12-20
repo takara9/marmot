@@ -9,12 +9,39 @@ import (
 )
 
 // IsFollowerNetwork は、ヘッドからの同期で作られたフォロワーのネットワークかを返す（ラベル syncRole が follower）。
-// ヘッドのネットワークは、他のノードのフォロワーの同期元になるため、割当ノードが Down でも、状態を変えない。
 func IsFollowerNetwork(vnet api.VirtualNetwork) bool {
 	if vnet.Metadata.Labels == nil {
 		return false
 	}
 	return db.GetNetworkSyncRole(*vnet.Metadata.Labels) == "follower"
+}
+
+// HeadNetworkIDsWithFollowers は、フォロワーを持つヘッドのネットワークの ID の集合を返す
+// （フォロワーのラベル headNetworkId が指す ID）。
+func HeadNetworkIDsWithFollowers(networks []api.VirtualNetwork) map[string]struct{} {
+	ids := make(map[string]struct{})
+	for _, n := range networks {
+		if !IsFollowerNetwork(n) {
+			continue
+		}
+		if headID := db.GetHeadNetworkID(*n.Metadata.Labels); headID != "" {
+			ids[headID] = struct{}{}
+		}
+	}
+	return ids
+}
+
+// IsNetworkUnknownTarget は、割当ノードが Down のとき、UNKNOWN にする対象のネットワークかを返す。
+// フォロワーは対象にする。ヘッド（ラベルなしを含む）は、他のノードにフォロワーを持たない場合だけ、
+// 対象にする（ノード専用の host-bridge など）。フォロワーを持つヘッドは、他のノードのフォロワーの
+// 同期元になり、オーバーレイ全体の整合の処理への影響を確認するまで、対象外とする。
+// headsWithFollowers は、HeadNetworkIDsWithFollowers の結果。
+func IsNetworkUnknownTarget(vnet api.VirtualNetwork, headsWithFollowers map[string]struct{}) bool {
+	if IsFollowerNetwork(vnet) {
+		return true
+	}
+	_, hasFollowers := headsWithFollowers[api.VirtualNetworkID(vnet)]
+	return !hasFollowers
 }
 
 // NodeIsActive は、クラスタコントローラーが、自ノードを Active と判定しているかを返す。
