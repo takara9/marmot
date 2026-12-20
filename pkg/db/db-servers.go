@@ -21,6 +21,7 @@ const (
 	SERVER_DELETING     = 5 // 削除中
 	SERVER_STOPPING     = 6 // 停止処理中
 	SERVER_STARTING     = 7 // 起動処理中
+	SERVER_UNKNOWN      = 8 // 割当ノードと疎通がなく、実際の状態を確認できない
 )
 
 var ServerStatus = map[int]string{
@@ -32,6 +33,7 @@ var ServerStatus = map[int]string{
 	5: "DELETING",
 	6: "STOPPING",
 	7: "STARTING",
+	8: "UNKNOWN",
 }
 
 // サーバーを登録、サーバーを一意に識別するIDを自動生成、サーバーのステータスは、PENDINGで開始
@@ -212,11 +214,34 @@ func (d *Database) UpdateServerStatus(id string, status int, message string) err
 }
 
 func (d *Database) updateServerStatus(id string, status int, message string) error {
+	_, err := d.updateServerStatusUnlessCode(id, nil, status, message)
+	return err
+}
+
+// UpdateServerStatusUnlessCode は、更新時に読み直したレコードの状態コードが rejectedStatus と
+// 一致する場合は更新せず、false を返す。それ以外は、ステータスを更新して true を返す。
+// 状態の確認と更新を、同じロックの中で行うため、確認の後に状態が変わっても、拒否すべき状態を
+// 上書きしない。
+func (d *Database) UpdateServerStatusUnlessCode(id string, rejectedStatus, status int, message string) (bool, error) {
+	for {
+		applied, err := d.updateServerStatusUnlessCode(id, &rejectedStatus, status, message)
+		if err == ErrUpdateConflict {
+			slog.Warn("UpdateServerStatusUnlessCode() retrying due to update conflict", "serverId", id)
+			continue
+		} else if err != nil {
+			slog.Error("UpdateServerStatusUnlessCode() failed", "err", err, "serverId", id)
+			return false, err
+		}
+		return applied, nil
+	}
+}
+
+func (d *Database) updateServerStatusUnlessCode(id string, rejectedStatus *int, status int, message string) (bool, error) {
 	lockKey := "/lock/server/" + id
 	mutex, err := d.LockKey(lockKey)
 	if err != nil {
 		slog.Error("failed to lock", "err", err, "lockKey", lockKey)
-		return err
+		return false, err
 	}
 	defer d.UnlockKey(mutex)
 
@@ -225,7 +250,11 @@ func (d *Database) updateServerStatus(id string, status int, message string) err
 	resp, err := d.GetJSON(key, &rec)
 	if err != nil {
 		slog.Error("GetJSON() failed", "err", err, "key", key)
-		return err
+		return false, err
+	}
+
+	if rejectedStatus != nil && rec.Status != nil && rec.Status.StatusCode == *rejectedStatus {
+		return false, nil
 	}
 
 	if rec.Status == nil {
@@ -245,10 +274,10 @@ func (d *Database) updateServerStatus(id string, status int, message string) err
 	err = d.PutJSONCAS(key, expected, &rec)
 	if err != nil {
 		slog.Error("PutJSONCAS() failed", "err", err, "key", key, "expected", expected)
-		return err
+		return false, err
 	}
 
-	return nil
+	return true, nil
 }
 
 // UpdateServerStatusIfCurrent は、更新時に読み直したレコードの状態コードとインスタンス名が

@@ -795,6 +795,12 @@ paths:
               application/json:
                 schema:
                   $ref: "#/components/schemas/Success"
+          "409":
+            description: The server status is UNKNOWN because the assigned node is unreachable. Deletion is rejected until the node recovers, unless the assigned node has been removed from the cluster.
+            content:
+              application/json:
+                schema:
+                  $ref: "#/components/schemas/Error"
           default:
             description: unexpected error
             content:
@@ -851,6 +857,12 @@ paths:
               application/json:
                 schema:
                   $ref: "#/components/schemas/Success"
+          "409":
+            description: The server status is UNKNOWN because the assigned node is unreachable. The request is rejected until the node recovers.
+            content:
+              application/json:
+                schema:
+                  $ref: "#/components/schemas/Error"
           default:
             description: unexpected error
             content:
@@ -930,6 +942,12 @@ paths:
               application/json:
                 schema:
                   $ref: "#/components/schemas/Success"
+          "409":
+            description: The server status is UNKNOWN because the assigned node is unreachable. Starting it on another node could run the same VM twice (split brain), so the request is rejected until the node recovers.
+            content:
+              application/json:
+                schema:
+                  $ref: "#/components/schemas/Error"
           default:
             description: unexpected error
             content:

@@ -338,6 +338,9 @@ func (c *serverController) serverControllerLoop() {
 			}
 		case db.SERVER_ERROR:
 			slog.Debug("エラー状態のサーバー検出", "SERVER", api.ServerID(spec))
+		case db.SERVER_UNKNOWN:
+			// 割当ノードと疎通がなく、実際の状態を確認できない。運用者の対応に委ね、何もしない
+			slog.Debug("状態不明のサーバー検出", "SERVER", api.ServerID(spec))
 		case db.SERVER_DELETING:
 			slog.Debug("削除中のサーバー検出", "SERVER", api.ServerID(spec))
 

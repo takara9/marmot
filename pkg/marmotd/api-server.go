@@ -90,12 +90,30 @@ func (s *Server) ApiGetServerById(ctx echo.Context, id string) error {
 func (s *Server) ApiDeleteServerById(ctx echo.Context, id string) error {
 	slog.Debug("===ApiDeleteServerById() is called ===", "id", id)
 
-	if _, err := s.Ma.Db.GetServerById(id); err != nil {
+	server, err := s.Ma.Db.GetServerById(id)
+	if err != nil {
 		slog.Error("ApiDeleteServerById() GetServerById failed", "id", id, "err", err)
 		if errors.Is(err, db.ErrNotFound) {
 			return ctx.JSON(http.StatusNotFound, api.Error{Code: 1, Message: "IDが存在しません"})
 		}
 		return ctx.JSON(http.StatusInternalServerError, api.Error{Code: 1, Message: err.Error()})
+	}
+
+	reject, err := shouldRejectUnknownServerDelete(server, func(nodeName string) (bool, error) {
+		if _, err := s.Ma.Db.GetHostStatus(nodeName); err != nil {
+			if errors.Is(err, db.ErrNotFound) {
+				return false, nil
+			}
+			return false, err
+		}
+		return true, nil
+	})
+	if err != nil {
+		slog.Error("ApiDeleteServerById() GetHostStatus failed", "id", id, "err", err)
+		return ctx.JSON(http.StatusInternalServerError, api.Error{Code: 1, Message: err.Error()})
+	}
+	if reject {
+		return ctx.JSON(http.StatusConflict, api.Error{Code: 1, Message: serverUnknownMessage(server, "削除")})
 	}
 
 	if err := s.Ma.Db.SetDeleteTimestamp(id); err != nil {
@@ -110,6 +128,30 @@ func (s *Server) ApiDeleteServerById(ctx echo.Context, id string) error {
 	resp.Id = id
 	resp.Message = util.StringPtr("Accepted the request to delete the server")
 	return ctx.JSON(http.StatusOK, resp)
+}
+
+// shouldRejectUnknownServerDelete は、UNKNOWN のサーバーの削除を拒否するかを返す。
+// 割当ノードがクラスタから取り除かれている場合（maadm cluster prune-node の実行後）は、
+// ノードが復帰しないため、削除を拒否しない。
+func shouldRejectUnknownServerDelete(server api.Server, hostExists func(nodeName string) (bool, error)) (bool, error) {
+	if server.Status == nil || server.Status.StatusCode != db.SERVER_UNKNOWN {
+		return false, nil
+	}
+	if server.Metadata.NodeName == nil || strings.TrimSpace(*server.Metadata.NodeName) == "" {
+		return false, nil
+	}
+	return hostExists(strings.TrimSpace(*server.Metadata.NodeName))
+}
+
+// serverUnknownMessage は、UNKNOWN のサーバーへの操作を拒否するときのメッセージを返す。
+func serverUnknownMessage(server api.Server, operation string) string {
+	node := "(不明)"
+	if server.Metadata.NodeName != nil && strings.TrimSpace(*server.Metadata.NodeName) != "" {
+		node = strings.TrimSpace(*server.Metadata.NodeName)
+	}
+	return fmt.Sprintf("サーバー %s は UNKNOWN 状態のため、%sを拒否しました。割当ノード %s と疎通がなく、VM は動作を続けている可能性があります。"+
+		"ノードの復帰を待ってください。別ノードでの起動は、二重起動（Split Brain）の危険があります",
+		server.Metadata.Name, operation, node)
 }
 
 // サーバーの更新
@@ -137,14 +179,19 @@ func (s *Server) ApiUpdateServerById(ctx echo.Context, id string) error {
 func (s *Server) ApiStopServerById(ctx echo.Context, id string) error {
 	slog.Debug("===ApiStopServerById() is called ===", "id", id)
 
-	if _, err := s.Ma.Db.GetServerById(id); err != nil {
+	server, err := s.Ma.Db.GetServerById(id)
+	if err != nil {
 		slog.Error("GetServerById()", "err", err)
 		return ctx.JSON(http.StatusInternalServerError, api.Error{Code: 1, Message: err.Error()})
 	}
 
-	if err := s.Ma.Db.UpdateServerStatus(id, db.SERVER_STOPPING, ""); err != nil {
-		slog.Error("UpdateServerStatus()", "err", err, "id", id)
+	applied, err := s.Ma.Db.UpdateServerStatusUnlessCode(id, db.SERVER_UNKNOWN, db.SERVER_STOPPING, "")
+	if err != nil {
+		slog.Error("UpdateServerStatusUnlessCode()", "err", err, "id", id)
 		return ctx.JSON(http.StatusInternalServerError, api.Error{Code: 1, Message: err.Error()})
+	}
+	if !applied {
+		return ctx.JSON(http.StatusConflict, api.Error{Code: 1, Message: serverUnknownMessage(server, "停止")})
 	}
 
 	var resp api.Success
@@ -158,14 +205,19 @@ func (s *Server) ApiStopServerById(ctx echo.Context, id string) error {
 func (s *Server) ApiStartServerById(ctx echo.Context, id string) error {
 	slog.Debug("===ApiStartServerById() is called ===", "id", id)
 
-	if _, err := s.Ma.Db.GetServerById(id); err != nil {
+	server, err := s.Ma.Db.GetServerById(id)
+	if err != nil {
 		slog.Error("GetServerById()", "err", err)
 		return ctx.JSON(http.StatusInternalServerError, api.Error{Code: 1, Message: err.Error()})
 	}
 
-	if err := s.Ma.Db.UpdateServerStatus(id, db.SERVER_STARTING, ""); err != nil {
-		slog.Error("UpdateServerStatus()", "err", err, "id", id)
+	applied, err := s.Ma.Db.UpdateServerStatusUnlessCode(id, db.SERVER_UNKNOWN, db.SERVER_STARTING, "")
+	if err != nil {
+		slog.Error("UpdateServerStatusUnlessCode()", "err", err, "id", id)
 		return ctx.JSON(http.StatusInternalServerError, api.Error{Code: 1, Message: err.Error()})
+	}
+	if !applied {
+		return ctx.JSON(http.StatusConflict, api.Error{Code: 1, Message: serverUnknownMessage(server, "起動")})
 	}
 
 	var resp api.Success

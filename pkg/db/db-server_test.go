@@ -114,6 +114,37 @@ var _ = Describe("Servers", Ordered, func() {
 				Expect(*srv2.Status.Message).To(Equal("retry"))
 			})
 
+			It("UpdateServerStatusUnlessCode は UNKNOWN のサーバーを上書きしない", func() {
+				localDB, err := db.NewDatabase(url)
+				Expect(err).NotTo(HaveOccurred())
+
+				created, err := localDB.MakeServerEntry(api.Server{
+					Metadata: api.Metadata{Name: "server-unless-unknown"},
+				})
+				Expect(err).NotTo(HaveOccurred())
+				targetID := api.ServerID(created)
+
+				By("UNKNOWN 以外では、状態を更新する")
+				Expect(localDB.UpdateServerStatus(targetID, db.SERVER_RUNNING, "")).NotTo(HaveOccurred())
+				applied, err := localDB.UpdateServerStatusUnlessCode(targetID, db.SERVER_UNKNOWN, db.SERVER_STOPPING, "")
+				Expect(err).NotTo(HaveOccurred())
+				Expect(applied).To(BeTrue())
+				srv, err := localDB.GetServerById(targetID)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(srv.Status.StatusCode).To(Equal(db.SERVER_STOPPING))
+
+				By("UNKNOWN では、状態もメッセージも変えない")
+				Expect(localDB.UpdateServerStatus(targetID, db.SERVER_UNKNOWN, "no contact")).NotTo(HaveOccurred())
+				applied, err = localDB.UpdateServerStatusUnlessCode(targetID, db.SERVER_UNKNOWN, db.SERVER_STARTING, "")
+				Expect(err).NotTo(HaveOccurred())
+				Expect(applied).To(BeFalse())
+				srv, err = localDB.GetServerById(targetID)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(srv.Status.StatusCode).To(Equal(db.SERVER_UNKNOWN))
+				Expect(*srv.Status.Status).To(Equal("UNKNOWN"))
+				Expect(*srv.Status.Message).To(Equal("no contact"))
+			})
+
 			It("Keyからサーバー情報を取得", func() {
 				srv, err := v.GetServerById(api.ServerID(serverSpec))
 				Expect(err).NotTo(HaveOccurred())
