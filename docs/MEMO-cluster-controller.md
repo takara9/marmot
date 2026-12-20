@@ -164,10 +164,11 @@
 | 実行中 | RUNNING |
 | 停止 | STOPPED |
 | 定義なし | ERROR（メッセージ：libvirt 上に VM の定義が見つかりません） |
+| 一時停止・クラッシュなど、停止と断定できない状態（`DomainStateOther`） | UNKNOWN のまま。次の周期で再確認する |
 | 取得できない | UNKNOWN のまま。次の周期で再確認する |
 
 - 戻す条件：自ノードの判定が Active に戻っていること（補助条件3の復帰判定を満たした後）。ハートビートが遅れているだけで、サーバーコントローラーは動いているノードで、UNKNOWN と RUNNING が短い周期で入れ替わるのを防ぐため。Active への更新は、クラスタコントローラー（リーダー）が行うため、リーダーが不在の間は、UNKNOWN は戻らない。
-- 更新は、「現在も UNKNOWN の場合だけ」更新する条件付き更新（`UpdateServerStatusIfCode`）で行い、運用者の操作や他の更新を上書きしない。
+- 更新は、「現在も UNKNOWN で、インスタンス名が一致する場合だけ」更新する条件付き更新（`UpdateServerStatusIfCurrent`）で行い、運用者の操作や他の更新を上書きしない。
 - UNKNOWN になる前に受け付けていた STARTING や STOPPING の要求は、失われる。復帰後は、実際の状態に戻るため、運用者が必要なら、操作をやり直す。
 - 運用者が、復帰を待たずに UNKNOWN のサーバーを操作した場合は、API が拒否する（「UNKNOWN のサーバーへの操作の拒否」を参照）。
 
@@ -200,7 +201,7 @@
 
 | 列 | 内容 |
 |---|---|
-| STATE | 判定結果。Active、Suspect、Down のいずれか。次の場合は `N/A` と表示する。<br>・項目がない（コントローラーが未判定、または古いバージョンのノード）<br>・最終判定時刻が、一定時間（案：30秒）より古い（クラスタコントローラーが動いていない可能性がある） |
+| STATE | 判定結果。ACTIVE、SUSPECT、DOWN のいずれか（サーバーの状態と同じ大文字で表示する。`HostStatus` の `healthState` の値は、Active、Suspect、Down のまま）。次の場合は `N/A` と表示する。<br>・項目がない（コントローラーが未判定、または古いバージョンのノード）<br>・最終判定時刻が、一定時間（案：30秒）より古い（クラスタコントローラーが動いていない可能性がある） |
 | CORDON | 配置対象から外れていなければ `-`。外れている場合は、設定者（`controller` または `operator`）。設定者が不明な場合は `N/A` |
 | JUDGED | 最終判定時刻からの経過時間。表示の形式は、AGE 列と同じ（`timeSinceText`）。項目がない場合は `N/A` |
 
@@ -212,6 +213,38 @@
 ### 未決事項
 
 - なし。
+
+---
+
+## 実装計画
+
+1変更セット = 1機能、1変更セット = 別 PR とする。順序は 1 → 2 → 3 → 4 → 5（5 は 1 の後なら、いつでもよい）。
+
+| # | 内容 | 主な変更 |
+|---|---|---|
+| 1 | HostStatus の項目追加と cordon の設定者の記録 | `api/marmot-api-v1.yaml`（状態、状態に変わった時刻、最後に観測したハートビート、最終判定時刻、cordon の設定者、判定したノード）と再生成。`pkg/db/db-host.go`（`PutHostStatus` の項目の引き継ぎ、`SetHostUnschedulable` の設定者の引数）。`pkg/clusteradm/system.go`（`CordonNode` は運用者として記録）。動作は変わらない |
+| 2 | `SERVER_UNKNOWN` の追加と、起動、停止、削除の API 拒否 | `pkg/db/db-servers.go`（定数、対応表、「UNKNOWN でない場合だけ更新する」関数）、`pkg/marmotd/api-server.go`（409 を返す）、`api/marmot-api-v1.yaml`（409 応答）、`pkg/controller/server-controller.go`（UNKNOWN の分岐を追加し、何もしない）。この時点では UNKNOWN になるサーバーがなく、安全 |
+| 3 | UNKNOWN からの復帰 | `pkg/controller/server-controller.go`（割当ノードが Active のとき、libvirt の実状態で、RUNNING、STOPPED、ERROR へ戻す）、`pkg/marmotd` の libvirt 照合の関数。コントローラー導入前に入れるため、UNKNOWN が復帰できずに残らない |
+| 4 | クラスタコントローラー本体 | `pkg/controller/cluster-controller.go`（新設）、`cmd/marmotd/marmotd-main.go` と `cmd/mactl/test-helper.go` への組み込み、閾値の定数（`pkg/marmotd/scheduler.go`）。状態の遷移、補助条件、自動 cordon と uncordon、UNKNOWN への更新、ログ出力 |
+| 5 | `mactl cluster` の表示 | `cmd/mactl/cmd/marmot_cluster.go`（STATE、CORDON、JUDGED の3列）、`marmot_cluster_test.go`、`docs/COMMAND-REFERENCE-mactl.md` |
+
+### 流用する既存の部品
+
+- リーダー判定は `marmotd.IsSchedulerLeader` を使う。ループの枠組みは `runServerController` と `StartSchedulerController` を流用する。
+- `HostStatus` の書き込みは、`pkg/db/db-host.go` の比較付き更新（`PutJSONCAS`）を使う。
+- サーバーの状態更新は、`updateServerStatusIfCurrent`（`pkg/db/db-servers.go`）と同じ、ロックと比較付き更新の方式にする。
+- API は `make generate` で生成する。`api/marmot-api-v1.go` は直接編集しない。
+
+### テストの方針
+
+- 状態の判定は、時刻を引数で受け取る純粋な関数にする。etcd なしで、遷移、連続確認、補助条件2（3台以上、時計の妥当性）、cordon の設定者の保護を、表形式のテストで確認する。
+- `HostStatus` の項目の引き継ぎと、「UNKNOWN でない場合だけ更新する」は、既存の etcd を使うテストの基盤で確認する。
+
+### 実装上の注意
+
+- ノードを1台ずつ更新する間は、古いバージョンのノードが混在する。古いノードは、UNKNOWN を復帰できない。リーダーが新しいバージョンになる前に、全ノードを更新する手順が必要。`HostStatus` の `marmotVersion` で、混在を確認できる。
+- クラスタコントローラーは、`LastUpdated` を書き換えない。ノードのハートビートを偽装してしまうため。
+- リーダーの交代時に、前のリーダーが書いた状態が残らないことを確認する。
 
 ---
 
