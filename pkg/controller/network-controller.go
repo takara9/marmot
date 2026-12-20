@@ -319,6 +319,12 @@ func (c *networkController) networkControllerLoop(fabric networkfabric.NetworkFa
 					c.db.UpdateVirtualNetworkStatus(vnetID, db.NETWORK_ERROR)
 				}
 
+			case db.NETWORK_UNKNOWN:
+				// 割当ノードと疎通がなく、実体を確認できない状態。クラスタコントローラーは何もしない。
+				// このノードが Active に戻った後に、実体を確認して戻す
+				slog.Debug("状態不明の仮想ネットワークを処理", "networkId", vnetID)
+				c.reconcileUnknownNetwork(vnet, fabric)
+
 			default:
 				slog.Warn("不明なステータスの仮想ネットワークをスキップ", "networkId", vnetID, "status", *vnet.Status.Status)
 			}

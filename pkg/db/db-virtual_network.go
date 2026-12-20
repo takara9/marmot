@@ -24,6 +24,7 @@ const (
 	NETWORK_DELETING     = 5 // 削除中
 	NETWORK_WAITING      = 6 // ヘッドノードの作成完了待ち
 	NETWORK_DEL_PENDING  = 7 // 依存リソース削除待ち
+	NETWORK_UNKNOWN      = 8 // 割当ノードと疎通がなく、実体を確認できない
 
 	// Network label keys for distributed sync
 	NetworkLabelSyncRole      = "syncRole"
@@ -52,6 +53,7 @@ var NetworkStatus = map[int]string{
 	5: "DELETING",
 	6: "WAITING",
 	7: "DEL-PENDING",
+	8: "UNKNOWN",
 }
 
 // SetNetworkSyncLabels sets distributed sync metadata labels for networks.
@@ -430,6 +432,62 @@ func (d *Database) UpdateVirtualNetworkStatusWithMessage(id string, status int, 
 	}
 }
 
+// UpdateVirtualNetworkStatusIfCode は、更新時に読み直したネットワークの状態コードが expectedStatus と
+// 一致する場合だけ、状態とメッセージを更新する。一致しなければ更新せず false を返す。
+// 確認と更新を同じロックの中で行うため、運用者の操作や、他の更新を上書きしない。
+func (d *Database) UpdateVirtualNetworkStatusIfCode(id string, expectedStatus, status int, message string) (bool, error) {
+	for {
+		applied, err := d.updateVirtualNetworkStatusIfCode(id, expectedStatus, status, message)
+		if err == ErrUpdateConflict {
+			slog.Warn("UpdateVirtualNetworkStatusIfCode() retrying due to update conflict", "networkId", id)
+			continue
+		} else if err != nil {
+			slog.Error("UpdateVirtualNetworkStatusIfCode() failed", "err", err, "networkId", id)
+			return false, err
+		}
+		return applied, nil
+	}
+}
+
+func (d *Database) updateVirtualNetworkStatusIfCode(id string, expectedStatus, status int, message string) (bool, error) {
+	lockKey := "/lock/virtualnetwork/" + id
+	mutex, err := d.LockKey(lockKey)
+	if err != nil {
+		return false, err
+	}
+	defer d.UnlockKey(mutex)
+
+	var rec api.VirtualNetwork
+	key := NetworkPrefix + "/" + id
+	resp, err := d.GetJSON(key, &rec)
+	if err != nil {
+		return false, err
+	}
+	if rec.Status == nil || rec.Status.StatusCode != expectedStatus {
+		return false, nil
+	}
+
+	rec.Status.StatusCode = status
+	rec.Status.Status = util.StringPtr(NetworkStatus[status])
+	rec.Status.LastUpdateTimeStamp = util.TimePtr(time.Now())
+	trimmed := strings.TrimSpace(message)
+	switch {
+	case status == NETWORK_ACTIVE:
+		rec.Status.Message = nil
+	case trimmed != "":
+		rec.Status.Message = util.StringPtr(trimmed)
+	default:
+		rec.Status.Message = util.StringPtr(defaultMessageForStatus(status))
+	}
+
+	api.SetVirtualNetworkID(&rec, id)
+	if err := d.PutJSONCAS(key, resp.Kvs[0].ModRevision, &rec); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// putVirtualNetworkByID は、最新オブジェクトのステータスだけを書き換える。
 func (d *Database) putVirtualNetworkByID(rec api.VirtualNetwork) error {
 	id := api.VirtualNetworkID(rec)
 	if strings.TrimSpace(id) == "" {

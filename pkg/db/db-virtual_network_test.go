@@ -206,6 +206,47 @@ var _ = Describe("Networks", Ordered, func() {
 					fmt.Println(string(jsonData))
 				}
 			})
+
+			It("UpdateVirtualNetworkStatusIfCode は、期待する状態のときだけ更新する", func() {
+				created, err := v.CreateVirtualNetwork(api.VirtualNetwork{
+					Metadata: api.Metadata{Name: "net-ifcode"},
+					Spec: api.VirtualNetworkSpec{
+						BridgeName:       util.StringPtr("br-ifcode"),
+						DhcpEndAddress:   util.StringPtr("192.168.124.254"),
+						DhcpStartAddress: util.StringPtr("192.168.124.2"),
+						MacAddress:       util.StringPtr("52:54:00:6b:3c:59"),
+						ForwardMode:      util.StringPtr("NAT"),
+					},
+				})
+				Expect(err).NotTo(HaveOccurred())
+				id := api.VirtualNetworkID(created)
+				v.UpdateVirtualNetworkStatus(id, db.NETWORK_ACTIVE)
+
+				applied, err := v.UpdateVirtualNetworkStatusIfCode(id, db.NETWORK_ACTIVE, db.NETWORK_UNKNOWN, "no contact")
+				Expect(err).NotTo(HaveOccurred())
+				Expect(applied).To(BeTrue())
+				got, err := v.GetVirtualNetworkById(id)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(got.Status.StatusCode).To(Equal(db.NETWORK_UNKNOWN))
+				Expect(*got.Status.Status).To(Equal("UNKNOWN"))
+				Expect(*got.Status.Message).To(Equal("no contact"))
+
+				applied, err = v.UpdateVirtualNetworkStatusIfCode(id, db.NETWORK_ACTIVE, db.NETWORK_ERROR, "must not apply")
+				Expect(err).NotTo(HaveOccurred())
+				Expect(applied).To(BeFalse())
+				got, err = v.GetVirtualNetworkById(id)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(got.Status.StatusCode).To(Equal(db.NETWORK_UNKNOWN))
+
+				By("ACTIVE に戻すと、メッセージが消える")
+				applied, err = v.UpdateVirtualNetworkStatusIfCode(id, db.NETWORK_UNKNOWN, db.NETWORK_ACTIVE, "")
+				Expect(err).NotTo(HaveOccurred())
+				Expect(applied).To(BeTrue())
+				got, err = v.GetVirtualNetworkById(id)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(got.Status.StatusCode).To(Equal(db.NETWORK_ACTIVE))
+				Expect(got.Status.Message).To(BeNil())
+			})
 		})
 	})
 })
