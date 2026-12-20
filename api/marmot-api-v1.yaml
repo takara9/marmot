@@ -3327,6 +3327,29 @@ components:
         unschedulable:
           type: boolean
           description: True when the scheduler must not place new servers on this node (e.g. while leaving the cluster).
+        unschedulableBy:
+          type: string
+          enum: [controller, operator]
+          description: Who set unschedulable. "controller" is the cluster controller (automatic cordon), "operator" is an operator action such as `maadm cluster leave`. Omitted when unschedulable is not set or the setter is unknown.
+        healthState:
+          type: string
+          enum: [Active, Suspect, Down]
+          description: Health of the node judged by the cluster controller from the heartbeat (lastUpdated). Omitted when the node has not been judged yet.
+        healthStateSince:
+          type: string
+          format: date-time
+          description: Time when healthState changed to the current value.
+        lastObservedHeartbeat:
+          type: string
+          format: date-time
+          description: The lastUpdated value of this node that the cluster controller observed at the last judgement.
+        healthJudgedAt:
+          type: string
+          format: date-time
+          description: Time when the cluster controller last judged this node. A stale value means the cluster controller may not be running.
+        healthJudgedBy:
+          type: string
+          description: Name of the node whose cluster controller made the last judgement.
         capacity:
           $ref: "#/components/schemas/HostCapacity"
         allocation:

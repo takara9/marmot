@@ -56,10 +56,7 @@ func (d *Database) PutHostStatus(status api.HostStatus) error {
 		}
 		status = incoming
 		status.CreationTimeStamp = resolveHostStatusCreationTimestamp(status, existing, time.Now())
-		// 定期更新が、クラスタ離脱中の配置禁止を上書きしないよう引き継ぐ
-		if status.Unschedulable == nil && existing != nil {
-			status.Unschedulable = existing.Unschedulable
-		}
+		carryOverHostStatusControlFields(&status, existing)
 		err = d.PutJSONCAS(key, rev, status)
 		if err != ErrUpdateConflict {
 			return err
@@ -68,8 +65,57 @@ func (d *Database) PutHostStatus(status api.HostStatus) error {
 	return ErrUpdateConflict
 }
 
+// コントローラーと運用者が設定する項目は、ノード自身の定期更新では設定されない。
+// 定期更新が、これらを上書きして消さないよう、既存のレコードから引き継ぐ。
+// 対象は、クラスタ離脱中などの配置禁止と設定者、およびクラスタコントローラーの判定結果。
+func carryOverHostStatusControlFields(status *api.HostStatus, existing *api.HostStatus) {
+	if existing == nil {
+		return
+	}
+	if status.Unschedulable == nil {
+		status.Unschedulable = existing.Unschedulable
+		if status.UnschedulableBy == nil {
+			status.UnschedulableBy = existing.UnschedulableBy
+		}
+	}
+	if status.HealthState == nil {
+		status.HealthState = existing.HealthState
+	}
+	if status.HealthStateSince == nil {
+		status.HealthStateSince = existing.HealthStateSince
+	}
+	if status.LastObservedHeartbeat == nil {
+		status.LastObservedHeartbeat = existing.LastObservedHeartbeat
+	}
+	if status.HealthJudgedAt == nil {
+		status.HealthJudgedAt = existing.HealthJudgedAt
+	}
+	if status.HealthJudgedBy == nil {
+		status.HealthJudgedBy = existing.HealthJudgedBy
+	}
+}
+
+// applyHostUnschedulable は、配置禁止とその設定者を status に反映し、変更があれば true を返す。
+// 配置禁止を解除するときは、設定者の記録も消す。
+// クラスタコントローラーは、すでに配置禁止のノードの設定者を変えない。運用者の配置禁止を、
+// 自動で解除される対象にしないため。
+func applyHostUnschedulable(status *api.HostStatus, unschedulable bool, by api.HostStatusUnschedulableBy) bool {
+	alreadyUnschedulable := status.Unschedulable != nil && *status.Unschedulable
+	if unschedulable && alreadyUnschedulable && by == api.Controller {
+		return false
+	}
+	status.Unschedulable = &unschedulable
+	if unschedulable {
+		status.UnschedulableBy = &by
+	} else {
+		status.UnschedulableBy = nil
+	}
+	return true
+}
+
 // ノードを新規サーバーの配置対象から外す（または戻す）
-func (d *Database) SetHostUnschedulable(nodeName string, unschedulable bool) error {
+// by は、配置禁止の設定者。解除するときは使われない。
+func (d *Database) SetHostUnschedulable(nodeName string, unschedulable bool, by api.HostStatusUnschedulableBy) error {
 	key := HostStatusPrefix + "/" + nodeName
 	for i := 0; i < hostStatusCASRetries; i++ {
 		status, rev, err := d.getHostStatusWithRevision(key)
@@ -79,7 +125,9 @@ func (d *Database) SetHostUnschedulable(nodeName string, unschedulable bool) err
 		if status == nil {
 			return ErrNotFound
 		}
-		status.Unschedulable = &unschedulable
+		if !applyHostUnschedulable(status, unschedulable, by) {
+			return nil
+		}
 		err = d.PutJSONCAS(key, rev, *status)
 		if err != ErrUpdateConflict {
 			return err
