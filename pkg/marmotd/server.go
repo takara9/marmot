@@ -1802,6 +1802,9 @@ func (m *Marmot) StopServerManage(id string) error {
 	if sv.Status == nil || sv.Status.StatusCode == db.SERVER_ERROR || sv.Status.StatusCode == db.SERVER_DELETING {
 		return fmt.Errorf("server %s cannot be stopped in its current state", id)
 	}
+	if sv.Status.StatusCode == db.SERVER_UNKNOWN {
+		return fmt.Errorf("server %s is UNKNOWN, skip stop until the assigned node is Active again", id)
+	}
 	observedStatus := sv.Status.StatusCode
 
 	l, err := virt.NewLibVirtEp("qemu:///system")
@@ -1842,6 +1845,9 @@ func (m *Marmot) StartServerManage(id string) error {
 	}
 	if sv.Status == nil || sv.Status.StatusCode == db.SERVER_ERROR || sv.Status.StatusCode == db.SERVER_DELETING {
 		return fmt.Errorf("server %s cannot be started in its current state", id)
+	}
+	if sv.Status.StatusCode == db.SERVER_UNKNOWN {
+		return fmt.Errorf("server %s is UNKNOWN, skip start until the assigned node is Active again", id)
 	}
 	observedStatus := sv.Status.StatusCode
 
