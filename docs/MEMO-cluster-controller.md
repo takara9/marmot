@@ -240,7 +240,7 @@
 | 種類 | 実状態の確認 | 戻す先 |
 |---|---|---|
 | ボリューム | 既存の `CheckVolumeBackingStore` | 実体あり：AVAILABLE、実体なし：UNAVAILABLE（実体欠損の既存の状態） |
-| イメージ | 実体（qcow2 または LV）の有無 | 実体あり：AVAILABLE、実体なし：FAILED |
+| イメージ | 実体（qcow2 または LV）の有無 | 実体あり：AVAILABLE、実体なし：DELETED（既存の AVAILABLE の照合と同じ扱い） |
 | ネットワーク | 既存の ACTIVE の照合処理を再実行 | 成功：ACTIVE、失敗：ERROR |
 
 - 実状態を確認できない場合は、UNKNOWN のまま、次の周期で再確認する。
@@ -249,6 +249,7 @@
 #### API の拒否
 
 - UNKNOWN のボリューム、イメージ、ネットワークへの、更新と削除を、HTTP 409 で拒否する。サーバーと同じ方針で、ボリューム、イメージ、ネットワークのどれにも適用する。
+- イメージの削除 API は、同じ名前の全イメージ（ヘッドとフォロワー）に削除日時をセットする。UNKNOWN のイメージが1つでもある場合は、削除全体を拒否する（割当ノードが取り除かれたイメージは、対象外）。一部だけを削除して、UNKNOWN のフォロワーを残すと、ノードの復帰後に、削除済みの名前のイメージが残るため。この結果、フォロワーのノードが Down の間は、そのイメージを削除できない（ノードの復帰、または `maadm cluster prune-node` まで）。
 - 割当ノードが `HostStatus` から取り除かれている場合（`maadm cluster prune-node` の実行後）は、削除を拒否しない。
 - 確認と更新は、サーバーの `UpdateServerStatusUnlessCode` と同様に、種類ごとに、同じロックの中で行う関数を DB に追加する。
 - `maadm cluster prune-node` と `leave` が、UNKNOWN のネットワークを扱えることを、実装時に確認する。
