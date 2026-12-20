@@ -255,6 +255,13 @@ func (c *volumeController) volumeControllerLoop() {
 			// エラー状態のボリュームを処理するコードをここに追加
 		case db.VOLUME_UNAVAILABLE:
 			slog.Debug("実体欠損状態のボリュームを処理", "volId", volID)
+		case db.VOLUME_UNKNOWN:
+			// 割当ノードと疎通がなく、実体を確認できない状態。クラスタコントローラーは何もしない。
+			// このノードが Active に戻った後に、実体の有無に合わせて戻す
+			slog.Debug("状態不明のボリュームを処理", "volId", volID)
+			if err := c.marmot.ReconcileUnknownVolumeManage(volID); err != nil {
+				slog.Error("ReconcileUnknownVolumeManage()", "volId", volID, "err", err)
+			}
 		case db.VOLUME_AVAILABLE:
 			slog.Debug("利用可能なボリュームを処理", "volId", volID)
 			if err := marmotd.CheckVolumeBackingStore(vol); err != nil {
