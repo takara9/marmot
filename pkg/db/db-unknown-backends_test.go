@@ -292,4 +292,48 @@ var _ = Describe("UnknownBackends", Ordered, func() {
 			Expect(got.Status.DeletionTimeStamp).NotTo(BeNil())
 		})
 	})
+
+	Describe("NLB", func() {
+		var id string
+
+		It("NLB の作成", func() {
+			created, err := v.CreateNetworkLoadBalancer(api.NetworkLoadBalancer{
+				Metadata: api.Metadata{Name: "nlb-unknown", NodeName: util.StringPtr("node2")},
+				Spec: api.NetworkLoadBalancerSpec{
+					BindPublicIpAddress:    "192.0.2.40",
+					InternalVirtualNetwork: "net-nlb",
+				},
+			})
+			Expect(err).NotTo(HaveOccurred())
+			id = api.NetworkLoadBalancerID(created)
+			Expect(v.UpdateNetworkLoadBalancerStatusWithMessage(id, db.NETWORK_LOAD_BALANCER_DEGRADED, "backend down")).NotTo(HaveOccurred())
+		})
+
+		It("UpdateNetworkLoadBalancerStatusIfCode は、期待する状態のときだけ更新する（DEGRADED からも更新できる）", func() {
+			applied, err := v.UpdateNetworkLoadBalancerStatusIfCode(id, db.NETWORK_LOAD_BALANCER_DEGRADED, db.NETWORK_LOAD_BALANCER_UNKNOWN, "no contact")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(applied).To(BeTrue())
+			got, err := v.GetNetworkLoadBalancerById(id)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(got.Status.StatusCode).To(Equal(db.NETWORK_LOAD_BALANCER_UNKNOWN))
+			Expect(*got.Status.Status).To(Equal("UNKNOWN"))
+			Expect(*got.Status.Message).To(Equal("no contact"))
+
+			applied, err = v.UpdateNetworkLoadBalancerStatusIfCode(id, db.NETWORK_LOAD_BALANCER_ACTIVE, db.NETWORK_LOAD_BALANCER_FAILED, "must not apply")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(applied).To(BeFalse())
+			got, err = v.GetNetworkLoadBalancerById(id)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(got.Status.StatusCode).To(Equal(db.NETWORK_LOAD_BALANCER_UNKNOWN))
+
+			By("ACTIVE に戻すと、メッセージが消える")
+			applied, err = v.UpdateNetworkLoadBalancerStatusIfCode(id, db.NETWORK_LOAD_BALANCER_UNKNOWN, db.NETWORK_LOAD_BALANCER_ACTIVE, "")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(applied).To(BeTrue())
+			got, err = v.GetNetworkLoadBalancerById(id)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(got.Status.StatusCode).To(Equal(db.NETWORK_LOAD_BALANCER_ACTIVE))
+			Expect(got.Status.Message).To(BeNil())
+		})
+	})
 })
