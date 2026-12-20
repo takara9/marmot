@@ -29,6 +29,8 @@ type clusterStore interface {
 	UpdateImageStatusIfCode(id string, expectedStatus, status int, message string) (bool, error)
 	GetVirtualNetworks() ([]api.VirtualNetwork, error)
 	UpdateVirtualNetworkStatusIfCode(id string, expectedStatus, status int, message string) (bool, error)
+	GetGateways() ([]api.Gateway, error)
+	UpdateGatewayStatusIfCode(id string, expectedStatus, status int, message string) (bool, error)
 }
 
 // clusterController は、スケジューラーのリーダーで動き、ノードの状態を判定して、必要な処置をとる。
@@ -208,6 +210,7 @@ func (c *clusterController) act(v healthVerdict, host api.HostStatus) {
 		c.markVolumesUnknown(v.NodeName)
 		c.markImagesUnknown(v.NodeName)
 		c.markNetworksUnknown(v.NodeName)
+		c.markGatewaysUnknown(v.NodeName)
 	case api.Active:
 		c.uncordon(v.NodeName, host)
 	}
@@ -281,6 +284,35 @@ func isServerStatusMarkedUnknown(status int) bool {
 		}
 	}
 	return false
+}
+
+// markGatewaysUnknown は、所有ノード（metadata.nodeName）が Down のゲートウェイの ACTIVE を、UNKNOWN にする。
+// 所有ノードのコントローラーが動かず、状態が固定されるため。作成中、エラー、削除中などの状態は、そのまま残す。
+// バックエンドのサーバーが Down のノードにある場合は、所有ノードのコントローラーが、UNKNOWN にする。
+func (c *clusterController) markGatewaysUnknown(node string) {
+	gateways, err := c.store.GetGateways()
+	if err != nil {
+		slog.Error("GetGateways() failed", "node", node, "err", err)
+		return
+	}
+	message := fmt.Sprintf("所有ノード %s と疎通がありません。ゲートウェイの状態を確認できません", node)
+	for _, gw := range gateways {
+		if gw.Metadata.NodeName == nil || strings.TrimSpace(*gw.Metadata.NodeName) != node || gw.Status == nil {
+			continue
+		}
+		if gw.Status.StatusCode != db.GATEWAY_ACTIVE {
+			continue
+		}
+		applied, err := c.store.UpdateGatewayStatusIfCode(api.GatewayID(gw), db.GATEWAY_ACTIVE, db.GATEWAY_UNKNOWN, message)
+		if err != nil {
+			slog.Error("UpdateGatewayStatusIfCode() failed", "gatewayId", api.GatewayID(gw), "node", node, "err", err)
+			continue
+		}
+		if applied {
+			slog.Warn("所有ノードと疎通がないため、ゲートウェイを UNKNOWN にしました",
+				"gatewayId", api.GatewayID(gw), "gatewayName", gw.Metadata.Name, "node", node)
+		}
+	}
 }
 
 // markNetworksUnknown は、Down のノードに割り当てられたネットワークの ACTIVE を、UNKNOWN にする。

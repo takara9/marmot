@@ -43,6 +43,9 @@ type fakeClusterStore struct {
 	networks    []api.VirtualNetwork
 	netStatuses []statusCall
 	getNetworks int
+	gateways    []api.Gateway
+	gwStatuses  []statusCall
+	getGateways int
 }
 
 func newFakeClusterStore() *fakeClusterStore {
@@ -110,6 +113,16 @@ func (f *fakeClusterStore) GetVirtualNetworks() ([]api.VirtualNetwork, error) {
 
 func (f *fakeClusterStore) UpdateVirtualNetworkStatusIfCode(id string, expected, status int, message string) (bool, error) {
 	f.netStatuses = append(f.netStatuses, statusCall{id, expected, status, message})
+	return true, nil
+}
+
+func (f *fakeClusterStore) GetGateways() ([]api.Gateway, error) {
+	f.getGateways++
+	return f.gateways, nil
+}
+
+func (f *fakeClusterStore) UpdateGatewayStatusIfCode(id string, expected, status int, message string) (bool, error) {
+	f.gwStatuses = append(f.gwStatuses, statusCall{id, expected, status, message})
 	return true, nil
 }
 
@@ -437,6 +450,62 @@ func TestClusterControllerDoesNotChangeNetworksOfASuspectNode(t *testing.T) {
 
 	if len(env.store.netStatuses) != 0 || env.store.getNetworks != 0 {
 		t.Fatalf("a Suspect node must not change networks: %+v", env.store)
+	}
+}
+
+func gatewayOn(id, node string, status int) api.Gateway {
+	g := api.Gateway{
+		Metadata: api.Metadata{Name: id},
+		Status:   &api.Status{StatusCode: status},
+	}
+	if node != "" {
+		g.Metadata.NodeName = util.StringPtr(node)
+	}
+	api.SetGatewayID(&g, id)
+	return g
+}
+
+func TestClusterControllerMarksOnlyActiveGatewaysOfTheDownOwnerNode(t *testing.T) {
+	env := newClusterTestEnv(true)
+	env.store.gateways = []api.Gateway{
+		gatewayOn("active", "node2", db.GATEWAY_ACTIVE),
+		gatewayOn("pending", "node2", db.GATEWAY_PENDING),
+		gatewayOn("provisioning", "node2", db.GATEWAY_PROVISIONING),
+		gatewayOn("configuring", "node2", db.GATEWAY_CONFIGURING),
+		gatewayOn("failed", "node2", db.GATEWAY_FAILED),
+		gatewayOn("deleting", "node2", db.GATEWAY_DELETING),
+		gatewayOn("other-node", "node3", db.GATEWAY_ACTIVE),
+		gatewayOn("unassigned", "", db.GATEWAY_ACTIVE),
+	}
+
+	env.store.hosts = hostsWithDownNode(env.now, healthHost("node2", 0, statePtr(api.Active)))
+	env.loop()
+	if len(env.store.gwStatuses) != 0 {
+		t.Fatalf("the first confirmation must not change gateways: %+v", env.store.gwStatuses)
+	}
+
+	env.store.hosts = hostsWithDownNode(env.now.Add(CLUSTER_CONTROLLER_INTERVAL), healthHost("node2", 0, statePtr(api.Suspect)))
+	env.loop()
+
+	if len(env.store.gwStatuses) != 1 {
+		t.Fatalf("updated gateways = %+v, want only the active gateway of node2", env.store.gwStatuses)
+	}
+	s := env.store.gwStatuses[0]
+	if s.id != "active" || s.from != db.GATEWAY_ACTIVE || s.to != db.GATEWAY_UNKNOWN || s.msg == "" {
+		t.Fatalf("unexpected update: %+v", s)
+	}
+}
+
+func TestClusterControllerDoesNotChangeGatewaysOfASuspectNode(t *testing.T) {
+	env := newClusterTestEnv(true)
+	env.store.gateways = []api.Gateway{gatewayOn("active", "node2", db.GATEWAY_ACTIVE)}
+	node1 := withHeartbeat(healthHost("node1", 0, nil), env.now)
+	stale := env.now.Add(-(marmotd.SuspectHostThreshold + 5*time.Second))
+	env.store.hosts = []api.HostStatus{node1, withHeartbeat(healthHost("node2", 0, statePtr(api.Active)), stale)}
+	env.loop()
+
+	if len(env.store.gwStatuses) != 0 || env.store.getGateways != 0 {
+		t.Fatalf("a Suspect node must not change gateways: %+v", env.store)
 	}
 }
 
