@@ -37,6 +37,9 @@ type fakeClusterStore struct {
 	volumes     []api.Volume
 	volStatuses []statusCall
 	getVolumes  int
+	images      []api.Image
+	imgStatuses []statusCall
+	getImages   int
 }
 
 func newFakeClusterStore() *fakeClusterStore {
@@ -84,6 +87,16 @@ func (f *fakeClusterStore) GetVolumes() ([]api.Volume, error) {
 
 func (f *fakeClusterStore) UpdateVolumeStatusIfCode(id string, expected, status int, message string) (bool, error) {
 	f.volStatuses = append(f.volStatuses, statusCall{id, expected, status, message})
+	return true, nil
+}
+
+func (f *fakeClusterStore) GetImages() ([]api.Image, error) {
+	f.getImages++
+	return f.images, nil
+}
+
+func (f *fakeClusterStore) UpdateImageStatusIfCode(id string, expected, status int, message string) (bool, error) {
+	f.imgStatuses = append(f.imgStatuses, statusCall{id, expected, status, message})
 	return true, nil
 }
 
@@ -266,6 +279,67 @@ func TestClusterControllerDoesNotChangeVolumesOfASuspectNode(t *testing.T) {
 
 	if len(env.store.volStatuses) != 0 || env.store.getVolumes != 0 {
 		t.Fatalf("a Suspect node must not change volumes: %+v", env.store)
+	}
+}
+
+func imageOn(id, node, role string, status int) api.Image {
+	labels := map[string]interface{}{}
+	if role != "" {
+		labels[db.ImageLabelSyncRole] = role
+	}
+	img := api.Image{
+		Metadata: api.Metadata{Id: id, Name: id, Labels: &labels},
+		Status:   &api.Status{StatusCode: status},
+	}
+	if node != "" {
+		img.Metadata.NodeName = util.StringPtr(node)
+	}
+	return img
+}
+
+func TestClusterControllerMarksOnlyAvailableFollowerImages(t *testing.T) {
+	env := newClusterTestEnv(true)
+	env.store.images = []api.Image{
+		imageOn("follower-available", "node2", "follower", db.IMAGE_AVAILABLE),
+		imageOn("head-available", "node2", "head", db.IMAGE_AVAILABLE),
+		imageOn("no-role-available", "node2", "", db.IMAGE_AVAILABLE),
+		imageOn("follower-waiting", "node2", "follower", db.IMAGE_WAITING),
+		imageOn("follower-creating", "node2", "follower", db.IMAGE_CREATING),
+		imageOn("follower-failed", "node2", "follower", db.IMAGE_CREATION_FAILED),
+		imageOn("follower-deleting", "node2", "follower", db.IMAGE_DELETING),
+		imageOn("follower-deleted", "node2", "follower", db.IMAGE_DELETED),
+		imageOn("other-node", "node3", "follower", db.IMAGE_AVAILABLE),
+		imageOn("unassigned", "", "follower", db.IMAGE_AVAILABLE),
+	}
+
+	env.store.hosts = hostsWithDownNode(env.now, healthHost("node2", 0, statePtr(api.Active)))
+	env.loop()
+	if len(env.store.imgStatuses) != 0 {
+		t.Fatalf("the first confirmation must not change images: %+v", env.store.imgStatuses)
+	}
+
+	env.store.hosts = hostsWithDownNode(env.now.Add(CLUSTER_CONTROLLER_INTERVAL), healthHost("node2", 0, statePtr(api.Suspect)))
+	env.loop()
+
+	if len(env.store.imgStatuses) != 1 {
+		t.Fatalf("updated images = %+v, want only follower-available", env.store.imgStatuses)
+	}
+	s := env.store.imgStatuses[0]
+	if s.id != "follower-available" || s.from != db.IMAGE_AVAILABLE || s.to != db.IMAGE_UNKNOWN || s.msg == "" {
+		t.Fatalf("unexpected update: %+v", s)
+	}
+}
+
+func TestClusterControllerDoesNotChangeImagesOfASuspectNode(t *testing.T) {
+	env := newClusterTestEnv(true)
+	env.store.images = []api.Image{imageOn("follower-available", "node2", "follower", db.IMAGE_AVAILABLE)}
+	node1 := withHeartbeat(healthHost("node1", 0, nil), env.now)
+	stale := env.now.Add(-(marmotd.SuspectHostThreshold + 5*time.Second))
+	env.store.hosts = []api.HostStatus{node1, withHeartbeat(healthHost("node2", 0, statePtr(api.Active)), stale)}
+	env.loop()
+
+	if len(env.store.imgStatuses) != 0 || env.store.getImages != 0 {
+		t.Fatalf("a Suspect node must not change images: %+v", env.store)
 	}
 }
 

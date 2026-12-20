@@ -25,6 +25,8 @@ type clusterStore interface {
 	UpdateServerStatusIfCode(id string, expectedStatus, status int, message string) (bool, error)
 	GetVolumes() ([]api.Volume, error)
 	UpdateVolumeStatusIfCode(id string, expectedStatus, status int, message string) (bool, error)
+	GetImages() ([]api.Image, error)
+	UpdateImageStatusIfCode(id string, expectedStatus, status int, message string) (bool, error)
 }
 
 // clusterController は、スケジューラーのリーダーで動き、ノードの状態を判定して、必要な処置をとる。
@@ -202,6 +204,7 @@ func (c *clusterController) act(v healthVerdict, host api.HostStatus) {
 		c.cordon(v.NodeName, host)
 		c.markServersUnknown(v.NodeName)
 		c.markVolumesUnknown(v.NodeName)
+		c.markImagesUnknown(v.NodeName)
 	case api.Active:
 		c.uncordon(v.NodeName, host)
 	}
@@ -275,6 +278,35 @@ func isServerStatusMarkedUnknown(status int) bool {
 		}
 	}
 	return false
+}
+
+// markImagesUnknown は、Down のノードに割り当てられたフォロワーのイメージの AVAILABLE を、UNKNOWN にする。
+// ヘッドのイメージは、他のノードのフォロワーの同期元になるため、影響を確認するまで、対象外とする。
+// 作成中、同期待ち、削除中などの状態は、そのまま残す。
+func (c *clusterController) markImagesUnknown(node string) {
+	images, err := c.store.GetImages()
+	if err != nil {
+		slog.Error("GetImages() failed", "node", node, "err", err)
+		return
+	}
+	message := fmt.Sprintf("ノード %s と疎通がありません。イメージの実体を確認できません", node)
+	for _, image := range images {
+		if image.Metadata.NodeName == nil || strings.TrimSpace(*image.Metadata.NodeName) != node || image.Status == nil {
+			continue
+		}
+		if image.Status.StatusCode != db.IMAGE_AVAILABLE || !marmotd.IsFollowerImage(image) {
+			continue
+		}
+		applied, err := c.store.UpdateImageStatusIfCode(image.Metadata.Id, db.IMAGE_AVAILABLE, db.IMAGE_UNKNOWN, message)
+		if err != nil {
+			slog.Error("UpdateImageStatusIfCode() failed", "imageId", image.Metadata.Id, "node", node, "err", err)
+			continue
+		}
+		if applied {
+			slog.Warn("割当ノードと疎通がないため、イメージを UNKNOWN にしました",
+				"imageId", image.Metadata.Id, "imageName", image.Metadata.Name, "node", node)
+		}
+	}
 }
 
 // markVolumesUnknown は、Down のノードに割り当てられたボリュームのうち、実体がノードのローカルにある
