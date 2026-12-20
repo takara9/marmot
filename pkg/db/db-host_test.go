@@ -190,3 +190,60 @@ func TestApplyHostUnschedulable(t *testing.T) {
 		})
 	}
 }
+
+func TestApplyHostHealth(t *testing.T) {
+	t0 := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	t1 := t0.Add(10 * time.Second)
+	heartbeat := t0.Add(-5 * time.Second)
+
+	t.Run("a first judgement records the state and its start time", func(t *testing.T) {
+		status := api.HostStatus{LastUpdated: &heartbeat}
+		applyHostHealth(&status, HostHealthUpdate{State: api.Active, LastObservedHeartbeat: &heartbeat, JudgedAt: t0, JudgedBy: "node1"})
+		if status.HealthState == nil || *status.HealthState != api.Active {
+			t.Fatalf("healthState = %v", status.HealthState)
+		}
+		if status.HealthStateSince == nil || !status.HealthStateSince.Equal(t0) {
+			t.Fatalf("healthStateSince = %v, want %v", status.HealthStateSince, t0)
+		}
+		if status.HealthJudgedAt == nil || !status.HealthJudgedAt.Equal(t0) || status.HealthJudgedBy == nil || *status.HealthJudgedBy != "node1" {
+			t.Fatalf("judgement fields = %+v", status)
+		}
+		if status.LastObservedHeartbeat == nil || !status.LastObservedHeartbeat.Equal(heartbeat) {
+			t.Fatalf("lastObservedHeartbeat = %v", status.LastObservedHeartbeat)
+		}
+	})
+
+	t.Run("the same state keeps its start time", func(t *testing.T) {
+		state := api.Down
+		status := api.HostStatus{HealthState: &state, HealthStateSince: &t0}
+		applyHostHealth(&status, HostHealthUpdate{State: api.Down, JudgedAt: t1, JudgedBy: "node1"})
+		if !status.HealthStateSince.Equal(t0) {
+			t.Fatalf("healthStateSince = %v, want %v", status.HealthStateSince, t0)
+		}
+		if !status.HealthJudgedAt.Equal(t1) {
+			t.Fatalf("healthJudgedAt = %v, want %v", status.HealthJudgedAt, t1)
+		}
+	})
+
+	t.Run("a state change moves the start time", func(t *testing.T) {
+		state := api.Down
+		status := api.HostStatus{HealthState: &state, HealthStateSince: &t0}
+		applyHostHealth(&status, HostHealthUpdate{State: api.Active, JudgedAt: t1, JudgedBy: "node1"})
+		if *status.HealthState != api.Active || !status.HealthStateSince.Equal(t1) {
+			t.Fatalf("status = %+v", status)
+		}
+	})
+
+	t.Run("the node heartbeat and the cordon are not touched", func(t *testing.T) {
+		unschedulable := true
+		by := api.Operator
+		status := api.HostStatus{LastUpdated: &heartbeat, Unschedulable: &unschedulable, UnschedulableBy: &by}
+		applyHostHealth(&status, HostHealthUpdate{State: api.Suspect, JudgedAt: t1, JudgedBy: "node1"})
+		if !status.LastUpdated.Equal(heartbeat) {
+			t.Fatalf("lastUpdated = %v, want %v", status.LastUpdated, heartbeat)
+		}
+		if !*status.Unschedulable || *status.UnschedulableBy != api.Operator {
+			t.Fatalf("cordon fields changed: %+v", status)
+		}
+	})
+}
