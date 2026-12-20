@@ -266,6 +266,35 @@ var _ = Describe("Image", Ordered, func() {
 					ids[i] = img.Metadata.Id
 				}
 			})
+
+			It("UpdateImageStatusIfCode は、期待する状態のときだけ更新する", func() {
+				localDB, err := db.NewDatabase(url)
+				Expect(err).NotTo(HaveOccurred())
+				defer func() {
+					Expect(localDB.Close()).NotTo(HaveOccurred())
+				}()
+
+				createdID, err := localDB.MakeImageEntryFromURLWithNode("test-image-ifcode", "http://hmc/ifcode.qcow2", "hv-test-02")
+				Expect(err).NotTo(HaveOccurred())
+				Expect(localDB.UpdateImageStatus(createdID, db.IMAGE_AVAILABLE)).NotTo(HaveOccurred())
+
+				applied, err := localDB.UpdateImageStatusIfCode(createdID, db.IMAGE_AVAILABLE, db.IMAGE_UNKNOWN, "no contact")
+				Expect(err).NotTo(HaveOccurred())
+				Expect(applied).To(BeTrue())
+				got, err := localDB.GetImage(createdID)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(got.Status.StatusCode).To(Equal(db.IMAGE_UNKNOWN))
+				Expect(*got.Status.Status).To(Equal("UNKNOWN"))
+				Expect(*got.Status.Message).To(Equal("no contact"))
+
+				applied, err = localDB.UpdateImageStatusIfCode(createdID, db.IMAGE_AVAILABLE, db.IMAGE_DELETED, "must not apply")
+				Expect(err).NotTo(HaveOccurred())
+				Expect(applied).To(BeFalse())
+				got, err = localDB.GetImage(createdID)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(got.Status.StatusCode).To(Equal(db.IMAGE_UNKNOWN))
+				Expect(*got.Status.Message).To(Equal("no contact"))
+			})
 		})
 	})
 })

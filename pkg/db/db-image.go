@@ -21,6 +21,7 @@ const (
 	IMAGE_DELETING        = 4 // 削除中
 	IMAGE_DELETED         = 5 // 削除済み
 	IMAGE_WAITING         = 6 // ヘッドノードの作成完了待ち
+	IMAGE_UNKNOWN         = 7 // 割当ノードと疎通がなく、実体を確認できない
 
 	// Image label keys for distributed sync
 	ImageLabelSyncRole     = "syncRole"
@@ -38,6 +39,7 @@ var ImageStatus = map[int]string{
 	4: "DELETING",
 	5: "DELETED",
 	6: "WAITING",
+	7: "UNKNOWN",
 }
 
 // ==================== Image Label Helpers ====================
@@ -650,6 +652,56 @@ func (d *Database) updateImageStatusMessage(id string, status int, message strin
 	rec.Status.LastUpdateTimeStamp = util.TimePtr(time.Now())
 
 	return d.PutJSONCAS(key, resp.Kvs[0].ModRevision, rec)
+}
+
+// UpdateImageStatusIfCode は、更新時に読み直したイメージの状態コードが expectedStatus と一致する場合だけ、
+// 状態とメッセージを更新する。一致しなければ更新せず false を返す。
+// 確認と更新を同じロックの中で行うため、運用者の操作など、別の更新を上書きしない。
+func (d *Database) UpdateImageStatusIfCode(id string, expectedStatus, status int, message string) (bool, error) {
+	for {
+		applied, err := d.updateImageStatusIfCode(id, expectedStatus, status, message)
+		if err == ErrUpdateConflict {
+			slog.Warn("UpdateImageStatusIfCode() retrying due to update conflict", "imageId", id)
+			continue
+		}
+		if err != nil {
+			slog.Error("UpdateImageStatusIfCode() failed", "err", err, "imageId", id)
+			return false, err
+		}
+		return applied, nil
+	}
+}
+
+func (d *Database) updateImageStatusIfCode(id string, expectedStatus, status int, message string) (bool, error) {
+	lockKey := "/lock/image/" + id
+	mutex, err := d.LockKey(lockKey)
+	if err != nil {
+		return false, err
+	}
+	defer d.UnlockKey(mutex)
+
+	var rec api.Image
+	key := ImagePrefix + "/" + id
+	resp, err := d.GetJSON(key, &rec)
+	if err != nil {
+		return false, err
+	}
+	if rec.Status == nil || rec.Status.StatusCode != expectedStatus {
+		return false, nil
+	}
+
+	rec.Status.StatusCode = status
+	rec.Status.Status = util.StringPtr(ImageStatus[status])
+	rec.Status.Message = nil
+	if trimmed := strings.TrimSpace(message); trimmed != "" {
+		rec.Status.Message = util.StringPtr(trimmed)
+	}
+	rec.Status.LastUpdateTimeStamp = util.TimePtr(time.Now())
+
+	if err := d.PutJSONCAS(key, resp.Kvs[0].ModRevision, rec); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // イメージのオブジェクトを部分更新

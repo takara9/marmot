@@ -352,6 +352,10 @@ func (m *Marmot) UpdateImageManage(id string, image api.Image) error {
 	return m.Db.UpdateImage(id, image)
 }
 
+// ErrImageBackingStoreMissing は、イメージの実体（qcow2 ファイル、論理ボリューム）が存在しないことを表す。
+// 存在を確認できない他の失敗（権限の不足など）と区別するために使う。
+var ErrImageBackingStoreMissing = errors.New("missing image backing store")
+
 func CheckImageBackingStore(image api.Image) error {
 	missing := make([]string, 0, 2)
 
@@ -376,7 +380,7 @@ func CheckImageBackingStore(image api.Image) error {
 	}
 
 	if len(missing) > 0 {
-		return fmt.Errorf("missing image backing store: %s", strings.Join(missing, ", "))
+		return fmt.Errorf("%w: %s", ErrImageBackingStoreMissing, strings.Join(missing, ", "))
 	}
 
 	return nil
