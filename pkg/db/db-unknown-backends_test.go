@@ -86,5 +86,44 @@ var _ = Describe("UnknownBackends", Ordered, func() {
 			Expect(got.Status.StatusCode).To(Equal(db.GATEWAY_ACTIVE))
 			Expect(got.Status.Message).To(BeNil())
 		})
+
+		It("UpdateGatewayUnless と SetDeleteTimestampGatewayUnless は、拒否された場合に更新しない", func() {
+			rejectUnknown := func(g api.Gateway) (bool, error) {
+				return g.Status != nil && g.Status.StatusCode == db.GATEWAY_UNKNOWN, nil
+			}
+			patch := api.Gateway{Spec: api.GatewaySpec{ServerPorts: []string{"22", "443"}}}
+
+			By("UNKNOWN のときは、更新も削除の受け付けも拒否する")
+			applied, err := v.UpdateGatewayStatusIfCode(id, db.GATEWAY_ACTIVE, db.GATEWAY_UNKNOWN, "no contact")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(applied).To(BeTrue())
+			applied, err = v.UpdateGatewayUnless(id, patch, rejectUnknown)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(applied).To(BeFalse())
+			applied, err = v.SetDeleteTimestampGatewayUnless(id, rejectUnknown)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(applied).To(BeFalse())
+			got, err := v.GetGatewayById(id)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(got.Spec.ServerPorts).To(Equal([]string{"22"}))
+			Expect(got.Status.StatusCode).To(Equal(db.GATEWAY_UNKNOWN))
+			Expect(got.Status.DeletionTimeStamp).To(BeNil())
+
+			By("UNKNOWN 以外のときは、更新して、削除を受け付ける（DELETING になる）")
+			applied, err = v.UpdateGatewayStatusIfCode(id, db.GATEWAY_UNKNOWN, db.GATEWAY_ACTIVE, "")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(applied).To(BeTrue())
+			applied, err = v.UpdateGatewayUnless(id, patch, rejectUnknown)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(applied).To(BeTrue())
+			applied, err = v.SetDeleteTimestampGatewayUnless(id, rejectUnknown)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(applied).To(BeTrue())
+			got, err = v.GetGatewayById(id)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(got.Spec.ServerPorts).To(Equal([]string{"22", "443"}))
+			Expect(got.Status.StatusCode).To(Equal(db.GATEWAY_DELETING))
+			Expect(got.Status.DeletionTimeStamp).NotTo(BeNil())
+		})
 	})
 })

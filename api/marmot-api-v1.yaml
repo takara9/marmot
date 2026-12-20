@@ -1202,6 +1202,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Success"
+        "409":
+          description: The gateway status is UNKNOWN because its owner node or its backend server is unreachable. The request is rejected until it recovers.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         default:
           description: unexpected error
           content:
@@ -1227,6 +1233,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Success"
+        "409":
+          description: The gateway status is UNKNOWN because its owner node or its backend server is unreachable. Deletion is rejected until it recovers, unless the owner node has been removed from the cluster.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         default:
           description: unexpected error
           content:
