@@ -339,8 +339,12 @@ func (c *serverController) serverControllerLoop() {
 		case db.SERVER_ERROR:
 			slog.Debug("エラー状態のサーバー検出", "SERVER", api.ServerID(spec))
 		case db.SERVER_UNKNOWN:
-			// 割当ノードと疎通がなく、実際の状態を確認できない。運用者の対応に委ね、何もしない
+			// 割当ノードと疎通がなく、実際の状態を確認できない状態。クラスタコントローラーは何もしない。
+			// このノードが Active に戻った後に、libvirt の実状態に合わせて戻す
 			slog.Debug("状態不明のサーバー検出", "SERVER", api.ServerID(spec))
+			if err := c.marmot.ReconcileUnknownServerManage(api.ServerID(spec)); err != nil {
+				slog.Error("ReconcileUnknownServerManage()", "serverId", api.ServerID(spec), "err", err)
+			}
 		case db.SERVER_DELETING:
 			slog.Debug("削除中のサーバー検出", "SERVER", api.ServerID(spec))
 
