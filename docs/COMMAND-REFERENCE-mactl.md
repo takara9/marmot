@@ -106,6 +106,10 @@ API キー:
 - mactl cluster
   - CLUSTER-ID（`ID:`）とクラスタメンバーを表示
   - `LEADER` 列にスケジューラーリーダーのノードを `*` で表示（etcd の選挙で選ばれたノード）
+  - `STATE` 列にノードの判定結果（`ACTIVE` / `SUSPECT` / `DOWN`）を表示。クラスタコントローラー（スケジューラーリーダーで動作）が、ハートビートの新しさから判定する。`SUSPECT` は30秒、`DOWN` は90秒を超えて更新がない場合。未判定の場合、または最終判定時刻（`JUDGED`）が30秒より古い場合（クラスタコントローラーが動いていない可能性がある）は `N/A`。`-o json` / `-o yaml` の `healthState` は、`Active` / `Suspect` / `Down`
+  - `CORDON` 列に、新規サーバーの配置対象から外れているノードの設定者を表示。`controller` はクラスタコントローラーによる自動 cordon（ノードの復帰時に自動で解除）、`operator` は `maadm cluster leave` などの運用者の操作。配置対象のノードは `-`、設定者が不明な場合は `N/A`
+  - `JUDGED` 列に、最後に判定してからの経過時間を表示。未判定の場合は `N/A`
+  - `Down` のノードに割り当てられたサーバー（RUNNING / STARTING / STOPPING）は `UNKNOWN` になる。VM は動作を続けている可能性があり、別ノードでの起動は二重起動（Split Brain）の危険がある。`UNKNOWN` のサーバーの起動・停止・削除は、API が HTTP 409 で拒否する（割当ノードがクラスタから取り除かれている場合の削除を除く）。ノードの復帰後は、自動で実際の状態に戻る
   - クラスタが有効でない場合（`maadm cluster init` 未実行）はエラー
   - `-o json` / `-o yaml` 指定時は、メンバーの一覧だけを出力
   - クラスタの構成は `maadm cluster init` / `join` / `leave` で行う（[HOWTO-install-marmot-cluster.md](HOWTO-install-marmot-cluster.md) を参照）
