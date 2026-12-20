@@ -300,3 +300,33 @@ func TestShouldWriteHealth(t *testing.T) {
 		})
 	}
 }
+
+func TestJudgeAfterClockJumpUsesMonotonicObservation(t *testing.T) {
+	j := newClusterHealthJudge()
+	hb := healthTestNow
+	mk := func() []api.HostStatus {
+		n := "node2"
+		h := hb
+		return []api.HostStatus{{NodeName: &n, LastUpdated: &h}}
+	}
+	j.Judge("node1", mk(), healthTestNow, 0)
+	now := healthTestNow.Add(time.Hour)
+	if j.Judge("node1", mk(), now, 5*time.Second).SkipReason != healthSkipClockJump {
+		t.Fatal("jump")
+	}
+	for i := 0; i < 10; i++ {
+		now = now.Add(5 * time.Second)
+		hb = hb.Add(5 * time.Second)
+		g := j.Judge("node1", mk(), now, 5*time.Second)
+		if g.SkipReason != "" || g.Verdicts[0].State != api.Active {
+			t.Fatalf("%d %+v", i, g)
+		}
+	}
+	for i := 0; i < 40; i++ {
+		now = now.Add(5 * time.Second)
+		g := j.Judge("node1", mk(), now, 5*time.Second)
+		if i == 39 && g.Verdicts[0].State != api.Down {
+			t.Fatalf("expected down %+v", g)
+		}
+	}
+}

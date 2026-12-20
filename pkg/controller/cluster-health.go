@@ -38,6 +38,10 @@ type nodeHealthMemory struct {
 	downStreak    int
 	freshStreak   int
 	lastHeartbeat time.Time
+	// observedHB と observedAt は、単調時計での観測用。ハートビートが更新されたのを観測した時点を記録する。
+	observedHB time.Time
+	observedAt time.Duration
+	observed   bool
 }
 
 // healthVerdict は、1ノードの判定結果。
@@ -63,6 +67,11 @@ type healthJudgement struct {
 type clusterHealthJudge struct {
 	nodes   map[string]*nodeHealthMemory
 	lastNow time.Time
+	// mono は、判定ループの実経過時間（単調時計）の累計。
+	mono time.Duration
+	// monoMode は、時刻の飛びを検出した後に true になる。壁時計と他ノードの時計が整合しているとは限らないため、
+	// ハートビートの経過時間を、更新を観測してからの単調時計の経過で判定する。
+	monoMode bool
 }
 
 func newClusterHealthJudge() *clusterHealthJudge {
@@ -76,6 +85,23 @@ func (j *clusterHealthJudge) memory(name string) *nodeHealthMemory {
 		j.nodes[name] = m
 	}
 	return m
+}
+
+// nodeAge は、ハートビートの経過時間を返す。時刻の飛びを検出した後は、壁時計ではなく、
+// ハートビートの更新を観測してからの単調時計の経過時間を返す。
+func (j *clusterHealthJudge) nodeAge(m *nodeHealthMemory, h api.HostStatus, now time.Time) time.Duration {
+	if !j.monoMode {
+		return heartbeatAge(now, h)
+	}
+	if h.LastUpdated == nil {
+		return time.Duration(1<<63 - 1)
+	}
+	if !m.observed || !h.LastUpdated.Equal(m.observedHB) {
+		m.observed = true
+		m.observedHB = *h.LastUpdated
+		m.observedAt = j.mono
+	}
+	return j.mono - m.observedAt
 }
 
 func (j *clusterHealthJudge) resetStreaks() {
@@ -99,6 +125,7 @@ func heartbeatAge(now time.Time, h api.HostStatus) time.Duration {
 func (j *clusterHealthJudge) Judge(self string, hosts []api.HostStatus, now time.Time, monoSinceLast time.Duration) healthJudgement {
 	self = strings.TrimSpace(self)
 
+	j.mono += monoSinceLast
 	if !j.lastNow.IsZero() {
 		drift := now.Sub(j.lastNow) - monoSinceLast
 		if drift < 0 {
@@ -106,7 +133,8 @@ func (j *clusterHealthJudge) Judge(self string, hosts []api.HostStatus, now time
 		}
 		if drift > clusterHealthClockJumpTolerance {
 			j.lastNow = now
-			j.resetStreaks()
+			j.monoMode = true
+			j.nodes = make(map[string]*nodeHealthMemory)
 			return healthJudgement{SkipReason: healthSkipClockJump}
 		}
 	}
@@ -133,7 +161,7 @@ func (j *clusterHealthJudge) Judge(self string, hosts []api.HostStatus, now time
 	}
 
 	for _, h := range others {
-		if h.LastUpdated != nil && h.LastUpdated.Sub(now) > clusterHealthClockFutureTolerance {
+		if !j.monoMode && h.LastUpdated != nil && h.LastUpdated.Sub(now) > clusterHealthClockFutureTolerance {
 			j.resetStreaks()
 			return healthJudgement{SkipReason: healthSkipClockSkew}
 		}
@@ -142,7 +170,7 @@ func (j *clusterHealthJudge) Judge(self string, hosts []api.HostStatus, now time
 	if len(others) >= clusterHealthMinOthersForAllStale {
 		allStale := true
 		for _, h := range others {
-			if heartbeatAge(now, h) <= marmotd.DownHostThreshold {
+			if j.nodeAge(j.memory(strings.TrimSpace(*h.NodeName)), h, now) <= marmotd.DownHostThreshold {
 				allStale = false
 				break
 			}
@@ -181,7 +209,7 @@ func (j *clusterHealthJudge) Judge(self string, hosts []api.HostStatus, now time
 //	Down → Active           : 新しいハートビートを、連続して2回確認（Suspect は経由しない）
 func (j *clusterHealthJudge) judgeNode(name string, h api.HostStatus, now time.Time) api.HostStatusHealthState {
 	m := j.memory(name)
-	age := heartbeatAge(now, h)
+	age := j.nodeAge(m, h, now)
 
 	if age > marmotd.DownHostThreshold {
 		m.downStreak++
