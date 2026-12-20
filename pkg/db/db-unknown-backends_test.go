@@ -126,4 +126,48 @@ var _ = Describe("UnknownBackends", Ordered, func() {
 			Expect(got.Status.DeletionTimeStamp).NotTo(BeNil())
 		})
 	})
+
+	Describe("VPN ゲートウェイ", func() {
+		var id string
+
+		It("VPN ゲートウェイの作成", func() {
+			created, err := v.CreateVpnGateway(api.VpnGateway{
+				Metadata: api.Metadata{Name: "vpn-unknown", NodeName: util.StringPtr("node2")},
+				Spec: api.VpnGatewaySpec{
+					BindPublicIpAddress:    "192.0.2.20",
+					InternalVirtualNetwork: "net-vpn",
+				},
+			})
+			Expect(err).NotTo(HaveOccurred())
+			id = api.VpnGatewayID(created)
+			Expect(v.UpdateVpnGatewayStatusWithMessage(id, db.VPN_GATEWAY_ACTIVE, "")).NotTo(HaveOccurred())
+		})
+
+		It("UpdateVpnGatewayStatusIfCode は、期待する状態のときだけ更新する", func() {
+			applied, err := v.UpdateVpnGatewayStatusIfCode(id, db.VPN_GATEWAY_ACTIVE, db.VPN_GATEWAY_UNKNOWN, "no contact")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(applied).To(BeTrue())
+			got, err := v.GetVpnGatewayById(id)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(got.Status.StatusCode).To(Equal(db.VPN_GATEWAY_UNKNOWN))
+			Expect(*got.Status.Status).To(Equal("UNKNOWN"))
+			Expect(*got.Status.Message).To(Equal("no contact"))
+
+			applied, err = v.UpdateVpnGatewayStatusIfCode(id, db.VPN_GATEWAY_ACTIVE, db.VPN_GATEWAY_FAILED, "must not apply")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(applied).To(BeFalse())
+			got, err = v.GetVpnGatewayById(id)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(got.Status.StatusCode).To(Equal(db.VPN_GATEWAY_UNKNOWN))
+
+			By("ACTIVE に戻すと、メッセージが消える")
+			applied, err = v.UpdateVpnGatewayStatusIfCode(id, db.VPN_GATEWAY_UNKNOWN, db.VPN_GATEWAY_ACTIVE, "")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(applied).To(BeTrue())
+			got, err = v.GetVpnGatewayById(id)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(got.Status.StatusCode).To(Equal(db.VPN_GATEWAY_ACTIVE))
+			Expect(got.Status.Message).To(BeNil())
+		})
+	})
 })

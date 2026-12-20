@@ -19,6 +19,7 @@ const (
 	VPN_GATEWAY_DELETING     = 3
 	VPN_GATEWAY_PROVISIONING = 4
 	VPN_GATEWAY_CONFIGURING  = 5
+	VPN_GATEWAY_UNKNOWN      = 6 // 所有ノード、またはバックエンドのサーバーと疎通がなく、状態を確認できない
 
 	VpnGatewayLabelManagedServerID  = "vpnGatewayServerId"
 	VpnGatewayLabelManagedBy        = "managedBy"
@@ -38,6 +39,7 @@ var VpnGatewayStatus = map[int]string{
 	3: "DELETING",
 	4: "PROVISIONING",
 	5: "CONFIGURING",
+	6: "UNKNOWN",
 }
 
 func SetVpnGatewayManagedServerID(labels map[string]interface{}, serverID string) {
@@ -283,6 +285,56 @@ func (d *Database) SetDeleteTimestampVpnGateway(id string) error {
 		}
 		return err
 	}
+}
+
+// UpdateVpnGatewayStatusIfCode は、更新時に読み直した VPN ゲートウェイの状態コードが expectedStatus と一致する
+// 場合だけ、状態とメッセージを更新する。一致しなければ更新せず false を返す。
+// 確認と更新を同じロックの中で行うため、運用者の操作や、他の更新を上書きしない。
+func (d *Database) UpdateVpnGatewayStatusIfCode(id string, expectedStatus, status int, message string) (bool, error) {
+	for {
+		applied, err := d.updateVpnGatewayStatusIfCode(id, expectedStatus, status, message)
+		if err == ErrUpdateConflict {
+			slog.Warn("UpdateVpnGatewayStatusIfCode() retrying due to update conflict", "vpnGatewayId", id)
+			continue
+		} else if err != nil {
+			slog.Error("UpdateVpnGatewayStatusIfCode() failed", "err", err, "vpnGatewayId", id)
+			return false, err
+		}
+		return applied, nil
+	}
+}
+
+func (d *Database) updateVpnGatewayStatusIfCode(id string, expectedStatus, status int, message string) (bool, error) {
+	lockKey := "/lock/vpn-gateway/" + id
+	mutex, err := d.LockKey(lockKey)
+	if err != nil {
+		return false, err
+	}
+	defer d.UnlockKey(mutex)
+
+	var rec api.VpnGateway
+	key := VpnGatewayPrefix + "/" + id
+	resp, err := d.GetJSON(key, &rec)
+	if err != nil {
+		return false, err
+	}
+	if rec.Status == nil || rec.Status.StatusCode != expectedStatus {
+		return false, nil
+	}
+
+	rec.Status.StatusCode = status
+	rec.Status.Status = util.StringPtr(VpnGatewayStatus[status])
+	rec.Status.LastUpdateTimeStamp = util.TimePtr(time.Now())
+	rec.Status.Message = nil
+	if trimmed := strings.TrimSpace(message); trimmed != "" {
+		rec.Status.Message = util.StringPtr(trimmed)
+	}
+
+	api.SetVpnGatewayID(&rec, id)
+	if err := d.PutJSONCAS(key, resp.Kvs[0].ModRevision, &rec); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (d *Database) UpdateVpnGatewayStatusWithMessage(id string, status int, message string) error {
