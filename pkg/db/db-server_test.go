@@ -123,6 +123,10 @@ var _ = Describe("Servers", Ordered, func() {
 				})
 				Expect(err).NotTo(HaveOccurred())
 				targetID := api.ServerID(created)
+				// 後続の仕様が、サーバーの件数を確認するため、作成したサーバーを、この仕様の終了時に削除する
+				DeferCleanup(func() {
+					Expect(localDB.DeleteServerById(targetID)).NotTo(HaveOccurred())
+				})
 
 				By("UNKNOWN 以外では、状態を更新する")
 				Expect(localDB.UpdateServerStatus(targetID, db.SERVER_RUNNING, "")).NotTo(HaveOccurred())
