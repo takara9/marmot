@@ -104,6 +104,10 @@ func applyHostUnschedulable(status *api.HostStatus, unschedulable bool, by api.H
 	if unschedulable && alreadyUnschedulable && by == api.Controller {
 		return false
 	}
+	if !unschedulable && by == api.Controller &&
+		(status.UnschedulableBy == nil || *status.UnschedulableBy != api.Controller) {
+		return false
+	}
 	status.Unschedulable = &unschedulable
 	if unschedulable {
 		status.UnschedulableBy = &by
