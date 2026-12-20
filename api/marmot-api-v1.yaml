@@ -1707,6 +1707,12 @@ paths:
         responses:
           "200":
             description: Updated the Image
+          "409":
+            description: The image status is UNKNOWN because the assigned node is unreachable. The request is rejected until the node recovers.
+            content:
+              application/json:
+                schema:
+                  $ref: "#/components/schemas/Error"
           default:
             description: unexpected error
             content:
@@ -1728,6 +1734,12 @@ paths:
         responses:
           "200":
             description: Deleted the Image
+          "409":
+            description: An image with the same name has the status UNKNOWN because its assigned node is unreachable. Deletion of all images with that name is rejected until the node recovers, unless the assigned node has been removed from the cluster.
+            content:
+              application/json:
+                schema:
+                  $ref: "#/components/schemas/Error"
           default:
             description: unexpected error
             content:

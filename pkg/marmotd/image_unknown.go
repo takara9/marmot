@@ -2,7 +2,9 @@ package marmotd
 
 import (
 	"errors"
+	"fmt"
 	"log/slog"
+	"strings"
 
 	"github.com/takara9/marmot/api"
 	"github.com/takara9/marmot/pkg/db"
@@ -36,6 +38,32 @@ func judgeUnknownImageRecovery(image api.Image, check func(api.Image) error) (*i
 	default:
 		return nil, err
 	}
+}
+
+// shouldRejectUnknownImageOp は、UNKNOWN のイメージへの操作（更新、削除）を拒否するかを返す。
+// allowWhenNodeRemoved が true の場合は、割当ノードがクラスタから取り除かれている（maadm cluster prune-node の実行後）と、
+// ノードが復帰しないため、拒否しない（削除に使う）。割当ノードが未設定の場合も、拒否しない。
+func shouldRejectUnknownImageOp(image api.Image, allowWhenNodeRemoved bool, hostExists func(nodeName string) (bool, error)) (bool, error) {
+	if image.Status == nil || image.Status.StatusCode != db.IMAGE_UNKNOWN {
+		return false, nil
+	}
+	if image.Metadata.NodeName == nil || strings.TrimSpace(*image.Metadata.NodeName) == "" {
+		return false, nil
+	}
+	if !allowWhenNodeRemoved {
+		return true, nil
+	}
+	return hostExists(strings.TrimSpace(*image.Metadata.NodeName))
+}
+
+// imageUnknownMessage は、UNKNOWN のイメージへの操作を拒否するときのメッセージを返す。
+func imageUnknownMessage(image api.Image, operation string) string {
+	node := "(不明)"
+	if image.Metadata.NodeName != nil && strings.TrimSpace(*image.Metadata.NodeName) != "" {
+		node = strings.TrimSpace(*image.Metadata.NodeName)
+	}
+	return fmt.Sprintf("イメージ %s（ID %s）は UNKNOWN 状態のため、%sを拒否しました。割当ノード %s と疎通がなく、イメージの実体を確認できません。ノードの復帰を待ってください",
+		image.Metadata.Name, image.Metadata.Id, operation, node)
 }
 
 // ReconcileUnknownImageManage は、自ノードに割り当てられた UNKNOWN のイメージを、実体の有無に合わせて戻す。

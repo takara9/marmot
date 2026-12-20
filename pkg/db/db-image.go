@@ -704,6 +704,82 @@ func (d *Database) updateImageStatusIfCode(id string, expectedStatus, status int
 	return true, nil
 }
 
+// UpdateImageUnless は、ロックの中で読み直したイメージを reject に渡し、true が返った場合は更新せず
+// false を返す。それ以外は、spec を適用して true を返す。
+// 拒否の判定と更新を同じロックの中で行うため、判定の後に状態が変わっても、拒否すべき状態の
+// イメージを更新しない。
+func (d *Database) UpdateImageUnless(id string, spec api.Image, reject func(api.Image) (bool, error)) (bool, error) {
+	for {
+		applied, err := d.updateImageUnless(id, reject, func(rec *api.Image) {
+			rec.Metadata.Id = id
+			util.PatchStruct(rec, spec)
+		})
+		if err == ErrUpdateConflict {
+			slog.Warn("UpdateImageUnless() retrying due to update conflict", "imageId", id)
+			continue
+		} else if err != nil {
+			slog.Error("UpdateImageUnless() failed", "err", err, "imageId", id)
+			return false, err
+		}
+		return applied, nil
+	}
+}
+
+// SetDeleteTimestampImageUnless は、ロックの中で読み直したイメージを reject に渡し、true が返った場合は
+// 削除予定日時をセットせず false を返す。それ以外は、削除予定日時をセットして true を返す。
+func (d *Database) SetDeleteTimestampImageUnless(id string, reject func(api.Image) (bool, error)) (bool, error) {
+	for {
+		applied, err := d.updateImageUnless(id, reject, func(rec *api.Image) {
+			if rec.Status == nil {
+				rec.Status = &api.Status{}
+			}
+			rec.Status.DeletionTimeStamp = util.TimePtr(time.Now())
+			rec.Status.LastUpdateTimeStamp = util.TimePtr(time.Now())
+		})
+		if err == ErrUpdateConflict {
+			slog.Warn("SetDeleteTimestampImageUnless() retrying due to update conflict", "imageId", id)
+			continue
+		} else if err != nil {
+			slog.Error("SetDeleteTimestampImageUnless() failed", "err", err, "imageId", id)
+			return false, err
+		}
+		return applied, nil
+	}
+}
+
+func (d *Database) updateImageUnless(id string, reject func(api.Image) (bool, error), apply func(*api.Image)) (bool, error) {
+	lockKey := "/lock/image/" + id
+	mutex, err := d.LockKey(lockKey)
+	if err != nil {
+		slog.Error("failed to lock", "err", err, "lockKey", lockKey)
+		return false, err
+	}
+	defer d.UnlockKey(mutex)
+
+	var rec api.Image
+	key := ImagePrefix + "/" + id
+	resp, err := d.GetJSON(key, &rec)
+	if err != nil {
+		slog.Error("GetJSON() failed", "err", err, "key", key)
+		return false, err
+	}
+
+	rejected, err := reject(rec)
+	if err != nil {
+		return false, err
+	}
+	if rejected {
+		return false, nil
+	}
+
+	apply(&rec)
+	if err := d.PutJSONCAS(key, resp.Kvs[0].ModRevision, &rec); err != nil {
+		slog.Error("PutJSONCAS() failed", "err", err, "key", key, "expected", resp.Kvs[0].ModRevision)
+		return false, err
+	}
+	return true, nil
+}
+
 // イメージのオブジェクトを部分更新
 func (d *Database) UpdateImage(id string, spec api.Image) error {
 	for {
