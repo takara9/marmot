@@ -641,6 +641,12 @@ paths:
       responses:
         "200":
           description: Updated the Volume
+        "409":
+          description: The volume status is UNKNOWN because the assigned node is unreachable. The request is rejected until the node recovers.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         default:
           description: unexpected error
           content:
@@ -662,6 +668,12 @@ paths:
       responses:
         "200":
           description: Deleted the Volume
+        "409":
+          description: The volume status is UNKNOWN because the assigned node is unreachable. Deletion is rejected until the node recovers, unless the assigned node has been removed from the cluster.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         default:
           description: unexpected error
           content:

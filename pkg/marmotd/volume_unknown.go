@@ -2,6 +2,7 @@ package marmotd
 
 import (
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 
@@ -42,6 +43,32 @@ func judgeUnknownVolumeRecovery(vol api.Volume, check func(api.Volume) error) (*
 	default:
 		return nil, err
 	}
+}
+
+// shouldRejectUnknownVolumeOp は、UNKNOWN のボリュームへの操作（更新、削除）を拒否するかを返す。
+// allowWhenNodeRemoved が true の場合は、割当ノードがクラスタから取り除かれている（maadm cluster prune-node の実行後）と、
+// ノードが復帰しないため、拒否しない（削除に使う）。割当ノードが未設定の場合も、拒否しない。
+func shouldRejectUnknownVolumeOp(vol api.Volume, allowWhenNodeRemoved bool, hostExists func(nodeName string) (bool, error)) (bool, error) {
+	if vol.Status == nil || vol.Status.StatusCode != db.VOLUME_UNKNOWN {
+		return false, nil
+	}
+	if vol.Metadata.NodeName == nil || strings.TrimSpace(*vol.Metadata.NodeName) == "" {
+		return false, nil
+	}
+	if !allowWhenNodeRemoved {
+		return true, nil
+	}
+	return hostExists(strings.TrimSpace(*vol.Metadata.NodeName))
+}
+
+// volumeUnknownMessage は、UNKNOWN のボリュームへの操作を拒否するときのメッセージを返す。
+func volumeUnknownMessage(vol api.Volume, operation string) string {
+	node := "(不明)"
+	if vol.Metadata.NodeName != nil && strings.TrimSpace(*vol.Metadata.NodeName) != "" {
+		node = strings.TrimSpace(*vol.Metadata.NodeName)
+	}
+	return fmt.Sprintf("ボリューム %s は UNKNOWN 状態のため、%sを拒否しました。割当ノード %s と疎通がなく、ボリュームの実体を確認できません。ノードの復帰を待ってください",
+		vol.Metadata.Name, operation, node)
 }
 
 // ReconcileUnknownVolumeManage は、自ノードに割り当てられた UNKNOWN のボリュームを、実体の有無に合わせて戻す。

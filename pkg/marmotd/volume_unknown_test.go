@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/takara9/marmot/api"
@@ -69,6 +70,60 @@ func TestJudgeUnknownVolumeRecovery(t *testing.T) {
 				t.Fatalf("recovery = %+v, want status %d with a message", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestShouldRejectUnknownVolumeOp(t *testing.T) {
+	hostExists := func(exists bool, err error) func(string) (bool, error) {
+		return func(string) (bool, error) { return exists, err }
+	}
+	volume := func(status int, node *string) api.Volume {
+		return api.Volume{
+			Metadata: api.Metadata{Name: "vol1", NodeName: node},
+			Status:   &api.Status{StatusCode: status},
+		}
+	}
+	node := util.StringPtr("node2")
+
+	tests := []struct {
+		name                 string
+		vol                  api.Volume
+		allowWhenNodeRemoved bool
+		hostExists           func(string) (bool, error)
+		want                 bool
+		wantErr              bool
+	}{
+		{"update is rejected for UNKNOWN", volume(db.VOLUME_UNKNOWN, node), false, hostExists(false, nil), true, false},
+		{"delete is rejected while the node is in the cluster", volume(db.VOLUME_UNKNOWN, node), true, hostExists(true, nil), true, false},
+		{"delete is allowed after the node was pruned", volume(db.VOLUME_UNKNOWN, node), true, hostExists(false, nil), false, false},
+		{"no node is assigned", volume(db.VOLUME_UNKNOWN, nil), false, hostExists(true, nil), false, false},
+		{"other statuses are allowed", volume(db.VOLUME_AVAILABLE, node), true, hostExists(true, nil), false, false},
+		{"a volume without status is allowed", api.Volume{Metadata: api.Metadata{NodeName: node}}, true, hostExists(true, nil), false, false},
+		{"a lookup failure is reported", volume(db.VOLUME_UNKNOWN, node), true, hostExists(false, errors.New("etcd down")), false, true},
+	}
+	for _, tc := range tests {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := shouldRejectUnknownVolumeOp(tc.vol, tc.allowWhenNodeRemoved, tc.hostExists)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("error = %v, wantErr %v", err, tc.wantErr)
+			}
+			if got != tc.want {
+				t.Fatalf("reject = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestVolumeUnknownMessage(t *testing.T) {
+	msg := volumeUnknownMessage(api.Volume{Metadata: api.Metadata{Name: "vol1", NodeName: util.StringPtr("node2")}}, "削除")
+	for _, want := range []string{"vol1", "node2", "削除", "UNKNOWN"} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("message %q does not contain %q", msg, want)
+		}
+	}
+	if msg := volumeUnknownMessage(api.Volume{Metadata: api.Metadata{Name: "vol2"}}, "更新"); !strings.Contains(msg, "(不明)") {
+		t.Fatalf("message %q does not show an unknown node", msg)
 	}
 }
 
