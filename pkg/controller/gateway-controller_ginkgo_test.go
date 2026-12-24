@@ -63,6 +63,18 @@ var _ = Describe("InternetGateway コントローラー", func() {
 	}
 
 	Describe("buildGatewayServerSpec", func() {
+		It("リソースの nodeName を VM にコピーせず、スケジューラーに配置を任せる", func() {
+			server, err := ctrl.buildGatewayServerSpec(api.Gateway{
+				Metadata: api.Metadata{Name: "gw", NodeName: util.StringPtr("hvc")},
+				Spec: api.GatewaySpec{
+					BindPublicIpAddress:    "192.168.1.10",
+					InternalVirtualNetwork: "missing-net",
+				},
+			}, "igw-gw")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(server.Metadata.NodeName).To(BeNil())
+		})
+
 		It("bindPublicIpAddress が空の場合はエラーを返す", func() {
 			_, err := ctrl.buildGatewayServerSpec(api.Gateway{
 				Spec: api.GatewaySpec{InternalVirtualNetwork: "app-net"},
