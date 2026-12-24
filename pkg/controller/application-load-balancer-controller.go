@@ -709,12 +709,7 @@ func (c *albController) buildApplicationLoadBalancerServerSpec(loadBalancer api.
 	}
 
 	meta := api.Metadata{Name: serverName, Labels: &labels}
-	if loadBalancer.Metadata.NodeName != nil {
-		node := strings.TrimSpace(*loadBalancer.Metadata.NodeName)
-		if node != "" {
-			meta.NodeName = util.StringPtr(node)
-		}
-	}
+	// 注意: リソースのNodeName(コントローラー担当ホスト)をVMへコピーしない。コピーするとスケジューラーが配置を分散できない。
 
 	spec := api.ServerSpec{
 		Cpu:              util.IntPtrInt(1),
