@@ -76,6 +76,18 @@ var _ = Describe("VpnGateway コントローラー", func() {
 			Expect(err).To(MatchError(ContainSubstring("internalVirtualNetwork")))
 		})
 
+		It("リソースの nodeName を VM にコピーせず、スケジューラーに配置を任せる", func() {
+			server, err := ctrl.buildVpnGatewayServerSpec(api.VpnGateway{
+				Metadata: api.Metadata{Name: "vpn", NodeName: util.StringPtr("hvc")},
+				Spec: api.VpnGatewaySpec{
+					BindPublicIpAddress:    "192.168.1.10",
+					InternalVirtualNetwork: "missing-net",
+				},
+			}, "vgw-vpn")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(server.Metadata.NodeName).To(BeNil())
+		})
+
 		It("ネットワーク参照に失敗した場合は警告を出し、値を未設定のままにする", func() {
 			logs := captureVpnGatewayLogs()
 

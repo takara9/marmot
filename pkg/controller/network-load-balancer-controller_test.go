@@ -210,6 +210,18 @@ var _ = Describe("NetworkLoadBalancer コントローラー", func() {
 				Expect(err).To(MatchError(ContainSubstring("internalVirtualNetwork")))
 			})
 
+			It("リソースの nodeName を VM にコピーせず、スケジューラーに配置を任せる", func() {
+				server, err := ctrl.buildNetworkLoadBalancerServerSpec(api.NetworkLoadBalancer{
+					Metadata: api.Metadata{Name: "web", NodeName: util.StringPtr("hvc")},
+					Spec: api.NetworkLoadBalancerSpec{
+						BindPublicIpAddress:    "192.168.1.10",
+						InternalVirtualNetwork: "missing-net",
+					},
+				}, "nlb-web")
+				Expect(err).NotTo(HaveOccurred())
+				Expect(server.Metadata.NodeName).To(BeNil())
+			})
+
 			It("ネットワーク参照に失敗した場合は警告を出し、アドレスを未設定のままにする", func() {
 				logs := captureNetworkLoadBalancerLogs()
 
