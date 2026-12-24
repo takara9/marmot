@@ -11,6 +11,34 @@ sudo ovs-vsctl show
 br-xxxxx ブリッジ配下に type: geneve のポート（vx-xxxxxxxx、options: {key="<vni>", remote_ip="<ピアIP>"}）が、他ノード分だけ存在しているか確認します。
 
 
+各ノード上で以下を実行する
+```bash
+ubuntu@m1:~$ sudo ovs-vsctl show | grep -E "Bridge|key="
+    Bridge br-d387b
+                options: {key="101", local_ip="172.16.38.11", remote_ip="172.16.38.13"}
+                options: {key="101", local_ip="172.16.38.11", remote_ip="172.16.38.14"}
+    Bridge br-int
+                options: {csum="true", key=flow, remote_ip="172.16.38.14"}
+                options: {csum="true", key=flow, remote_ip="172.16.38.13"}
+    Bridge br-241b1
+                options: {key="103", local_ip="172.16.38.11", remote_ip="172.16.38.14"}
+                options: {key="103", local_ip="172.16.38.11", remote_ip="172.16.38.13"}
+    Bridge br-0ca6f
+                options: {key="102", local_ip="172.16.38.11", remote_ip="172.16.38.13"}
+                options: {key="102", local_ip="172.16.38.11", remote_ip="172.16.38.14"}
+```
+
+Marmotのネットワークのリストを表示して、対応を確認する
+```bash
+ubuntu@ws1:~/marmot-manifests/07_network-loadbalancer$ mactl network list
+  No   NETWORK-ID  NETWORK-NAME          NODE-NAME     BRIDGE-NAME           IP-NET              STATUS              
+   1   3e838       mgmt                  m1            br-int                10.245.0.0/16       ACTIVE              
+   2   d387b       net-private           m1            br-d387b              172.16.50.0/24      ACTIVE              
+   3   0ca6f       nlb-net               m1            br-0ca6f              172.16.8.0/24       ACTIVE              
+   4   241b1       app-net               m1            br-241b1              172.16.9.0/24       ACTIVE     
+```
+
+
 ## 2. 各インターフェースのリンク状態確認
 
 ```bash
