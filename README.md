@@ -6,11 +6,17 @@
 
 # Marmot （1台のサーバーから始められ、Kubernetes対応のシンプルなプライベートクラウド）
 
+Marmotは、個人や小規模組織が所有するコンピュータ資源を、自由に利用できるプライベートクラウドへ変えるソフトウェアです。
 **YAML を書いて `mactl create -f` するだけで** 「仮想サーバー」、「仮想ネットワーク」、「ストレージ」、そして 「Kubernetes クラスタ」、「NLB/ALB」までが、数分で手元の Linux サーバー 上で手に入ります。
 
-English: **Just write a YAML file and run `mactl create -f`** — and within minutes, you get "virtual servers," "virtual networks," "storage," and even "Kubernetes clusters" and "NLB/ALB," all running on your own Linux server.
 
-Chinese: **只需编写 YAML 并执行 `mactl create -f`**，「虚拟服务器」、「虚拟网络」、「存储」，乃至「Kubernetes 集群」、「NLB/ALB」，数分钟内即可在您自己的 Linux 服务器上就绪。
+Marmot is software that transforms computing resources owned by individuals and small organizations into a fully usable private cloud.
+Simply write a YAML file and run `mactl create -f`. Within minutes, you can have **virtual machines, virtual networks, storage, Kubernetes clusters, and NLBs/ALBs** up and running on your own Linux servers.
+
+
+Marmot 是一款能够将个人或小型组织所拥有的计算资源，转变为可自由使用的私有云的软件。
+**只需编写 YAML 文件并执行 `mactl create -f`，** 就能在几分钟内，在自己的 Linux 服务器上轻松获得「虚拟服务器」、「虚拟网络」、「存储」，甚至「Kubernetes 集群」以及「NLB/ALB」等资源。
+
 
 > [!NOTE] 
 > イベント<a href="https://jisaba.sh/">自鯖缶</a>に出展した際に、<a href="https://codezine.jp/article/detail/30513?p=3">CodeZine</a>に取材頂きました。
