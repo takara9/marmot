@@ -46,6 +46,15 @@ type fakeClusterStore struct {
 	gateways    []api.Gateway
 	gwStatuses  []statusCall
 	getGateways int
+	vpns        []api.VpnGateway
+	vpnStatuses []statusCall
+	getVpns     int
+	lbs         []api.ApplicationLoadBalancer
+	lbStatuses  []statusCall
+	getLbs      int
+	nlbs        []api.NetworkLoadBalancer
+	nlbStatuses []statusCall
+	getNlbs     int
 }
 
 func newFakeClusterStore() *fakeClusterStore {
@@ -123,6 +132,36 @@ func (f *fakeClusterStore) GetGateways() ([]api.Gateway, error) {
 
 func (f *fakeClusterStore) UpdateGatewayStatusIfCode(id string, expected, status int, message string) (bool, error) {
 	f.gwStatuses = append(f.gwStatuses, statusCall{id, expected, status, message})
+	return true, nil
+}
+
+func (f *fakeClusterStore) GetVpnGateways() ([]api.VpnGateway, error) {
+	f.getVpns++
+	return f.vpns, nil
+}
+
+func (f *fakeClusterStore) UpdateVpnGatewayStatusIfCode(id string, expected, status int, message string) (bool, error) {
+	f.vpnStatuses = append(f.vpnStatuses, statusCall{id, expected, status, message})
+	return true, nil
+}
+
+func (f *fakeClusterStore) GetLoadBalancers() ([]api.ApplicationLoadBalancer, error) {
+	f.getLbs++
+	return f.lbs, nil
+}
+
+func (f *fakeClusterStore) UpdateLoadBalancerStatusIfCode(id string, expected, status int, message string) (bool, error) {
+	f.lbStatuses = append(f.lbStatuses, statusCall{id, expected, status, message})
+	return true, nil
+}
+
+func (f *fakeClusterStore) GetNetworkLoadBalancers() ([]api.NetworkLoadBalancer, error) {
+	f.getNlbs++
+	return f.nlbs, nil
+}
+
+func (f *fakeClusterStore) UpdateNetworkLoadBalancerStatusIfCode(id string, expected, status int, message string) (bool, error) {
+	f.nlbStatuses = append(f.nlbStatuses, statusCall{id, expected, status, message})
 	return true, nil
 }
 
@@ -506,6 +545,188 @@ func TestClusterControllerDoesNotChangeGatewaysOfASuspectNode(t *testing.T) {
 
 	if len(env.store.gwStatuses) != 0 || env.store.getGateways != 0 {
 		t.Fatalf("a Suspect node must not change gateways: %+v", env.store)
+	}
+}
+
+func vpnOn(id, node string, status int) api.VpnGateway {
+	g := api.VpnGateway{
+		Metadata: api.Metadata{Name: id},
+		Status:   &api.Status{StatusCode: status},
+	}
+	if node != "" {
+		g.Metadata.NodeName = util.StringPtr(node)
+	}
+	api.SetVpnGatewayID(&g, id)
+	return g
+}
+
+func TestClusterControllerMarksOnlyActiveVpnGatewaysOfTheDownOwnerNode(t *testing.T) {
+	env := newClusterTestEnv(true)
+	env.store.vpns = []api.VpnGateway{
+		vpnOn("active", "node2", db.VPN_GATEWAY_ACTIVE),
+		vpnOn("pending", "node2", db.VPN_GATEWAY_PENDING),
+		vpnOn("provisioning", "node2", db.VPN_GATEWAY_PROVISIONING),
+		vpnOn("configuring", "node2", db.VPN_GATEWAY_CONFIGURING),
+		vpnOn("failed", "node2", db.VPN_GATEWAY_FAILED),
+		vpnOn("deleting", "node2", db.VPN_GATEWAY_DELETING),
+		vpnOn("other-node", "node3", db.VPN_GATEWAY_ACTIVE),
+		vpnOn("unassigned", "", db.VPN_GATEWAY_ACTIVE),
+	}
+
+	env.store.hosts = hostsWithDownNode(env.now, healthHost("node2", 0, statePtr(api.Active)))
+	env.loop()
+	if len(env.store.vpnStatuses) != 0 {
+		t.Fatalf("the first confirmation must not change vpn gateways: %+v", env.store.vpnStatuses)
+	}
+
+	env.store.hosts = hostsWithDownNode(env.now.Add(CLUSTER_CONTROLLER_INTERVAL), healthHost("node2", 0, statePtr(api.Suspect)))
+	env.loop()
+
+	if len(env.store.vpnStatuses) != 1 {
+		t.Fatalf("updated vpn gateways = %+v, want only the active one of node2", env.store.vpnStatuses)
+	}
+	s := env.store.vpnStatuses[0]
+	if s.id != "active" || s.from != db.VPN_GATEWAY_ACTIVE || s.to != db.VPN_GATEWAY_UNKNOWN || s.msg == "" {
+		t.Fatalf("unexpected update: %+v", s)
+	}
+}
+
+func TestClusterControllerDoesNotChangeVpnGatewaysOfASuspectNode(t *testing.T) {
+	env := newClusterTestEnv(true)
+	env.store.vpns = []api.VpnGateway{vpnOn("active", "node2", db.VPN_GATEWAY_ACTIVE)}
+	node1 := withHeartbeat(healthHost("node1", 0, nil), env.now)
+	stale := env.now.Add(-(marmotd.SuspectHostThreshold + 5*time.Second))
+	env.store.hosts = []api.HostStatus{node1, withHeartbeat(healthHost("node2", 0, statePtr(api.Active)), stale)}
+	env.loop()
+
+	if len(env.store.vpnStatuses) != 0 || env.store.getVpns != 0 {
+		t.Fatalf("a Suspect node must not change vpn gateways: %+v", env.store)
+	}
+}
+
+func albOn(id, node string, status int) api.ApplicationLoadBalancer {
+	lb := api.ApplicationLoadBalancer{
+		Metadata: api.Metadata{Name: id},
+		Status:   &api.Status{StatusCode: status},
+	}
+	if node != "" {
+		lb.Metadata.NodeName = util.StringPtr(node)
+	}
+	api.SetLoadBalancerID(&lb, id)
+	return lb
+}
+
+func TestClusterControllerMarksActiveAndDegradedLoadBalancersOfTheDownOwnerNode(t *testing.T) {
+	env := newClusterTestEnv(true)
+	env.store.lbs = []api.ApplicationLoadBalancer{
+		albOn("active", "node2", db.LOAD_BALANCER_ACTIVE),
+		albOn("degraded", "node2", db.LOAD_BALANCER_DEGRADED),
+		albOn("pending", "node2", db.LOAD_BALANCER_PENDING),
+		albOn("provisioning", "node2", db.LOAD_BALANCER_PROVISIONING),
+		albOn("configuring", "node2", db.LOAD_BALANCER_CONFIGURING),
+		albOn("failed", "node2", db.LOAD_BALANCER_FAILED),
+		albOn("deleting", "node2", db.LOAD_BALANCER_DELETING),
+		albOn("other-node", "node3", db.LOAD_BALANCER_ACTIVE),
+		albOn("unassigned", "", db.LOAD_BALANCER_ACTIVE),
+	}
+
+	env.store.hosts = hostsWithDownNode(env.now, healthHost("node2", 0, statePtr(api.Active)))
+	env.loop()
+	if len(env.store.lbStatuses) != 0 {
+		t.Fatalf("the first confirmation must not change load balancers: %+v", env.store.lbStatuses)
+	}
+
+	env.store.hosts = hostsWithDownNode(env.now.Add(CLUSTER_CONTROLLER_INTERVAL), healthHost("node2", 0, statePtr(api.Suspect)))
+	env.loop()
+
+	got := map[string]statusCall{}
+	for _, s := range env.store.lbStatuses {
+		got[s.id] = s
+	}
+	if len(got) != 2 {
+		t.Fatalf("updated load balancers = %+v, want active and degraded of node2", env.store.lbStatuses)
+	}
+	if s := got["active"]; s.from != db.LOAD_BALANCER_ACTIVE || s.to != db.LOAD_BALANCER_UNKNOWN || s.msg == "" {
+		t.Fatalf("active: %+v", s)
+	}
+	if s := got["degraded"]; s.from != db.LOAD_BALANCER_DEGRADED || s.to != db.LOAD_BALANCER_UNKNOWN || s.msg == "" {
+		t.Fatalf("degraded must be updated from DEGRADED: %+v", s)
+	}
+}
+
+func TestClusterControllerDoesNotChangeLoadBalancersOfASuspectNode(t *testing.T) {
+	env := newClusterTestEnv(true)
+	env.store.lbs = []api.ApplicationLoadBalancer{albOn("active", "node2", db.LOAD_BALANCER_ACTIVE)}
+	node1 := withHeartbeat(healthHost("node1", 0, nil), env.now)
+	stale := env.now.Add(-(marmotd.SuspectHostThreshold + 5*time.Second))
+	env.store.hosts = []api.HostStatus{node1, withHeartbeat(healthHost("node2", 0, statePtr(api.Active)), stale)}
+	env.loop()
+
+	if len(env.store.lbStatuses) != 0 || env.store.getLbs != 0 {
+		t.Fatalf("a Suspect node must not change load balancers: %+v", env.store)
+	}
+}
+
+func nlbOn(id, node string, status int) api.NetworkLoadBalancer {
+	lb := api.NetworkLoadBalancer{
+		Metadata: api.Metadata{Name: id},
+		Status:   &api.Status{StatusCode: status},
+	}
+	if node != "" {
+		lb.Metadata.NodeName = util.StringPtr(node)
+	}
+	api.SetNetworkLoadBalancerID(&lb, id)
+	return lb
+}
+
+func TestClusterControllerMarksActiveAndDegradedNetworkLoadBalancersOfTheDownOwnerNode(t *testing.T) {
+	env := newClusterTestEnv(true)
+	env.store.nlbs = []api.NetworkLoadBalancer{
+		nlbOn("active", "node2", db.NETWORK_LOAD_BALANCER_ACTIVE),
+		nlbOn("degraded", "node2", db.NETWORK_LOAD_BALANCER_DEGRADED),
+		nlbOn("pending", "node2", db.NETWORK_LOAD_BALANCER_PENDING),
+		nlbOn("provisioning", "node2", db.NETWORK_LOAD_BALANCER_PROVISIONING),
+		nlbOn("configuring", "node2", db.NETWORK_LOAD_BALANCER_CONFIGURING),
+		nlbOn("failed", "node2", db.NETWORK_LOAD_BALANCER_FAILED),
+		nlbOn("deleting", "node2", db.NETWORK_LOAD_BALANCER_DELETING),
+		nlbOn("other-node", "node3", db.NETWORK_LOAD_BALANCER_ACTIVE),
+		nlbOn("unassigned", "", db.NETWORK_LOAD_BALANCER_ACTIVE),
+	}
+
+	env.store.hosts = hostsWithDownNode(env.now, healthHost("node2", 0, statePtr(api.Active)))
+	env.loop()
+	if len(env.store.nlbStatuses) != 0 {
+		t.Fatalf("the first confirmation must not change network load balancers: %+v", env.store.nlbStatuses)
+	}
+
+	env.store.hosts = hostsWithDownNode(env.now.Add(CLUSTER_CONTROLLER_INTERVAL), healthHost("node2", 0, statePtr(api.Suspect)))
+	env.loop()
+
+	got := map[string]statusCall{}
+	for _, s := range env.store.nlbStatuses {
+		got[s.id] = s
+	}
+	if len(got) != 2 {
+		t.Fatalf("updated network load balancers = %+v, want active and degraded of node2", env.store.nlbStatuses)
+	}
+	if s := got["active"]; s.from != db.NETWORK_LOAD_BALANCER_ACTIVE || s.to != db.NETWORK_LOAD_BALANCER_UNKNOWN || s.msg == "" {
+		t.Fatalf("active: %+v", s)
+	}
+	if s := got["degraded"]; s.from != db.NETWORK_LOAD_BALANCER_DEGRADED || s.to != db.NETWORK_LOAD_BALANCER_UNKNOWN || s.msg == "" {
+		t.Fatalf("degraded must be updated from DEGRADED: %+v", s)
+	}
+}
+
+func TestClusterControllerDoesNotChangeNetworkLoadBalancersOfASuspectNode(t *testing.T) {
+	env := newClusterTestEnv(true)
+	env.store.nlbs = []api.NetworkLoadBalancer{nlbOn("active", "node2", db.NETWORK_LOAD_BALANCER_ACTIVE)}
+	node1 := withHeartbeat(healthHost("node1", 0, nil), env.now)
+	stale := env.now.Add(-(marmotd.SuspectHostThreshold + 5*time.Second))
+	env.store.hosts = []api.HostStatus{node1, withHeartbeat(healthHost("node2", 0, statePtr(api.Active)), stale)}
+	env.loop()
+
+	if len(env.store.nlbStatuses) != 0 || env.store.getNlbs != 0 {
+		t.Fatalf("a Suspect node must not change network load balancers: %+v", env.store)
 	}
 }
 

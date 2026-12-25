@@ -73,26 +73,57 @@ func (s *Server) ApiUpdateVpnGatewayById(ctx echo.Context, id string) error {
 		return ctx.JSON(http.StatusBadRequest, api.Error{Code: 1, Message: "immutable fields changed: spec.bindPublicIpAddress, spec.internalVirtualNetwork"})
 	}
 	current.Spec.RemoteCIDRs = req.Spec.RemoteCIDRs
-	if err := s.Ma.Db.UpdateVpnGatewayById(id, current); err != nil {
+	// 取得時点の状態で、最新の状態を上書きしないよう、状態は更新に含めない
+	patch := current
+	patch.Status = nil
+	// UNKNOWN の判定と更新は、同じロックの中で行う
+	var rejected api.VpnGateway
+	applied, err := s.Ma.Db.UpdateVpnGatewayUnless(id, patch, s.rejectUnknownVpnGateway(false, &rejected))
+	if err != nil {
 		return ctx.JSON(http.StatusInternalServerError, api.Error{Code: 1, Message: err.Error()})
+	}
+	if !applied {
+		return ctx.JSON(http.StatusConflict, api.Error{Code: 1, Message: vpnGatewayUnknownMessage(rejected, "更新")})
 	}
 	return ctx.JSON(http.StatusOK, api.Success{Id: id, Message: util.StringPtr("Accepted the request to update the vpn gateway")})
 }
 
 func (s *Server) ApiDeleteVpnGatewayById(ctx echo.Context, id string) error {
-	if _, err := s.Ma.Db.GetVpnGatewayById(id); err != nil {
+	// UNKNOWN の判定と更新は、同じロックの中で行う。所有ノードが取り除かれている場合は、削除を拒否しない
+	var rejected api.VpnGateway
+	applied, err := s.Ma.Db.SetDeleteTimestampVpnGatewayUnless(id, s.rejectUnknownVpnGateway(true, &rejected))
+	if err != nil {
 		if errors.Is(err, db.ErrNotFound) {
 			return ctx.JSON(http.StatusNotFound, api.Error{Code: 1, Message: "IDが存在しません"})
 		}
 		return ctx.JSON(http.StatusInternalServerError, api.Error{Code: 1, Message: err.Error()})
 	}
-	if err := s.Ma.Db.SetDeleteTimestampVpnGateway(id); err != nil {
-		if errors.Is(err, db.ErrNotFound) {
-			return ctx.JSON(http.StatusNotFound, api.Error{Code: 1, Message: "IDが存在しません"})
-		}
-		return ctx.JSON(http.StatusInternalServerError, api.Error{Code: 1, Message: err.Error()})
+	if !applied {
+		return ctx.JSON(http.StatusConflict, api.Error{Code: 1, Message: vpnGatewayUnknownMessage(rejected, "削除")})
 	}
 	return ctx.JSON(http.StatusOK, api.Success{Id: id, Message: util.StringPtr("Accepted the request to delete the vpn gateway")})
+}
+
+// shouldRejectUnknownVpnGatewayOp は、UNKNOWN の VPN ゲートウェイへの操作（更新、削除）を拒否するかを返す。
+func shouldRejectUnknownVpnGatewayOp(vpnGateway api.VpnGateway, allowWhenNodeRemoved bool, hostExists func(nodeName string) (bool, error)) (bool, error) {
+	isUnknown := vpnGateway.Status != nil && vpnGateway.Status.StatusCode == db.VPN_GATEWAY_UNKNOWN
+	return shouldRejectUnknownOwnedOp(isUnknown, vpnGateway.Metadata.NodeName, allowWhenNodeRemoved, hostExists)
+}
+
+func vpnGatewayUnknownMessage(vpnGateway api.VpnGateway, operation string) string {
+	return unknownOwnedMessage("VPN ゲートウェイ", vpnGateway.Metadata.Name, vpnGateway.Metadata.NodeName, operation)
+}
+
+// rejectUnknownVpnGateway は、UNKNOWN の VPN ゲートウェイへの操作を拒否する判定関数を返す。
+// 拒否した VPN ゲートウェイは、メッセージの作成に使うため、rejected に保存する。
+func (s *Server) rejectUnknownVpnGateway(allowWhenNodeRemoved bool, rejected *api.VpnGateway) func(api.VpnGateway) (bool, error) {
+	return func(latest api.VpnGateway) (bool, error) {
+		reject, err := shouldRejectUnknownVpnGatewayOp(latest, allowWhenNodeRemoved, s.hostExistsInCluster)
+		if reject {
+			*rejected = latest
+		}
+		return reject, err
+	}
 }
 
 func (s *Server) ApiGetVpnGatewayCertById(ctx echo.Context, id string) error {
