@@ -73,6 +73,51 @@ func TestNetworkUnknownMessage(t *testing.T) {
 	}
 }
 
+func TestIsNetworkUnknownTarget(t *testing.T) {
+	head := func(id string) api.VirtualNetwork {
+		n := networkWithRole("head")
+		api.SetVirtualNetworkID(&n, id)
+		return n
+	}
+	follower := func(id, headID string) api.VirtualNetwork {
+		n := networkWithRole("follower")
+		(*n.Metadata.Labels)[db.NetworkLabelHeadNetworkID] = headID
+		api.SetVirtualNetworkID(&n, id)
+		return n
+	}
+	labelless := api.VirtualNetwork{}
+	api.SetVirtualNetworkID(&labelless, "host-bridge-node2")
+
+	all := []api.VirtualNetwork{
+		head("mgmt-head"), follower("mgmt-follower", "mgmt-head"),
+		head("host-bridge-node2"), labelless,
+	}
+	withFollowers := HeadNetworkIDsWithFollowers(all)
+	if _, ok := withFollowers["mgmt-head"]; !ok || len(withFollowers) != 1 {
+		t.Fatalf("heads with followers = %v, want only mgmt-head", withFollowers)
+	}
+
+	tests := []struct {
+		name string
+		vnet api.VirtualNetwork
+		want bool
+	}{
+		{"a follower", follower("mgmt-follower", "mgmt-head"), true},
+		{"a head with followers", head("mgmt-head"), false},
+		{"a head without followers", head("host-bridge-node2"), true},
+		{"a network without labels", labelless, true},
+		{"a follower of another head", follower("other-follower", "other-head"), true},
+	}
+	for _, tc := range tests {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			if got := IsNetworkUnknownTarget(tc.vnet, withFollowers); got != tc.want {
+				t.Fatalf("IsNetworkUnknownTarget() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestIsFollowerNetwork(t *testing.T) {
 	tests := []struct {
 		name string
