@@ -19,6 +19,7 @@ const (
 	GATEWAY_ACTIVE       = 3
 	GATEWAY_FAILED       = 4
 	GATEWAY_DELETING     = 5
+	GATEWAY_UNKNOWN      = 6 // 所有ノード、またはバックエンドのサーバーと疎通がなく、状態を確認できない
 
 	GatewayLabelManagedServerID  = "gatewayServerId"
 	GatewayLabelManagedBy        = "managedBy"
@@ -38,6 +39,7 @@ var GatewayStatus = map[int]string{
 	3: "ACTIVE",
 	4: "FAILED",
 	5: "DELETING",
+	6: "UNKNOWN",
 }
 
 func SetGatewayManagedServerID(labels map[string]interface{}, serverID string) {
@@ -296,6 +298,126 @@ func (d *Database) SetDeleteTimestampGateway(id string) error {
 	gateway.Status.Status = util.StringPtr(GatewayStatus[GATEWAY_DELETING])
 
 	return d.UpdateGatewayById(id, gateway)
+}
+
+// UpdateGatewayStatusIfCode は、更新時に読み直したゲートウェイの状態コードが expectedStatus と一致する場合だけ、
+// 状態とメッセージを更新する。一致しなければ更新せず false を返す。
+// 確認と更新を同じロックの中で行うため、運用者の操作や、他の更新を上書きしない。
+func (d *Database) UpdateGatewayStatusIfCode(id string, expectedStatus, status int, message string) (bool, error) {
+	for {
+		applied, err := d.updateGatewayStatusIfCode(id, expectedStatus, status, message)
+		if err == ErrUpdateConflict {
+			slog.Warn("UpdateGatewayStatusIfCode() retrying due to update conflict", "gatewayId", id)
+			continue
+		} else if err != nil {
+			slog.Error("UpdateGatewayStatusIfCode() failed", "err", err, "gatewayId", id)
+			return false, err
+		}
+		return applied, nil
+	}
+}
+
+func (d *Database) updateGatewayStatusIfCode(id string, expectedStatus, status int, message string) (bool, error) {
+	lockKey := "/lock/gateway/" + id
+	mutex, err := d.LockKey(lockKey)
+	if err != nil {
+		return false, err
+	}
+	defer d.UnlockKey(mutex)
+
+	var rec api.Gateway
+	key := GatewayPrefix + "/" + id
+	resp, err := d.GetJSON(key, &rec)
+	if err != nil {
+		return false, err
+	}
+	if rec.Status == nil || rec.Status.StatusCode != expectedStatus {
+		return false, nil
+	}
+
+	rec.Status.StatusCode = status
+	rec.Status.Status = util.StringPtr(GatewayStatus[status])
+	rec.Status.LastUpdateTimeStamp = util.TimePtr(time.Now())
+	rec.Status.Message = nil
+	if trimmed := strings.TrimSpace(message); trimmed != "" {
+		rec.Status.Message = util.StringPtr(trimmed)
+	}
+
+	api.SetGatewayID(&rec, id)
+	if err := d.PutJSONCAS(key, resp.Kvs[0].ModRevision, &rec); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// UpdateGatewayUnless は、ロックの中で読み直したゲートウェイを reject に渡し、true が返った場合は更新せず
+// false を返す。それ以外は、spec を適用して true を返す。
+// 拒否の判定と更新を同じロックの中で行うため、判定の後に状態が変わっても、拒否すべき状態の
+// ゲートウェイを更新しない。
+func (d *Database) UpdateGatewayUnless(id string, spec api.Gateway, reject func(api.Gateway) (bool, error)) (bool, error) {
+	return d.gatewayUnlessLoop("UpdateGatewayUnless", id, reject, func(rec *api.Gateway) {
+		util.PatchStruct(rec, spec)
+	})
+}
+
+// SetDeleteTimestampGatewayUnless は、ロックの中で読み直したゲートウェイを reject に渡し、true が返った場合は
+// 削除予定日時と DELETING をセットせず false を返す。それ以外は、セットして true を返す。
+func (d *Database) SetDeleteTimestampGatewayUnless(id string, reject func(api.Gateway) (bool, error)) (bool, error) {
+	return d.gatewayUnlessLoop("SetDeleteTimestampGatewayUnless", id, reject, func(rec *api.Gateway) {
+		now := time.Now()
+		if rec.Status == nil {
+			rec.Status = &api.Status{}
+		}
+		rec.Status.DeletionTimeStamp = util.TimePtr(now)
+		rec.Status.LastUpdateTimeStamp = util.TimePtr(now)
+		rec.Status.StatusCode = GATEWAY_DELETING
+		rec.Status.Status = util.StringPtr(GatewayStatus[GATEWAY_DELETING])
+	})
+}
+
+func (d *Database) gatewayUnlessLoop(name, id string, reject func(api.Gateway) (bool, error), apply func(*api.Gateway)) (bool, error) {
+	for {
+		applied, err := d.updateGatewayUnless(id, reject, apply)
+		if err == ErrUpdateConflict {
+			slog.Warn(name+"() retrying due to update conflict", "gatewayId", id)
+			continue
+		} else if err != nil {
+			slog.Error(name+"() failed", "err", err, "gatewayId", id)
+			return false, err
+		}
+		return applied, nil
+	}
+}
+
+func (d *Database) updateGatewayUnless(id string, reject func(api.Gateway) (bool, error), apply func(*api.Gateway)) (bool, error) {
+	lockKey := "/lock/gateway/" + id
+	mutex, err := d.LockKey(lockKey)
+	if err != nil {
+		return false, err
+	}
+	defer d.UnlockKey(mutex)
+
+	var rec api.Gateway
+	key := GatewayPrefix + "/" + id
+	resp, err := d.GetJSON(key, &rec)
+	if err != nil {
+		return false, err
+	}
+
+	rejected, err := reject(rec)
+	if err != nil {
+		return false, err
+	}
+	if rejected {
+		return false, nil
+	}
+
+	apply(&rec)
+	api.SetGatewayID(&rec, id)
+	if err := d.PutJSONCAS(key, resp.Kvs[0].ModRevision, &rec); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // UpdateGatewayStatusWithMessage updates status and optional message for gateway objects.

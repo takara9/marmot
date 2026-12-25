@@ -89,8 +89,17 @@ func (s *Server) ApiUpdateGatewayById(ctx echo.Context, id string) error {
 	current.Spec.ServerPorts = req.Spec.ServerPorts
 	current.Spec.RemoteCIDR = req.Spec.RemoteCIDR
 	current.Spec.RemoteCIDRs = req.Spec.RemoteCIDRs
-	if err := s.Ma.Db.UpdateGatewayById(id, current); err != nil {
+	// 取得時点の状態で、最新の状態を上書きしないよう、状態は更新に含めない
+	patch := current
+	patch.Status = nil
+	// UNKNOWN の判定と更新は、同じロックの中で行う
+	var rejected api.Gateway
+	applied, err := s.Ma.Db.UpdateGatewayUnless(id, patch, s.rejectUnknownGateway(false, &rejected))
+	if err != nil {
 		return ctx.JSON(http.StatusInternalServerError, api.Error{Code: 1, Message: err.Error()})
+	}
+	if !applied {
+		return ctx.JSON(http.StatusConflict, api.Error{Code: 1, Message: gatewayUnknownMessage(rejected, "更新")})
 	}
 
 	return ctx.JSON(http.StatusOK, api.Success{Id: id, Message: util.StringPtr("Accepted the request to update the gateway")})
@@ -98,21 +107,42 @@ func (s *Server) ApiUpdateGatewayById(ctx echo.Context, id string) error {
 
 // ApiDeleteGatewayById marks gateway as deleting.
 func (s *Server) ApiDeleteGatewayById(ctx echo.Context, id string) error {
-	if _, err := s.Ma.Db.GetGatewayById(id); err != nil {
+	// UNKNOWN の判定と更新は、同じロックの中で行う。所有ノードが取り除かれている場合は、削除を拒否しない
+	var rejected api.Gateway
+	applied, err := s.Ma.Db.SetDeleteTimestampGatewayUnless(id, s.rejectUnknownGateway(true, &rejected))
+	if err != nil {
 		if errors.Is(err, db.ErrNotFound) {
 			return ctx.JSON(http.StatusNotFound, api.Error{Code: 1, Message: "IDが存在しません"})
 		}
 		return ctx.JSON(http.StatusInternalServerError, api.Error{Code: 1, Message: err.Error()})
 	}
-
-	if err := s.Ma.Db.SetDeleteTimestampGateway(id); err != nil {
-		if errors.Is(err, db.ErrNotFound) {
-			return ctx.JSON(http.StatusNotFound, api.Error{Code: 1, Message: "IDが存在しません"})
-		}
-		return ctx.JSON(http.StatusInternalServerError, api.Error{Code: 1, Message: err.Error()})
+	if !applied {
+		return ctx.JSON(http.StatusConflict, api.Error{Code: 1, Message: gatewayUnknownMessage(rejected, "削除")})
 	}
 
 	return ctx.JSON(http.StatusOK, api.Success{Id: id, Message: util.StringPtr("Accepted the request to delete the gateway")})
+}
+
+// shouldRejectUnknownGatewayOp は、UNKNOWN のゲートウェイへの操作（更新、削除）を拒否するかを返す。
+func shouldRejectUnknownGatewayOp(gateway api.Gateway, allowWhenNodeRemoved bool, hostExists func(nodeName string) (bool, error)) (bool, error) {
+	isUnknown := gateway.Status != nil && gateway.Status.StatusCode == db.GATEWAY_UNKNOWN
+	return shouldRejectUnknownOwnedOp(isUnknown, gateway.Metadata.NodeName, allowWhenNodeRemoved, hostExists)
+}
+
+func gatewayUnknownMessage(gateway api.Gateway, operation string) string {
+	return unknownOwnedMessage("ゲートウェイ", gateway.Metadata.Name, gateway.Metadata.NodeName, operation)
+}
+
+// rejectUnknownGateway は、UNKNOWN のゲートウェイへの操作を拒否する判定関数を返す。
+// 拒否したゲートウェイは、メッセージの作成に使うため、rejected に保存する。
+func (s *Server) rejectUnknownGateway(allowWhenNodeRemoved bool, rejected *api.Gateway) func(api.Gateway) (bool, error) {
+	return func(latest api.Gateway) (bool, error) {
+		reject, err := shouldRejectUnknownGatewayOp(latest, allowWhenNodeRemoved, s.hostExistsInCluster)
+		if reject {
+			*rejected = latest
+		}
+		return reject, err
+	}
 }
 
 // ApiGetGatewayCertById returns the generated OpenVPN client profile as text/plain.
