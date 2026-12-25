@@ -80,6 +80,27 @@ func TestShouldRejectUnknownLoadBalancerOp(t *testing.T) {
 	}
 }
 
+func TestShouldRejectUnknownNetworkLoadBalancerOp(t *testing.T) {
+	exists := func(string) (bool, error) { return true, nil }
+	lb := func(status int) api.NetworkLoadBalancer {
+		return api.NetworkLoadBalancer{
+			Metadata: api.Metadata{Name: "nlb1", NodeName: util.StringPtr("node2")},
+			Status:   &api.Status{StatusCode: status},
+		}
+	}
+	if got, err := shouldRejectUnknownNetworkLoadBalancerOp(lb(db.NETWORK_LOAD_BALANCER_UNKNOWN), true, exists); err != nil || !got {
+		t.Fatalf("an UNKNOWN network load balancer must be rejected: %v, %v", got, err)
+	}
+	for _, status := range []int{db.NETWORK_LOAD_BALANCER_ACTIVE, db.NETWORK_LOAD_BALANCER_DEGRADED, db.NETWORK_LOAD_BALANCER_FAILED, db.NETWORK_LOAD_BALANCER_CONFIGURING, db.NETWORK_LOAD_BALANCER_DELETING} {
+		if got, err := shouldRejectUnknownNetworkLoadBalancerOp(lb(status), true, exists); err != nil || got {
+			t.Fatalf("status %d must not be rejected: %v, %v", status, got, err)
+		}
+	}
+	if got, err := shouldRejectUnknownNetworkLoadBalancerOp(api.NetworkLoadBalancer{Metadata: api.Metadata{NodeName: util.StringPtr("node2")}}, true, exists); err != nil || got {
+		t.Fatalf("a network load balancer without status must not be rejected: %v, %v", got, err)
+	}
+}
+
 func TestShouldRejectUnknownVpnGatewayOp(t *testing.T) {
 	exists := func(string) (bool, error) { return true, nil }
 	vpn := func(status int) api.VpnGateway {
