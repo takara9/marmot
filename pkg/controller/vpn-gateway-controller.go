@@ -554,12 +554,7 @@ func (c *vpnController) buildVpnGatewayServerSpec(vpnGateway api.VpnGateway, ser
 	}
 
 	meta := api.Metadata{Name: serverName, Labels: &labels}
-	if vpnGateway.Metadata.NodeName != nil {
-		node := strings.TrimSpace(*vpnGateway.Metadata.NodeName)
-		if node != "" {
-			meta.NodeName = util.StringPtr(node)
-		}
-	}
+	// 注意: リソースのNodeName(コントローラー担当ホスト)をVMへコピーしない。コピーするとスケジューラーが配置を分散できない。
 
 	spec := api.ServerSpec{
 		Cpu:              util.IntPtrInt(1),

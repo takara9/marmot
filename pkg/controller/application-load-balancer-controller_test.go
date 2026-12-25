@@ -298,6 +298,18 @@ var _ = Describe("ApplicationLoadBalancer コントローラー", func() {
 			Expect(err).NotTo(HaveOccurred())
 		}
 
+		It("リソースの nodeName を VM にコピーせず、スケジューラーに配置を任せる", func() {
+			server, err := ctrl.buildApplicationLoadBalancerServerSpec(api.ApplicationLoadBalancer{
+				Metadata: api.Metadata{Name: "alb-web", NodeName: util.StringPtr("hvc")},
+				Spec: api.ApplicationLoadBalancerSpec{
+					BindPublicIpAddress:    "192.168.1.10",
+					InternalVirtualNetwork: "missing-net",
+				},
+			}, "lb-alb-web")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(server.Metadata.NodeName).To(BeNil())
+		})
+
 		It("パブリック NIC にネットワークのゲートウェイをデフォルトルートとして設定する", func() {
 			createNetworkWithIpNetwork("host-bridge", "10.10.0.0/24")
 			createInternalNetwork("app-net", "172.16.9.0/24")
