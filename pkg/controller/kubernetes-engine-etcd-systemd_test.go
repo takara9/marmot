@@ -48,11 +48,11 @@ func installFakeSystemd() *fakeSystemdRecorder {
 }
 
 var _ = Describe("KubernetesEngineEtcdUnit", func() {
-	It("derives the systemd unit name from the cluster name", func() {
+	It("クラスター名から systemd の unit 名を決める", func() {
 		Expect(KubernetesEngineEtcdUnitName("demo")).To(Equal("mke-etcd-demo.service"))
 	})
 
-	It("renders the network namespace into the unit file", func() {
+	It("ネットワーク namespace を unit ファイルに出力する", func() {
 		content := renderKubernetesEngineEtcdUnit(KubernetesEngineEtcdUnitConfig{
 			ClusterName:      "demo",
 			EtcdBinaryPath:   "/bin/etcd",
@@ -64,8 +64,8 @@ var _ = Describe("KubernetesEngineEtcdUnit", func() {
 		Expect(content).To(ContainSubstring("NetworkNamespacePath=/run/netns/mke-demo"))
 	})
 
-	// クラスタ専用etcdユニットの「作成→起動→停止→削除」の一連のライフサイクルを検証する。
-	It("creates, starts, stops and deletes the etcd unit for a cluster (idempotently)", func() {
+	// クラスター専用 etcd ユニットの「作成→起動→停止→削除」の一連のライフサイクルを検証する。
+	It("クラスターの etcd ユニットを作成・起動・停止・削除できる（削除は冪等）", func() {
 		rec := installFakeSystemd()
 		dataDir := filepath.Join(GinkgoT().TempDir(), "data")
 
@@ -104,15 +104,16 @@ var _ = Describe("KubernetesEngineEtcdUnit", func() {
 		_, err = os.Stat(unitPath)
 		Expect(os.IsNotExist(err)).To(BeTrue())
 
-		// 削除後の再削除は冪等(ユニットファイル不在でもエラーにならない)であること
+		// 削除後の再削除は冪等（ユニットファイル不在でもエラーにならない）であること
 		rec.calls = nil
 		Expect(DeleteKubernetesEngineEtcdUnit("demo")).To(Succeed())
 	})
 
 	// DeleteKubernetesEngineEtcdUnit は「ユニット不在」相当の失敗のみ無視し、
-	// それ以外の失敗(権限不足等)はユニットファイルが既に存在しない場合でも
+	// それ以外の失敗（権限不足等）はユニットファイルが既に存在しない場合でも
 	// 呼び出し元に伝播することを検証する。
-	It("propagates non-missing-unit errors", func() {
+	It("ユニット不在以外のエラーは、呼び出し元に伝播する", func() {
+		// systemd の操作を記録用の関数に差し替えたうえで、停止だけを権限エラーにする
 		installFakeSystemd()
 
 		origStop := systemdStopUnit
@@ -126,9 +127,9 @@ var _ = Describe("KubernetesEngineEtcdUnit", func() {
 		Expect(err.Error()).To(ContainSubstring("permission denied"))
 	})
 
-	// systemctlが「ユニット不在」を示すメッセージで失敗した場合は、ユニットファイルが
-	// 既に存在しなくても DeleteKubernetesEngineEtcdUnit が成功する(冪等)ことを検証する。
-	It("ignores unit-missing errors", func() {
+	// systemctl が「ユニット不在」を示すメッセージで失敗した場合は、ユニットファイルが
+	// 既に存在しなくても DeleteKubernetesEngineEtcdUnit が成功する（冪等）ことを検証する。
+	It("ユニット不在のエラーは無視する", func() {
 		installFakeSystemd()
 
 		origStop := systemdStopUnit
@@ -147,9 +148,9 @@ var _ = Describe("KubernetesEngineEtcdUnit", func() {
 		Expect(DeleteKubernetesEngineEtcdUnit("demo")).To(Succeed())
 	})
 
-	// StopKubernetesEngineEtcdUnit はCreate/Deleteと同様に不正なクラスタ名を拒否し、
-	// systemctlを呼び出さないことを検証する。
-	It("rejects invalid cluster names without calling systemctl", func() {
+	// StopKubernetesEngineEtcdUnit は Create / Delete と同様に不正なクラスター名を拒否し、
+	// systemctl を呼び出さないことを検証する。
+	It("不正なクラスター名は、systemctl を呼ばずに拒否する", func() {
 		rec := installFakeSystemd()
 
 		Expect(StopKubernetesEngineEtcdUnit(" ")).To(HaveOccurred())

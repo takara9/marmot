@@ -42,15 +42,15 @@ var _ = Describe("KubernetesEngine VM E2E", Ordered, func() {
 
 	BeforeAll(func() {
 		if os.Getenv("MARMOT_RUN_MKE_VM_E2E") != "1" {
-			Skip("set MARMOT_RUN_MKE_VM_E2E=1 to run the KubernetesEngine VM E2E test")
+			Skip("KubernetesEngine VM E2E テストを実行するには MARMOT_RUN_MKE_VM_E2E=1 を設定してください")
 		}
 
 		for _, command := range []string{"ansible-playbook", "curl", "docker", "ip", "systemctl", "virsh"} {
 			_, err := exec.LookPath(command)
-			Expect(err).NotTo(HaveOccurred(), "required command %q is unavailable", command)
+			Expect(err).NotTo(HaveOccurred(), "必要なコマンド %q が見つかりません", command)
 		}
 		output, err := exec.Command("docker", "info").CombinedOutput()
-		Expect(err).NotTo(HaveOccurred(), "docker daemon is unavailable (output=%s)", strings.TrimSpace(string(output)))
+		Expect(err).NotTo(HaveOccurred(), "docker デーモンを利用できません (output=%s)", strings.TrimSpace(string(output)))
 
 		nodeName = fmt.Sprintf("mke-e2e-%d", time.Now().Unix())
 		clusterName = fmt.Sprintf("ci-%d", time.Now().Unix())
@@ -83,17 +83,17 @@ var _ = Describe("KubernetesEngine VM E2E", Ordered, func() {
 		}
 	})
 
-	It("prepares the Ubuntu 24.04 base image", func() {
-		By("preparing the Ubuntu 24.04 base image for node " + nodeName)
-		stopProgress := startKubernetesEngineE2EElapsedProgress("preparing Ubuntu 24.04 base image")
+	It("Ubuntu 24.04 のベースイメージを準備する", func() {
+		By("ノード " + nodeName + " 用の Ubuntu 24.04 ベースイメージを準備する")
+		stopProgress := startKubernetesEngineE2EElapsedProgress("Ubuntu 24.04 ベースイメージの準備")
 		defer stopProgress()
 		var err error
 		imageID, err = prepareKubernetesEngineE2EImage(ma, nodeName)
 		Expect(err).NotTo(HaveOccurred())
 	})
 
-	It("starts the network, volume, VM, and KubernetesEngine controllers", func() {
-		By("starting the network, volume, VM, and KubernetesEngine controllers")
+	It("ネットワーク、ボリューム、VM、KubernetesEngine の各コントローラーを起動する", func() {
+		By("ネットワーク、ボリューム、VM、KubernetesEngine の各コントローラーを起動する")
 		var err error
 		networkController, err = StartNetController(nodeName, endpoint, 1)
 		Expect(err).NotTo(HaveOccurred())
@@ -113,8 +113,8 @@ var _ = Describe("KubernetesEngine VM E2E", Ordered, func() {
 		go refreshKubernetesEngineE2EHostStatus(hostStatusContext, hostStatusDone, ma)
 	})
 
-	It("creates the KubernetesEngine cluster resource", func() {
-		By("creating the KubernetesEngine cluster resource " + clusterName)
+	It("KubernetesEngine のクラスターリソースを作成する", func() {
+		By("KubernetesEngine のクラスターリソース " + clusterName + " を作成する")
 		var err error
 		engine, err = ma.Db.CreateKubernetesEngine(api.KubernetesEngine{
 			ApiVersion: "v1",
@@ -136,9 +136,9 @@ var _ = Describe("KubernetesEngine VM E2E", Ordered, func() {
 		expectedNodeName = kubernetesEngineNodeName(engine, 0)
 	})
 
-	It("provisions the KubernetesEngine dedicated network", func() {
+	It("KubernetesEngine 専用のネットワークをプロビジョニングする", func() {
 		expectedName := kubernetesEngineNetworkName(engine)
-		By("waiting for KubernetesEngine network " + expectedName + " to become active")
+		By("KubernetesEngine のネットワーク " + expectedName + " が ACTIVE になるのを待つ")
 		nextProgressLog := time.Now()
 		Eventually(func(g Gomega) int {
 			networks, err := ma.Db.GetVirtualNetworks()
@@ -157,18 +157,18 @@ var _ = Describe("KubernetesEngine VM E2E", Ordered, func() {
 					if network.Status.Message != nil {
 						message = strings.TrimSpace(*network.Status.Message)
 					}
-					StopTrying(fmt.Sprintf("KubernetesEngine network %s entered ERROR: %s", expectedName, message)).Now()
+					StopTrying(fmt.Sprintf("KubernetesEngine のネットワーク %s が ERROR になりました: %s", expectedName, message)).Now()
 				}
-				logKubernetesEngineE2EProgress(&nextProgressLog, "waiting for network %s; status=%d", expectedName, network.Status.StatusCode)
+				logKubernetesEngineE2EProgress(&nextProgressLog, "ネットワーク %s を待機中: status=%d", expectedName, network.Status.StatusCode)
 				return network.Status.StatusCode
 			}
-			logKubernetesEngineE2EProgress(&nextProgressLog, "network %s not created yet", expectedName)
+			logKubernetesEngineE2EProgress(&nextProgressLog, "ネットワーク %s はまだ作成されていません", expectedName)
 			return db.NETWORK_PENDING
 		}).WithTimeout(5 * time.Minute).WithPolling(5 * time.Second).Should(Equal(db.NETWORK_ACTIVE))
 	})
 
-	It("provisions the KubernetesEngine control plane", func() {
-		By("waiting for the KubernetesEngine control plane to become healthy")
+	It("KubernetesEngine のコントロールプレーンをプロビジョニングする", func() {
+		By("KubernetesEngine のコントロールプレーンが正常になるのを待つ")
 		nextProgressLog := time.Now()
 		Eventually(func(g Gomega) error {
 			current, err := ma.Db.GetKubernetesEngineById(api.KubernetesEngineID(engine))
@@ -178,8 +178,8 @@ var _ = Describe("KubernetesEngine VM E2E", Ordered, func() {
 				StopTrying(err.Error()).Now()
 			}
 			if engine.Status == nil || engine.Status.ControlPlaneIpAddress == nil || engine.Status.ApiServerPort == nil {
-				logKubernetesEngineE2EProgress(&nextProgressLog, "control plane address not yet allocated; engine message=%q", kubernetesEngineE2EStatusMessage(engine))
-				return fmt.Errorf("control plane address not yet allocated")
+				logKubernetesEngineE2EProgress(&nextProgressLog, "コントロールプレーンのアドレスはまだ割り当てられていません; engine message=%q", kubernetesEngineE2EStatusMessage(engine))
+				return fmt.Errorf("コントロールプレーンのアドレスはまだ割り当てられていません")
 			}
 			trimmedClusterName := strings.TrimSpace(engine.Metadata.Name)
 			caPath, _ := KubernetesEngineCAPaths(DefaultKubernetesEnginePkiDir, trimmedClusterName)
@@ -188,13 +188,13 @@ var _ = Describe("KubernetesEngine VM E2E", Ordered, func() {
 				return err
 			}
 			healthErr := CheckKubernetesEngineControlPlaneHealth(namespace, caPath, *engine.Status.ControlPlaneIpAddress, *engine.Status.ApiServerPort)
-			logKubernetesEngineE2EProgress(&nextProgressLog, "waiting for control plane %s:%d health check; last error=%v", *engine.Status.ControlPlaneIpAddress, *engine.Status.ApiServerPort, healthErr)
+			logKubernetesEngineE2EProgress(&nextProgressLog, "コントロールプレーン %s:%d のヘルスチェックを待機中; 直近のエラー=%v", *engine.Status.ControlPlaneIpAddress, *engine.Status.ApiServerPort, healthErr)
 			return healthErr
 		}).WithTimeout(10 * time.Minute).WithPolling(15 * time.Second).Should(Succeed())
 	})
 
-	It("provisions the node VM and registers it with the Kubernetes API", func() {
-		By("waiting for Kubernetes node " + expectedNodeName + " to register")
+	It("ノードの VM をプロビジョニングし、Kubernetes API に登録されるまで待つ", func() {
+		By("Kubernetes ノード " + expectedNodeName + " の登録を待つ")
 		nextProgressLog := time.Now()
 		Eventually(func(g Gomega) error {
 			current, err := ma.Db.GetKubernetesEngineById(api.KubernetesEngineID(engine))
@@ -204,12 +204,12 @@ var _ = Describe("KubernetesEngine VM E2E", Ordered, func() {
 				StopTrying(err.Error()).Now()
 			}
 			registered, queryErr := kubernetesEngineE2ENodeRegistered(engine, expectedNodeName)
-			logKubernetesEngineE2EProgress(&nextProgressLog, "waiting for Kubernetes node %s; registered=%v query error=%v engine message=%q", expectedNodeName, registered, queryErr, kubernetesEngineE2EStatusMessage(engine))
+			logKubernetesEngineE2EProgress(&nextProgressLog, "Kubernetes ノード %s を待機中; registered=%v query error=%v engine message=%q", expectedNodeName, registered, queryErr, kubernetesEngineE2EStatusMessage(engine))
 			if queryErr != nil {
 				return queryErr
 			}
 			if !registered {
-				return fmt.Errorf("Kubernetes node %s not yet registered; engine message=%q", expectedNodeName, kubernetesEngineE2EStatusMessage(engine))
+				return fmt.Errorf("Kubernetes ノード %s はまだ登録されていません; engine message=%q", expectedNodeName, kubernetesEngineE2EStatusMessage(engine))
 			}
 			return nil
 		}).WithTimeout(25 * time.Minute).WithPolling(10 * time.Second).Should(Succeed())
@@ -224,7 +224,7 @@ func writeKubernetesEngineE2EMKEConfig() string {
 	const controlPlaneBindInterface = "br0"
 
 	iface, err := net.InterfaceByName(controlPlaneBindInterface)
-	Expect(err).NotTo(HaveOccurred(), "failed to look up interface %q for control_plane_bind_address", controlPlaneBindInterface)
+	Expect(err).NotTo(HaveOccurred(), "control_plane_bind_address 用のインターフェース %q を取得できませんでした", controlPlaneBindInterface)
 
 	addrs, err := iface.Addrs()
 	Expect(err).NotTo(HaveOccurred())
@@ -238,7 +238,7 @@ func writeKubernetesEngineE2EMKEConfig() string {
 		hostBindAddress = ipNet.IP.String()
 		break
 	}
-	Expect(hostBindAddress).NotTo(BeEmpty(), "interface %q has no usable IPv4 address", controlPlaneBindInterface)
+	Expect(hostBindAddress).NotTo(BeEmpty(), "インターフェース %q に利用できる IPv4 アドレスがありません", controlPlaneBindInterface)
 
 	mkeConf, err := marmotd.LoadMKEConfig(marmotd.DefaultMKEConfigPath)
 	Expect(err).NotTo(HaveOccurred())
@@ -254,12 +254,12 @@ func writeKubernetesEngineE2EMKEConfig() string {
 
 func startKubernetesEngineE2EEtcdContainer() string {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	Expect(err).NotTo(HaveOccurred(), "net.Listen() failed while reserving test port")
+	Expect(err).NotTo(HaveOccurred(), "テスト用ポートの確保中に net.Listen() が失敗しました")
 	port := listener.Addr().(*net.TCPAddr).Port
 	Expect(listener.Close()).To(Succeed())
 
 	output, err := exec.Command("docker", "run", "-d", "--rm", "-p", fmt.Sprintf("%d:2379", port), "ghcr.io/takara9/etcd:3.6.5").CombinedOutput()
-	Expect(err).NotTo(HaveOccurred(), "failed to start etcd test container (output=%s)", strings.TrimSpace(string(output)))
+	Expect(err).NotTo(HaveOccurred(), "etcd テスト用コンテナを起動できませんでした (output=%s)", strings.TrimSpace(string(output)))
 	containerID := strings.TrimSpace(string(output))
 	DeferCleanup(func() {
 		_, _ = exec.Command("docker", "stop", containerID).CombinedOutput()
@@ -337,7 +337,7 @@ func startKubernetesEngineE2EElapsedProgress(label string) func() {
 			case <-done:
 				return
 			case <-ticker.C:
-				GinkgoWriter.Printf("%s: still in progress (elapsed=%s)\n", label, time.Since(start).Round(time.Second))
+				GinkgoWriter.Printf("%s: 処理中 (経過時間=%s)\n", label, time.Since(start).Round(time.Second))
 			}
 		}
 	}()
@@ -365,7 +365,7 @@ func logKubernetesEngineE2EOVSDiagnostics(bridgeName string) {
 	}
 	for _, command := range commands {
 		output, err := exec.Command(command[0], command[1:]...).CombinedOutput()
-		GinkgoWriter.Printf("OVS diagnostic: %s\nerror=%v\n%s\n", strings.Join(command, " "), err, strings.TrimSpace(string(output)))
+		GinkgoWriter.Printf("OVS 診断: %s\nerror=%v\n%s\n", strings.Join(command, " "), err, strings.TrimSpace(string(output)))
 	}
 }
 
@@ -380,7 +380,7 @@ func failOnKubernetesEngineE2EServerError(database *db.Database, engine api.Kube
 			if server.Status.Message != nil {
 				message = *server.Status.Message
 			}
-			return fmt.Errorf("KubernetesEngine node %s entered ERROR: %s", server.Metadata.Name, message)
+			return fmt.Errorf("KubernetesEngine のノード %s が ERROR になりました: %s", server.Metadata.Name, message)
 		}
 	}
 	return nil
@@ -410,7 +410,7 @@ func kubernetesEngineE2ENodeRegistered(engine api.KubernetesEngine, expectedName
 	defer cancel()
 	output, err := exec.CommandContext(ctx, "ip", "netns", "exec", namespace, "curl", "--fail", "--silent", "--show-error", "--cacert", caPath, "--cert", adminCertPath, "--key", adminKeyPath, endpoint).CombinedOutput()
 	if err != nil {
-		return false, fmt.Errorf("failed to list Kubernetes nodes: %w (output=%s)", err, strings.TrimSpace(string(output)))
+		return false, fmt.Errorf("Kubernetes ノードの一覧取得に失敗しました: %w (output=%s)", err, strings.TrimSpace(string(output)))
 	}
 	var nodeList kubernetesNodeList
 	if err := json.Unmarshal(output, &nodeList); err != nil {
@@ -432,11 +432,11 @@ func cleanupKubernetesEngineVMEndToEnd(ma *marmotd.Marmot, mkeController *kubern
 		}
 		servers, err := findKubernetesEngineNodeServers(ma.Db, engine)
 		if err != nil {
-			cleanupErrors = append(cleanupErrors, fmt.Errorf("failed to list node servers: %w", err))
+			cleanupErrors = append(cleanupErrors, fmt.Errorf("ノード用サーバーの一覧取得に失敗しました: %w", err))
 		}
 		for _, server := range servers {
 			if err := ma.Db.SetDeleteTimestamp(api.ServerID(server)); err != nil && !errors.Is(err, db.ErrNotFound) {
-				cleanupErrors = append(cleanupErrors, fmt.Errorf("failed to mark server %s for deletion: %w", server.Metadata.Name, err))
+				cleanupErrors = append(cleanupErrors, fmt.Errorf("サーバー %s を削除対象にできませんでした: %w", server.Metadata.Name, err))
 			}
 		}
 		deadline := time.Now().Add(3 * time.Minute)
@@ -448,16 +448,16 @@ func cleanupKubernetesEngineVMEndToEnd(ma *marmotd.Marmot, mkeController *kubern
 			}
 		}
 		if len(servers) > 0 {
-			cleanupErrors = append(cleanupErrors, fmt.Errorf("%d KubernetesEngine node server(s) remain", len(servers)))
+			cleanupErrors = append(cleanupErrors, fmt.Errorf("KubernetesEngine のノード用サーバーが %d 台残っています", len(servers)))
 		}
 		if engine.Status != nil && engine.Status.ControlPlaneIpAddress != nil {
 			if err := DeprovisionKubernetesEngineControlPlane(ma.Db, mkeController.mkeConf, engine); err != nil {
-				cleanupErrors = append(cleanupErrors, fmt.Errorf("failed to deprovision control plane: %w", err))
+				cleanupErrors = append(cleanupErrors, fmt.Errorf("コントロールプレーンの解体に失敗しました: %w", err))
 			}
 		}
 		if network, err := ma.Db.GetVirtualNetworkByName(kubernetesEngineNetworkName(engine)); err == nil {
 			if err := ma.DeleteVirtualNetwork(api.VirtualNetworkID(network)); err != nil {
-				cleanupErrors = append(cleanupErrors, fmt.Errorf("failed to delete KubernetesEngine network: %w", err))
+				cleanupErrors = append(cleanupErrors, fmt.Errorf("KubernetesEngine のネットワークの削除に失敗しました: %w", err))
 			}
 		}
 	}
@@ -472,10 +472,10 @@ func cleanupKubernetesEngineVMEndToEnd(ma *marmotd.Marmot, mkeController *kubern
 	}
 	if imageID != "" {
 		if err := ma.DeleteImageManage(imageID); err != nil && !errors.Is(err, db.ErrNotFound) {
-			cleanupErrors = append(cleanupErrors, fmt.Errorf("failed to delete image %s: %w", imageID, err))
+			cleanupErrors = append(cleanupErrors, fmt.Errorf("イメージ %s の削除に失敗しました: %w", imageID, err))
 		}
 	}
 	if len(cleanupErrors) > 0 {
-		Fail(fmt.Sprintf("cleanup failed: %v", errors.Join(cleanupErrors...)))
+		Fail(fmt.Sprintf("後始末に失敗しました: %v", errors.Join(cleanupErrors...)))
 	}
 }

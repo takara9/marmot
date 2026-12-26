@@ -14,7 +14,7 @@ import (
 )
 
 var _ = Describe("KubernetesEngineCA", func() {
-	It("creates the CA and is idempotent on repeated calls", func() {
+	It("CA を作成し、繰り返し呼んでも冪等である", func() {
 		pkiDir := GinkgoT().TempDir()
 
 		certPath, keyPath, err := EnsureKubernetesEngineCA(pkiDir, "demo")
@@ -35,7 +35,7 @@ var _ = Describe("KubernetesEngineCA", func() {
 		Expect(string(secondCert)).To(Equal(string(firstCert)))
 	})
 
-	It("rejects invalid cluster names", func() {
+	It("不正なクラスター名を拒否する", func() {
 		pkiDir := GinkgoT().TempDir()
 		_, _, err := EnsureKubernetesEngineCA(pkiDir, " ")
 		Expect(err).To(HaveOccurred())
@@ -45,7 +45,7 @@ var _ = Describe("KubernetesEngineCA", func() {
 })
 
 var _ = Describe("IssueKubernetesEngineCertificate", func() {
-	It("issues server and client certificates that verify against the CA and are cached", func() {
+	It("CA で検証できるサーバー証明書とクライアント証明書を発行し、再発行時は既存のものを使う", func() {
 		pkiDir := GinkgoT().TempDir()
 		caCertPath, _, err := EnsureKubernetesEngineCA(pkiDir, "demo")
 		Expect(err).NotTo(HaveOccurred())
@@ -92,7 +92,7 @@ var _ = Describe("IssueKubernetesEngineCertificate", func() {
 		Expect(string(secondCert)).To(Equal(string(firstCert)))
 	})
 
-	It("requires an existing CA", func() {
+	It("CA が存在しなければ、証明書を発行できない", func() {
 		pkiDir := GinkgoT().TempDir()
 		_, _, err := IssueKubernetesEngineCertificate(pkiDir, "demo", KubernetesEngineCertRequest{
 			Name:       "kube-apiserver",
@@ -102,7 +102,7 @@ var _ = Describe("IssueKubernetesEngineCertificate", func() {
 		Expect(err).To(HaveOccurred())
 	})
 
-	It("rejects an invalid certificate request name", func() {
+	It("不正な証明書リクエスト名を拒否する", func() {
 		pkiDir := GinkgoT().TempDir()
 		_, _, err := EnsureKubernetesEngineCA(pkiDir, "demo")
 		Expect(err).NotTo(HaveOccurred())
@@ -116,7 +116,8 @@ var _ = Describe("IssueKubernetesEngineCertificate", func() {
 })
 
 var _ = Describe("withKubernetesEnginePkiLock", func() {
-	It("serializes concurrent callers", func() {
+	It("同時に呼ばれた処理を直列化する", func() {
+		// 1つ目の呼び出しがロックを保持している間、2つ目の呼び出しはロックを取得できないこと
 		lockPath := filepath.Join(GinkgoT().TempDir(), ".test.lock")
 		started := make(chan struct{})
 		release := make(chan struct{})
@@ -145,7 +146,7 @@ var _ = Describe("withKubernetesEnginePkiLock", func() {
 
 		select {
 		case <-acquired:
-			Fail("second caller acquired lock before first caller released it")
+			Fail("1つ目の呼び出しが解放する前に、2つ目の呼び出しがロックを取得した")
 		case <-time.After(100 * time.Millisecond):
 		}
 
@@ -155,7 +156,7 @@ var _ = Describe("withKubernetesEnginePkiLock", func() {
 		select {
 		case <-acquired:
 		case <-time.After(time.Second):
-			Fail("second caller did not acquire lock after release")
+			Fail("解放された後も、2つ目の呼び出しがロックを取得できなかった")
 		}
 
 		for i := 0; i < 2; i++ {
@@ -164,6 +165,7 @@ var _ = Describe("withKubernetesEnginePkiLock", func() {
 	})
 })
 
+// assertCertVerifiesAgainstCA は、証明書が指定した用途で CA に対して検証できることを確認する。
 func assertCertVerifiesAgainstCA(caPool *x509.CertPool, certPath string, usage x509.ExtKeyUsage) {
 	certPEM, err := os.ReadFile(certPath)
 	Expect(err).NotTo(HaveOccurred())
@@ -180,7 +182,7 @@ func assertCertVerifiesAgainstCA(caPool *x509.CertPool, certPath string, usage x
 }
 
 var _ = Describe("KubernetesEnginePkiDirLayout", func() {
-	It("places CA files under the expected pki directory", func() {
+	It("CA のファイルを、期待する pki ディレクトリの下に配置する", func() {
 		pkiDir := GinkgoT().TempDir()
 		certPath, keyPath, err := EnsureKubernetesEngineCA(pkiDir, "demo")
 		Expect(err).NotTo(HaveOccurred())

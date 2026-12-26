@@ -2,13 +2,15 @@ package controller
 
 import (
 	"errors"
-	"testing"
 	"time"
 
 	"github.com/takara9/marmot/api"
 	"github.com/takara9/marmot/pkg/db"
 	"github.com/takara9/marmot/pkg/marmotd"
 	"github.com/takara9/marmot/pkg/util"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
 )
 
 type cordonCall struct {
@@ -189,6 +191,26 @@ func (e *clusterTestEnv) loop() {
 	e.c.clusterControllerLoop()
 }
 
+// firstDownConfirmation は、node2 のハートビート途絶を1回目に確認する。
+func (e *clusterTestEnv) firstDownConfirmation() {
+	e.store.hosts = hostsWithDownNode(e.now, healthHost("node2", 0, statePtr(api.Active)))
+	e.loop()
+}
+
+// secondDownConfirmation は、1回目に保存した Suspect を反映して、2回目の確認で node2 を Down にする。
+func (e *clusterTestEnv) secondDownConfirmation() {
+	e.store.hosts = hostsWithDownNode(e.now.Add(CLUSTER_CONTROLLER_INTERVAL), healthHost("node2", 0, statePtr(api.Suspect)))
+	e.loop()
+}
+
+// suspectNode は、node2 のハートビートが Suspect 閾値を超えて止まった状態で、制御ループを1回実行する。
+func (e *clusterTestEnv) suspectNode() {
+	node1 := withHeartbeat(healthHost("node1", 0, nil), e.now)
+	stale := e.now.Add(-(marmotd.SuspectHostThreshold + 5*time.Second))
+	e.store.hosts = []api.HostStatus{node1, withHeartbeat(healthHost("node2", 0, statePtr(api.Active)), stale)}
+	e.loop()
+}
+
 func withHeartbeat(h api.HostStatus, at time.Time) api.HostStatus {
 	h.LastUpdated = &at
 	return h
@@ -210,78 +232,6 @@ func hostsWithDownNode(now time.Time, node2 api.HostStatus) []api.HostStatus {
 	return []api.HostStatus{node1, withHeartbeat(node2, stale)}
 }
 
-func TestClusterControllerDoesNothingWithoutLeadership(t *testing.T) {
-	env := newClusterTestEnv(false)
-	env.store.hosts = hostsWithDownNode(env.now, healthHost("node2", 0, nil))
-	env.loop()
-	env.loop()
-	if len(env.store.healthCalls) != 0 || len(env.store.cordons) != 0 || len(env.store.statuses) != 0 {
-		t.Fatalf("a non-leader must not act: %+v", env.store)
-	}
-}
-
-func TestClusterControllerDoesNothingWhenTheClusterIsDisabled(t *testing.T) {
-	env := newClusterTestEnv(true)
-	env.store.clusterErr = db.ErrNotFound
-	env.store.hosts = hostsWithDownNode(env.now, healthHost("node2", 0, nil))
-	env.loop()
-	env.loop()
-	if len(env.store.healthCalls) != 0 || len(env.store.cordons) != 0 {
-		t.Fatalf("a single node must not be judged: %+v", env.store)
-	}
-}
-
-func TestClusterControllerMarksADownNode(t *testing.T) {
-	env := newClusterTestEnv(true)
-	node2 := healthHost("node2", 0, statePtr(api.Active))
-	env.store.servers = api.Servers{
-		serverOn("running", "node2", db.SERVER_RUNNING),
-		serverOn("starting", "node2", db.SERVER_STARTING),
-		serverOn("stopping", "node2", db.SERVER_STOPPING),
-		serverOn("stopped", "node2", db.SERVER_STOPPED),
-		serverOn("provisioning", "node2", db.SERVER_PROVISIONING),
-		serverOn("pending", "node2", db.SERVER_PENDING),
-		serverOn("other-node", "node3", db.SERVER_RUNNING),
-		{Metadata: api.Metadata{Name: "unassigned"}, Status: &api.Status{StatusCode: db.SERVER_RUNNING}},
-	}
-
-	env.store.hosts = hostsWithDownNode(env.now, node2)
-	env.loop()
-	if len(env.store.cordons) != 0 || len(env.store.statuses) != 0 {
-		t.Fatalf("the first confirmation must not act: cordons=%+v statuses=%+v", env.store.cordons, env.store.statuses)
-	}
-
-	// 1回目に保存した Suspect を反映して、2回目の確認で Down になる
-	hosts := hostsWithDownNode(env.now.Add(CLUSTER_CONTROLLER_INTERVAL), healthHost("node2", 0, statePtr(api.Suspect)))
-	env.store.hosts = hosts
-	env.loop()
-
-	last := env.store.healthCalls["node2"]
-	if len(last) == 0 || last[len(last)-1].State != api.Down || last[len(last)-1].JudgedBy != "node1" {
-		t.Fatalf("Down must be recorded by the leader: %+v", last)
-	}
-	if len(env.store.cordons) != 1 || env.store.cordons[0] != (cordonCall{"node2", true, api.Controller}) {
-		t.Fatalf("the Down node must be cordoned by the controller: %+v", env.store.cordons)
-	}
-
-	got := map[string]int{}
-	for _, s := range env.store.statuses {
-		if s.to != db.SERVER_UNKNOWN || s.msg == "" {
-			t.Fatalf("unexpected update: %+v", s)
-		}
-		got[s.id] = s.from
-	}
-	want := map[string]int{"running": db.SERVER_RUNNING, "starting": db.SERVER_STARTING, "stopping": db.SERVER_STOPPING}
-	if len(got) != len(want) {
-		t.Fatalf("updated servers = %v, want %v", got, want)
-	}
-	for id, from := range want {
-		if got[id] != from {
-			t.Fatalf("updated servers = %v, want %v", got, want)
-		}
-	}
-}
-
 func volumeOn(id, node, volType string, status int) api.Volume {
 	v := api.Volume{
 		Metadata: api.Metadata{Name: id},
@@ -293,58 +243,6 @@ func volumeOn(id, node, volType string, status int) api.Volume {
 	}
 	api.SetVolumeID(&v, id)
 	return v
-}
-
-func TestClusterControllerMarksOnlyNodeLocalAvailableVolumes(t *testing.T) {
-	env := newClusterTestEnv(true)
-	env.store.volumes = []api.Volume{
-		volumeOn("qcow2-vol", "node2", "qcow2", db.VOLUME_AVAILABLE),
-		volumeOn("lvm-vol", "node2", "lvm", db.VOLUME_AVAILABLE),
-		volumeOn("ceph-vol", "node2", "ceph", db.VOLUME_AVAILABLE),
-		volumeOn("pending-vol", "node2", "qcow2", db.VOLUME_PENDING),
-		volumeOn("provisioning-vol", "node2", "qcow2", db.VOLUME_PROVISIONING),
-		volumeOn("deleting-vol", "node2", "qcow2", db.VOLUME_DELETING),
-		volumeOn("error-vol", "node2", "qcow2", db.VOLUME_ERROR),
-		volumeOn("unavailable-vol", "node2", "qcow2", db.VOLUME_UNAVAILABLE),
-		volumeOn("other-node-vol", "node3", "qcow2", db.VOLUME_AVAILABLE),
-		volumeOn("unassigned-vol", "", "qcow2", db.VOLUME_AVAILABLE),
-	}
-
-	env.store.hosts = hostsWithDownNode(env.now, healthHost("node2", 0, statePtr(api.Active)))
-	env.loop()
-	if len(env.store.volStatuses) != 0 {
-		t.Fatalf("the first confirmation must not change volumes: %+v", env.store.volStatuses)
-	}
-
-	env.store.hosts = hostsWithDownNode(env.now.Add(CLUSTER_CONTROLLER_INTERVAL), healthHost("node2", 0, statePtr(api.Suspect)))
-	env.loop()
-
-	got := map[string]statusCall{}
-	for _, s := range env.store.volStatuses {
-		got[s.id] = s
-	}
-	if len(got) != 2 {
-		t.Fatalf("updated volumes = %+v, want only qcow2-vol and lvm-vol", env.store.volStatuses)
-	}
-	for _, id := range []string{"qcow2-vol", "lvm-vol"} {
-		s, ok := got[id]
-		if !ok || s.from != db.VOLUME_AVAILABLE || s.to != db.VOLUME_UNKNOWN || s.msg == "" {
-			t.Fatalf("volume %s: %+v", id, s)
-		}
-	}
-}
-
-func TestClusterControllerDoesNotChangeVolumesOfASuspectNode(t *testing.T) {
-	env := newClusterTestEnv(true)
-	env.store.volumes = []api.Volume{volumeOn("qcow2-vol", "node2", "qcow2", db.VOLUME_AVAILABLE)}
-	node1 := withHeartbeat(healthHost("node1", 0, nil), env.now)
-	stale := env.now.Add(-(marmotd.SuspectHostThreshold + 5*time.Second))
-	env.store.hosts = []api.HostStatus{node1, withHeartbeat(healthHost("node2", 0, statePtr(api.Active)), stale)}
-	env.loop()
-
-	if len(env.store.volStatuses) != 0 || env.store.getVolumes != 0 {
-		t.Fatalf("a Suspect node must not change volumes: %+v", env.store)
-	}
 }
 
 func imageOn(id, node, role string, status int) api.Image {
@@ -360,52 +258,6 @@ func imageOn(id, node, role string, status int) api.Image {
 		img.Metadata.NodeName = util.StringPtr(node)
 	}
 	return img
-}
-
-func TestClusterControllerMarksOnlyAvailableFollowerImages(t *testing.T) {
-	env := newClusterTestEnv(true)
-	env.store.images = []api.Image{
-		imageOn("follower-available", "node2", "follower", db.IMAGE_AVAILABLE),
-		imageOn("head-available", "node2", "head", db.IMAGE_AVAILABLE),
-		imageOn("no-role-available", "node2", "", db.IMAGE_AVAILABLE),
-		imageOn("follower-waiting", "node2", "follower", db.IMAGE_WAITING),
-		imageOn("follower-creating", "node2", "follower", db.IMAGE_CREATING),
-		imageOn("follower-failed", "node2", "follower", db.IMAGE_CREATION_FAILED),
-		imageOn("follower-deleting", "node2", "follower", db.IMAGE_DELETING),
-		imageOn("follower-deleted", "node2", "follower", db.IMAGE_DELETED),
-		imageOn("other-node", "node3", "follower", db.IMAGE_AVAILABLE),
-		imageOn("unassigned", "", "follower", db.IMAGE_AVAILABLE),
-	}
-
-	env.store.hosts = hostsWithDownNode(env.now, healthHost("node2", 0, statePtr(api.Active)))
-	env.loop()
-	if len(env.store.imgStatuses) != 0 {
-		t.Fatalf("the first confirmation must not change images: %+v", env.store.imgStatuses)
-	}
-
-	env.store.hosts = hostsWithDownNode(env.now.Add(CLUSTER_CONTROLLER_INTERVAL), healthHost("node2", 0, statePtr(api.Suspect)))
-	env.loop()
-
-	if len(env.store.imgStatuses) != 1 {
-		t.Fatalf("updated images = %+v, want only follower-available", env.store.imgStatuses)
-	}
-	s := env.store.imgStatuses[0]
-	if s.id != "follower-available" || s.from != db.IMAGE_AVAILABLE || s.to != db.IMAGE_UNKNOWN || s.msg == "" {
-		t.Fatalf("unexpected update: %+v", s)
-	}
-}
-
-func TestClusterControllerDoesNotChangeImagesOfASuspectNode(t *testing.T) {
-	env := newClusterTestEnv(true)
-	env.store.images = []api.Image{imageOn("follower-available", "node2", "follower", db.IMAGE_AVAILABLE)}
-	node1 := withHeartbeat(healthHost("node1", 0, nil), env.now)
-	stale := env.now.Add(-(marmotd.SuspectHostThreshold + 5*time.Second))
-	env.store.hosts = []api.HostStatus{node1, withHeartbeat(healthHost("node2", 0, statePtr(api.Active)), stale)}
-	env.loop()
-
-	if len(env.store.imgStatuses) != 0 || env.store.getImages != 0 {
-		t.Fatalf("a Suspect node must not change images: %+v", env.store)
-	}
 }
 
 func networkOn(id, node, role string, status int) api.VirtualNetwork {
@@ -431,67 +283,6 @@ func followerNetworkOn(id, node, headID string, status int) api.VirtualNetwork {
 	return n
 }
 
-func TestClusterControllerMarksFollowersAndHeadsWithoutFollowers(t *testing.T) {
-	env := newClusterTestEnv(true)
-	env.store.networks = []api.VirtualNetwork{
-		// node2 の対象：フォロワー、フォロワーを持たないヘッド（ラベルあり・なし）
-		followerNetworkOn("mgmt-follower-node2", "node2", "mgmt-head", db.NETWORK_ACTIVE),
-		networkOn("host-bridge-node2", "node2", "head", db.NETWORK_ACTIVE),
-		networkOn("labelless-node2", "node2", "", db.NETWORK_ACTIVE),
-		// node2 の対象外：フォロワーを持つヘッド
-		networkOn("head-with-followers-node2", "node2", "head", db.NETWORK_ACTIVE),
-		// node2 の対象外：ACTIVE 以外
-		followerNetworkOn("follower-waiting", "node2", "mgmt-head", db.NETWORK_WAITING),
-		networkOn("host-bridge-error", "node2", "head", db.NETWORK_ERROR),
-		networkOn("host-bridge-inactive", "node2", "head", db.NETWORK_INACTIVE),
-		networkOn("host-bridge-deleting", "node2", "head", db.NETWORK_DELETING),
-		networkOn("host-bridge-del-pending", "node2", "head", db.NETWORK_DEL_PENDING),
-		// 他のノード、割当なし
-		networkOn("host-bridge-node3", "node3", "head", db.NETWORK_ACTIVE),
-		networkOn("unassigned", "", "head", db.NETWORK_ACTIVE),
-		// ヘッドとフォロワーの関係を作る
-		networkOn("mgmt-head", "node1", "head", db.NETWORK_ACTIVE),
-		followerNetworkOn("follower-of-head-node3", "node3", "head-with-followers-node2", db.NETWORK_ACTIVE),
-	}
-
-	env.store.hosts = hostsWithDownNode(env.now, healthHost("node2", 0, statePtr(api.Active)))
-	env.loop()
-	if len(env.store.netStatuses) != 0 {
-		t.Fatalf("the first confirmation must not change networks: %+v", env.store.netStatuses)
-	}
-
-	env.store.hosts = hostsWithDownNode(env.now.Add(CLUSTER_CONTROLLER_INTERVAL), healthHost("node2", 0, statePtr(api.Suspect)))
-	env.loop()
-
-	got := map[string]statusCall{}
-	for _, s := range env.store.netStatuses {
-		got[s.id] = s
-	}
-	want := []string{"mgmt-follower-node2", "host-bridge-node2", "labelless-node2"}
-	if len(got) != len(want) {
-		t.Fatalf("updated networks = %+v, want %v", env.store.netStatuses, want)
-	}
-	for _, id := range want {
-		s, ok := got[id]
-		if !ok || s.from != db.NETWORK_ACTIVE || s.to != db.NETWORK_UNKNOWN || s.msg == "" {
-			t.Fatalf("network %s: %+v", id, s)
-		}
-	}
-}
-
-func TestClusterControllerDoesNotChangeNetworksOfASuspectNode(t *testing.T) {
-	env := newClusterTestEnv(true)
-	env.store.networks = []api.VirtualNetwork{networkOn("follower-active", "node2", "follower", db.NETWORK_ACTIVE)}
-	node1 := withHeartbeat(healthHost("node1", 0, nil), env.now)
-	stale := env.now.Add(-(marmotd.SuspectHostThreshold + 5*time.Second))
-	env.store.hosts = []api.HostStatus{node1, withHeartbeat(healthHost("node2", 0, statePtr(api.Active)), stale)}
-	env.loop()
-
-	if len(env.store.netStatuses) != 0 || env.store.getNetworks != 0 {
-		t.Fatalf("a Suspect node must not change networks: %+v", env.store)
-	}
-}
-
 func gatewayOn(id, node string, status int) api.Gateway {
 	g := api.Gateway{
 		Metadata: api.Metadata{Name: id},
@@ -502,50 +293,6 @@ func gatewayOn(id, node string, status int) api.Gateway {
 	}
 	api.SetGatewayID(&g, id)
 	return g
-}
-
-func TestClusterControllerMarksOnlyActiveGatewaysOfTheDownOwnerNode(t *testing.T) {
-	env := newClusterTestEnv(true)
-	env.store.gateways = []api.Gateway{
-		gatewayOn("active", "node2", db.GATEWAY_ACTIVE),
-		gatewayOn("pending", "node2", db.GATEWAY_PENDING),
-		gatewayOn("provisioning", "node2", db.GATEWAY_PROVISIONING),
-		gatewayOn("configuring", "node2", db.GATEWAY_CONFIGURING),
-		gatewayOn("failed", "node2", db.GATEWAY_FAILED),
-		gatewayOn("deleting", "node2", db.GATEWAY_DELETING),
-		gatewayOn("other-node", "node3", db.GATEWAY_ACTIVE),
-		gatewayOn("unassigned", "", db.GATEWAY_ACTIVE),
-	}
-
-	env.store.hosts = hostsWithDownNode(env.now, healthHost("node2", 0, statePtr(api.Active)))
-	env.loop()
-	if len(env.store.gwStatuses) != 0 {
-		t.Fatalf("the first confirmation must not change gateways: %+v", env.store.gwStatuses)
-	}
-
-	env.store.hosts = hostsWithDownNode(env.now.Add(CLUSTER_CONTROLLER_INTERVAL), healthHost("node2", 0, statePtr(api.Suspect)))
-	env.loop()
-
-	if len(env.store.gwStatuses) != 1 {
-		t.Fatalf("updated gateways = %+v, want only the active gateway of node2", env.store.gwStatuses)
-	}
-	s := env.store.gwStatuses[0]
-	if s.id != "active" || s.from != db.GATEWAY_ACTIVE || s.to != db.GATEWAY_UNKNOWN || s.msg == "" {
-		t.Fatalf("unexpected update: %+v", s)
-	}
-}
-
-func TestClusterControllerDoesNotChangeGatewaysOfASuspectNode(t *testing.T) {
-	env := newClusterTestEnv(true)
-	env.store.gateways = []api.Gateway{gatewayOn("active", "node2", db.GATEWAY_ACTIVE)}
-	node1 := withHeartbeat(healthHost("node1", 0, nil), env.now)
-	stale := env.now.Add(-(marmotd.SuspectHostThreshold + 5*time.Second))
-	env.store.hosts = []api.HostStatus{node1, withHeartbeat(healthHost("node2", 0, statePtr(api.Active)), stale)}
-	env.loop()
-
-	if len(env.store.gwStatuses) != 0 || env.store.getGateways != 0 {
-		t.Fatalf("a Suspect node must not change gateways: %+v", env.store)
-	}
 }
 
 func vpnOn(id, node string, status int) api.VpnGateway {
@@ -560,50 +307,6 @@ func vpnOn(id, node string, status int) api.VpnGateway {
 	return g
 }
 
-func TestClusterControllerMarksOnlyActiveVpnGatewaysOfTheDownOwnerNode(t *testing.T) {
-	env := newClusterTestEnv(true)
-	env.store.vpns = []api.VpnGateway{
-		vpnOn("active", "node2", db.VPN_GATEWAY_ACTIVE),
-		vpnOn("pending", "node2", db.VPN_GATEWAY_PENDING),
-		vpnOn("provisioning", "node2", db.VPN_GATEWAY_PROVISIONING),
-		vpnOn("configuring", "node2", db.VPN_GATEWAY_CONFIGURING),
-		vpnOn("failed", "node2", db.VPN_GATEWAY_FAILED),
-		vpnOn("deleting", "node2", db.VPN_GATEWAY_DELETING),
-		vpnOn("other-node", "node3", db.VPN_GATEWAY_ACTIVE),
-		vpnOn("unassigned", "", db.VPN_GATEWAY_ACTIVE),
-	}
-
-	env.store.hosts = hostsWithDownNode(env.now, healthHost("node2", 0, statePtr(api.Active)))
-	env.loop()
-	if len(env.store.vpnStatuses) != 0 {
-		t.Fatalf("the first confirmation must not change vpn gateways: %+v", env.store.vpnStatuses)
-	}
-
-	env.store.hosts = hostsWithDownNode(env.now.Add(CLUSTER_CONTROLLER_INTERVAL), healthHost("node2", 0, statePtr(api.Suspect)))
-	env.loop()
-
-	if len(env.store.vpnStatuses) != 1 {
-		t.Fatalf("updated vpn gateways = %+v, want only the active one of node2", env.store.vpnStatuses)
-	}
-	s := env.store.vpnStatuses[0]
-	if s.id != "active" || s.from != db.VPN_GATEWAY_ACTIVE || s.to != db.VPN_GATEWAY_UNKNOWN || s.msg == "" {
-		t.Fatalf("unexpected update: %+v", s)
-	}
-}
-
-func TestClusterControllerDoesNotChangeVpnGatewaysOfASuspectNode(t *testing.T) {
-	env := newClusterTestEnv(true)
-	env.store.vpns = []api.VpnGateway{vpnOn("active", "node2", db.VPN_GATEWAY_ACTIVE)}
-	node1 := withHeartbeat(healthHost("node1", 0, nil), env.now)
-	stale := env.now.Add(-(marmotd.SuspectHostThreshold + 5*time.Second))
-	env.store.hosts = []api.HostStatus{node1, withHeartbeat(healthHost("node2", 0, statePtr(api.Active)), stale)}
-	env.loop()
-
-	if len(env.store.vpnStatuses) != 0 || env.store.getVpns != 0 {
-		t.Fatalf("a Suspect node must not change vpn gateways: %+v", env.store)
-	}
-}
-
 func albOn(id, node string, status int) api.ApplicationLoadBalancer {
 	lb := api.ApplicationLoadBalancer{
 		Metadata: api.Metadata{Name: id},
@@ -614,57 +317,6 @@ func albOn(id, node string, status int) api.ApplicationLoadBalancer {
 	}
 	api.SetLoadBalancerID(&lb, id)
 	return lb
-}
-
-func TestClusterControllerMarksActiveAndDegradedLoadBalancersOfTheDownOwnerNode(t *testing.T) {
-	env := newClusterTestEnv(true)
-	env.store.lbs = []api.ApplicationLoadBalancer{
-		albOn("active", "node2", db.LOAD_BALANCER_ACTIVE),
-		albOn("degraded", "node2", db.LOAD_BALANCER_DEGRADED),
-		albOn("pending", "node2", db.LOAD_BALANCER_PENDING),
-		albOn("provisioning", "node2", db.LOAD_BALANCER_PROVISIONING),
-		albOn("configuring", "node2", db.LOAD_BALANCER_CONFIGURING),
-		albOn("failed", "node2", db.LOAD_BALANCER_FAILED),
-		albOn("deleting", "node2", db.LOAD_BALANCER_DELETING),
-		albOn("other-node", "node3", db.LOAD_BALANCER_ACTIVE),
-		albOn("unassigned", "", db.LOAD_BALANCER_ACTIVE),
-	}
-
-	env.store.hosts = hostsWithDownNode(env.now, healthHost("node2", 0, statePtr(api.Active)))
-	env.loop()
-	if len(env.store.lbStatuses) != 0 {
-		t.Fatalf("the first confirmation must not change load balancers: %+v", env.store.lbStatuses)
-	}
-
-	env.store.hosts = hostsWithDownNode(env.now.Add(CLUSTER_CONTROLLER_INTERVAL), healthHost("node2", 0, statePtr(api.Suspect)))
-	env.loop()
-
-	got := map[string]statusCall{}
-	for _, s := range env.store.lbStatuses {
-		got[s.id] = s
-	}
-	if len(got) != 2 {
-		t.Fatalf("updated load balancers = %+v, want active and degraded of node2", env.store.lbStatuses)
-	}
-	if s := got["active"]; s.from != db.LOAD_BALANCER_ACTIVE || s.to != db.LOAD_BALANCER_UNKNOWN || s.msg == "" {
-		t.Fatalf("active: %+v", s)
-	}
-	if s := got["degraded"]; s.from != db.LOAD_BALANCER_DEGRADED || s.to != db.LOAD_BALANCER_UNKNOWN || s.msg == "" {
-		t.Fatalf("degraded must be updated from DEGRADED: %+v", s)
-	}
-}
-
-func TestClusterControllerDoesNotChangeLoadBalancersOfASuspectNode(t *testing.T) {
-	env := newClusterTestEnv(true)
-	env.store.lbs = []api.ApplicationLoadBalancer{albOn("active", "node2", db.LOAD_BALANCER_ACTIVE)}
-	node1 := withHeartbeat(healthHost("node1", 0, nil), env.now)
-	stale := env.now.Add(-(marmotd.SuspectHostThreshold + 5*time.Second))
-	env.store.hosts = []api.HostStatus{node1, withHeartbeat(healthHost("node2", 0, statePtr(api.Active)), stale)}
-	env.loop()
-
-	if len(env.store.lbStatuses) != 0 || env.store.getLbs != 0 {
-		t.Fatalf("a Suspect node must not change load balancers: %+v", env.store)
-	}
 }
 
 func nlbOn(id, node string, status int) api.NetworkLoadBalancer {
@@ -679,165 +331,408 @@ func nlbOn(id, node string, status int) api.NetworkLoadBalancer {
 	return lb
 }
 
-func TestClusterControllerMarksActiveAndDegradedNetworkLoadBalancersOfTheDownOwnerNode(t *testing.T) {
-	env := newClusterTestEnv(true)
-	env.store.nlbs = []api.NetworkLoadBalancer{
-		nlbOn("active", "node2", db.NETWORK_LOAD_BALANCER_ACTIVE),
-		nlbOn("degraded", "node2", db.NETWORK_LOAD_BALANCER_DEGRADED),
-		nlbOn("pending", "node2", db.NETWORK_LOAD_BALANCER_PENDING),
-		nlbOn("provisioning", "node2", db.NETWORK_LOAD_BALANCER_PROVISIONING),
-		nlbOn("configuring", "node2", db.NETWORK_LOAD_BALANCER_CONFIGURING),
-		nlbOn("failed", "node2", db.NETWORK_LOAD_BALANCER_FAILED),
-		nlbOn("deleting", "node2", db.NETWORK_LOAD_BALANCER_DELETING),
-		nlbOn("other-node", "node3", db.NETWORK_LOAD_BALANCER_ACTIVE),
-		nlbOn("unassigned", "", db.NETWORK_LOAD_BALANCER_ACTIVE),
+// statusCallIDs は、更新対象になったリソースの ID 一覧を返す。
+func statusCallIDs(calls []statusCall) []string {
+	ids := make([]string, 0, len(calls))
+	for _, c := range calls {
+		ids = append(ids, c.id)
 	}
+	return ids
+}
 
-	env.store.hosts = hostsWithDownNode(env.now, healthHost("node2", 0, statePtr(api.Active)))
-	env.loop()
-	if len(env.store.nlbStatuses) != 0 {
-		t.Fatalf("the first confirmation must not change network load balancers: %+v", env.store.nlbStatuses)
-	}
-
-	env.store.hosts = hostsWithDownNode(env.now.Add(CLUSTER_CONTROLLER_INTERVAL), healthHost("node2", 0, statePtr(api.Suspect)))
-	env.loop()
-
-	got := map[string]statusCall{}
-	for _, s := range env.store.nlbStatuses {
-		got[s.id] = s
-	}
-	if len(got) != 2 {
-		t.Fatalf("updated network load balancers = %+v, want active and degraded of node2", env.store.nlbStatuses)
-	}
-	if s := got["active"]; s.from != db.NETWORK_LOAD_BALANCER_ACTIVE || s.to != db.NETWORK_LOAD_BALANCER_UNKNOWN || s.msg == "" {
-		t.Fatalf("active: %+v", s)
-	}
-	if s := got["degraded"]; s.from != db.NETWORK_LOAD_BALANCER_DEGRADED || s.to != db.NETWORK_LOAD_BALANCER_UNKNOWN || s.msg == "" {
-		t.Fatalf("degraded must be updated from DEGRADED: %+v", s)
+// expectStatusCalls は、更新呼び出しがすべて from から to への遷移で、メッセージ付きであることを検証する。
+func expectStatusCalls(calls []statusCall, from, to int) {
+	GinkgoHelper()
+	for _, c := range calls {
+		Expect(c.from).To(Equal(from), "id=%s", c.id)
+		Expect(c.to).To(Equal(to), "id=%s", c.id)
+		Expect(c.msg).NotTo(BeEmpty(), "id=%s", c.id)
 	}
 }
 
-func TestClusterControllerDoesNotChangeNetworkLoadBalancersOfASuspectNode(t *testing.T) {
-	env := newClusterTestEnv(true)
-	env.store.nlbs = []api.NetworkLoadBalancer{nlbOn("active", "node2", db.NETWORK_LOAD_BALANCER_ACTIVE)}
-	node1 := withHeartbeat(healthHost("node1", 0, nil), env.now)
-	stale := env.now.Add(-(marmotd.SuspectHostThreshold + 5*time.Second))
-	env.store.hosts = []api.HostStatus{node1, withHeartbeat(healthHost("node2", 0, statePtr(api.Active)), stale)}
-	env.loop()
-
-	if len(env.store.nlbStatuses) != 0 || env.store.getNlbs != 0 {
-		t.Fatalf("a Suspect node must not change network load balancers: %+v", env.store)
-	}
+func unschedulableBy(v api.HostStatusUnschedulableBy) *api.HostStatusUnschedulableBy {
+	return &v
 }
 
-func TestClusterControllerKeepsAnOperatorCordon(t *testing.T) {
-	env := newClusterTestEnv(true)
-	unschedulable := true
-	by := api.Operator
-	node2 := healthHost("node2", 0, statePtr(api.Suspect))
-	node2.Unschedulable = &unschedulable
-	node2.UnschedulableBy = &by
+var _ = Describe("クラスターコントローラー", func() {
+	var env *clusterTestEnv
 
-	env.store.hosts = hostsWithDownNode(env.now, node2)
-	env.loop()
-	env.store.hosts = hostsWithDownNode(env.now, node2)
-	env.loop()
+	BeforeEach(func() {
+		env = newClusterTestEnv(true)
+	})
 
-	if len(env.store.cordons) != 0 {
-		t.Fatalf("an existing cordon must not be touched: %+v", env.store.cordons)
-	}
-}
-
-func TestClusterControllerDoesNotCordonASuspectNode(t *testing.T) {
-	env := newClusterTestEnv(true)
-	node1 := withHeartbeat(healthHost("node1", 0, nil), env.now)
-	stale := env.now.Add(-(marmotd.SuspectHostThreshold + 5*time.Second))
-	env.store.hosts = []api.HostStatus{node1, withHeartbeat(healthHost("node2", 0, statePtr(api.Active)), stale)}
-	env.loop()
-
-	calls := env.store.healthCalls["node2"]
-	if len(calls) != 1 || calls[0].State != api.Suspect {
-		t.Fatalf("the node must be recorded as Suspect: %+v", calls)
-	}
-	if len(env.store.cordons) != 0 || len(env.store.statuses) != 0 {
-		t.Fatalf("a Suspect node must not be cordoned or have servers changed: %+v", env.store)
-	}
-	if env.store.getServers != 0 {
-		t.Fatalf("servers must not be listed for a Suspect node")
-	}
-}
-
-func TestClusterControllerUncordonsOnlyItsOwnCordon(t *testing.T) {
-	tests := []struct {
-		name string
-		by   *api.HostStatusUnschedulableBy
-		want int
-	}{
-		{"cordoned by the controller", func() *api.HostStatusUnschedulableBy { v := api.Controller; return &v }(), 1},
-		{"cordoned by an operator", func() *api.HostStatusUnschedulableBy { v := api.Operator; return &v }(), 0},
-		{"cordoned by an unknown setter", nil, 0},
-	}
-	for _, tc := range tests {
-		tc := tc
-		t.Run(tc.name, func(t *testing.T) {
-			env := newClusterTestEnv(true)
-			unschedulable := true
-			node2 := healthHost("node2", 2*time.Second, statePtr(api.Active))
-			node2.Unschedulable = &unschedulable
-			node2.UnschedulableBy = tc.by
-			node1 := withHeartbeat(healthHost("node1", 0, nil), env.now)
-			env.store.hosts = []api.HostStatus{node1, node2}
+	Describe("制御ループの実行条件", func() {
+		It("リーダーでなければ何もしない", func() {
+			env = newClusterTestEnv(false)
+			env.store.hosts = hostsWithDownNode(env.now, healthHost("node2", 0, nil))
+			env.loop()
 			env.loop()
 
-			if len(env.store.cordons) != tc.want {
-				t.Fatalf("cordon calls = %+v, want %d", env.store.cordons, tc.want)
+			Expect(env.store.healthCalls).To(BeEmpty())
+			Expect(env.store.cordons).To(BeEmpty())
+			Expect(env.store.statuses).To(BeEmpty())
+		})
+
+		It("クラスターが無効（単一ノード）なら判定しない", func() {
+			env.store.clusterErr = db.ErrNotFound
+			env.store.hosts = hostsWithDownNode(env.now, healthHost("node2", 0, nil))
+			env.loop()
+			env.loop()
+
+			Expect(env.store.healthCalls).To(BeEmpty())
+			Expect(env.store.cordons).To(BeEmpty())
+		})
+
+		It("状態を保存できないときは処置をしない", func() {
+			env.store.healthErr = errors.New("etcd down")
+			env.store.hosts = hostsWithDownNode(env.now, healthHost("node2", 0, statePtr(api.Down)))
+			env.loop()
+
+			Expect(env.store.cordons).To(BeEmpty())
+			Expect(env.store.statuses).To(BeEmpty())
+		})
+
+		It("判定がスキップされたときは何もしない", func() {
+			stale := env.now.Add(-(marmotd.DownHostThreshold + 10*time.Second))
+			env.store.hosts = []api.HostStatus{
+				withHeartbeat(healthHost("node1", 0, nil), env.now),
+				withHeartbeat(healthHost("node2", 0, statePtr(api.Active)), stale),
+				withHeartbeat(healthHost("node3", 0, statePtr(api.Active)), stale),
+				withHeartbeat(healthHost("node4", 0, statePtr(api.Active)), stale),
 			}
-			if tc.want == 1 && env.store.cordons[0] != (cordonCall{"node2", false, api.Controller}) {
-				t.Fatalf("unexpected call: %+v", env.store.cordons[0])
+			env.loop()
+			env.loop()
+
+			Expect(env.store.healthCalls).To(BeEmpty())
+			Expect(env.store.cordons).To(BeEmpty())
+			Expect(env.store.statuses).To(BeEmpty())
+		})
+
+		It("リーダーシップを失うと判定の回数をリセットする", func() {
+			leader := true
+			env.c.isLeader = func() bool { return leader }
+			env.store.hosts = hostsWithDownNode(env.now, healthHost("node2", 0, statePtr(api.Active)))
+			env.loop()
+			Expect(env.c.judge.nodes["node2"]).NotTo(BeNil(), "リーダーは回数を保持する")
+
+			leader = false
+			env.loop()
+			Expect(env.c.judge.nodes).To(BeEmpty())
+			Expect(env.c.lastRun.IsZero()).To(BeTrue())
+		})
+	})
+
+	Describe("ノードが Down になったとき", func() {
+		It("Down を記録し、コントローラー名義で cordon し、実行中のサーバーを UNKNOWN にする", func() {
+			env.store.servers = api.Servers{
+				serverOn("running", "node2", db.SERVER_RUNNING),
+				serverOn("starting", "node2", db.SERVER_STARTING),
+				serverOn("stopping", "node2", db.SERVER_STOPPING),
+				serverOn("stopped", "node2", db.SERVER_STOPPED),
+				serverOn("provisioning", "node2", db.SERVER_PROVISIONING),
+				serverOn("pending", "node2", db.SERVER_PENDING),
+				serverOn("other-node", "node3", db.SERVER_RUNNING),
+				{Metadata: api.Metadata{Name: "unassigned"}, Status: &api.Status{StatusCode: db.SERVER_RUNNING}},
+			}
+
+			env.firstDownConfirmation()
+			Expect(env.store.cordons).To(BeEmpty(), "1回目の確認では処置しない")
+			Expect(env.store.statuses).To(BeEmpty(), "1回目の確認では処置しない")
+
+			env.secondDownConfirmation()
+
+			calls := env.store.healthCalls["node2"]
+			Expect(calls).NotTo(BeEmpty())
+			Expect(calls[len(calls)-1].State).To(Equal(api.Down))
+			Expect(calls[len(calls)-1].JudgedBy).To(Equal("node1"))
+			Expect(env.store.cordons).To(Equal([]cordonCall{{"node2", true, api.Controller}}))
+
+			got := map[string]int{}
+			for _, s := range env.store.statuses {
+				Expect(s.to).To(Equal(db.SERVER_UNKNOWN))
+				Expect(s.msg).NotTo(BeEmpty())
+				got[s.id] = s.from
+			}
+			Expect(got).To(Equal(map[string]int{
+				"running":  db.SERVER_RUNNING,
+				"starting": db.SERVER_STARTING,
+				"stopping": db.SERVER_STOPPING,
+			}))
+		})
+
+		It("オペレーターが cordon 済みのノードには触れない", func() {
+			unschedulable := true
+			node2 := healthHost("node2", 0, statePtr(api.Suspect))
+			node2.Unschedulable = &unschedulable
+			node2.UnschedulableBy = unschedulableBy(api.Operator)
+
+			env.store.hosts = hostsWithDownNode(env.now, node2)
+			env.loop()
+			env.store.hosts = hostsWithDownNode(env.now, node2)
+			env.loop()
+
+			Expect(env.store.cordons).To(BeEmpty())
+		})
+	})
+
+	Describe("ノードが Suspect のとき", func() {
+		It("Suspect を記録するだけで、cordon もサーバーの変更もしない", func() {
+			env.suspectNode()
+
+			calls := env.store.healthCalls["node2"]
+			Expect(calls).To(HaveLen(1))
+			Expect(calls[0].State).To(Equal(api.Suspect))
+			Expect(env.store.cordons).To(BeEmpty())
+			Expect(env.store.statuses).To(BeEmpty())
+			Expect(env.store.getServers).To(BeZero(), "Suspect のノードではサーバーを列挙しない")
+		})
+
+		It("ボリュームを変更しない", func() {
+			env.store.volumes = []api.Volume{volumeOn("qcow2-vol", "node2", "qcow2", db.VOLUME_AVAILABLE)}
+			env.suspectNode()
+
+			Expect(env.store.volStatuses).To(BeEmpty())
+			Expect(env.store.getVolumes).To(BeZero())
+		})
+
+		It("イメージを変更しない", func() {
+			env.store.images = []api.Image{imageOn("follower-available", "node2", "follower", db.IMAGE_AVAILABLE)}
+			env.suspectNode()
+
+			Expect(env.store.imgStatuses).To(BeEmpty())
+			Expect(env.store.getImages).To(BeZero())
+		})
+
+		It("ネットワークを変更しない", func() {
+			env.store.networks = []api.VirtualNetwork{networkOn("follower-active", "node2", "follower", db.NETWORK_ACTIVE)}
+			env.suspectNode()
+
+			Expect(env.store.netStatuses).To(BeEmpty())
+			Expect(env.store.getNetworks).To(BeZero())
+		})
+
+		It("ゲートウェイを変更しない", func() {
+			env.store.gateways = []api.Gateway{gatewayOn("active", "node2", db.GATEWAY_ACTIVE)}
+			env.suspectNode()
+
+			Expect(env.store.gwStatuses).To(BeEmpty())
+			Expect(env.store.getGateways).To(BeZero())
+		})
+
+		It("VPN ゲートウェイを変更しない", func() {
+			env.store.vpns = []api.VpnGateway{vpnOn("active", "node2", db.VPN_GATEWAY_ACTIVE)}
+			env.suspectNode()
+
+			Expect(env.store.vpnStatuses).To(BeEmpty())
+			Expect(env.store.getVpns).To(BeZero())
+		})
+
+		It("ロードバランサーを変更しない", func() {
+			env.store.lbs = []api.ApplicationLoadBalancer{albOn("active", "node2", db.LOAD_BALANCER_ACTIVE)}
+			env.suspectNode()
+
+			Expect(env.store.lbStatuses).To(BeEmpty())
+			Expect(env.store.getLbs).To(BeZero())
+		})
+
+		It("ネットワークロードバランサーを変更しない", func() {
+			env.store.nlbs = []api.NetworkLoadBalancer{nlbOn("active", "node2", db.NETWORK_LOAD_BALANCER_ACTIVE)}
+			env.suspectNode()
+
+			Expect(env.store.nlbStatuses).To(BeEmpty())
+			Expect(env.store.getNlbs).To(BeZero())
+		})
+	})
+
+	Describe("Down ノードのリソースの扱い", func() {
+		It("ノードローカルで AVAILABLE のボリュームだけを UNKNOWN にする", func() {
+			env.store.volumes = []api.Volume{
+				volumeOn("qcow2-vol", "node2", "qcow2", db.VOLUME_AVAILABLE),
+				volumeOn("lvm-vol", "node2", "lvm", db.VOLUME_AVAILABLE),
+				volumeOn("ceph-vol", "node2", "ceph", db.VOLUME_AVAILABLE),
+				volumeOn("pending-vol", "node2", "qcow2", db.VOLUME_PENDING),
+				volumeOn("provisioning-vol", "node2", "qcow2", db.VOLUME_PROVISIONING),
+				volumeOn("deleting-vol", "node2", "qcow2", db.VOLUME_DELETING),
+				volumeOn("error-vol", "node2", "qcow2", db.VOLUME_ERROR),
+				volumeOn("unavailable-vol", "node2", "qcow2", db.VOLUME_UNAVAILABLE),
+				volumeOn("other-node-vol", "node3", "qcow2", db.VOLUME_AVAILABLE),
+				volumeOn("unassigned-vol", "", "qcow2", db.VOLUME_AVAILABLE),
+			}
+
+			env.firstDownConfirmation()
+			Expect(env.store.volStatuses).To(BeEmpty(), "1回目の確認ではボリュームを変更しない")
+
+			env.secondDownConfirmation()
+			Expect(statusCallIDs(env.store.volStatuses)).To(ConsistOf("qcow2-vol", "lvm-vol"))
+			expectStatusCalls(env.store.volStatuses, db.VOLUME_AVAILABLE, db.VOLUME_UNKNOWN)
+		})
+
+		It("AVAILABLE のフォロワーイメージだけを UNKNOWN にする", func() {
+			env.store.images = []api.Image{
+				imageOn("follower-available", "node2", "follower", db.IMAGE_AVAILABLE),
+				imageOn("head-available", "node2", "head", db.IMAGE_AVAILABLE),
+				imageOn("no-role-available", "node2", "", db.IMAGE_AVAILABLE),
+				imageOn("follower-waiting", "node2", "follower", db.IMAGE_WAITING),
+				imageOn("follower-creating", "node2", "follower", db.IMAGE_CREATING),
+				imageOn("follower-failed", "node2", "follower", db.IMAGE_CREATION_FAILED),
+				imageOn("follower-deleting", "node2", "follower", db.IMAGE_DELETING),
+				imageOn("follower-deleted", "node2", "follower", db.IMAGE_DELETED),
+				imageOn("other-node", "node3", "follower", db.IMAGE_AVAILABLE),
+				imageOn("unassigned", "", "follower", db.IMAGE_AVAILABLE),
+			}
+
+			env.firstDownConfirmation()
+			Expect(env.store.imgStatuses).To(BeEmpty(), "1回目の確認ではイメージを変更しない")
+
+			env.secondDownConfirmation()
+			Expect(statusCallIDs(env.store.imgStatuses)).To(ConsistOf("follower-available"))
+			expectStatusCalls(env.store.imgStatuses, db.IMAGE_AVAILABLE, db.IMAGE_UNKNOWN)
+		})
+
+		It("フォロワーと、フォロワーを持たないヘッドのネットワークを UNKNOWN にする", func() {
+			env.store.networks = []api.VirtualNetwork{
+				// node2 の対象：フォロワー、フォロワーを持たないヘッド（ラベルあり・なし）
+				followerNetworkOn("mgmt-follower-node2", "node2", "mgmt-head", db.NETWORK_ACTIVE),
+				networkOn("host-bridge-node2", "node2", "head", db.NETWORK_ACTIVE),
+				networkOn("labelless-node2", "node2", "", db.NETWORK_ACTIVE),
+				// node2 の対象外：フォロワーを持つヘッド
+				networkOn("head-with-followers-node2", "node2", "head", db.NETWORK_ACTIVE),
+				// node2 の対象外：ACTIVE 以外
+				followerNetworkOn("follower-waiting", "node2", "mgmt-head", db.NETWORK_WAITING),
+				networkOn("host-bridge-error", "node2", "head", db.NETWORK_ERROR),
+				networkOn("host-bridge-inactive", "node2", "head", db.NETWORK_INACTIVE),
+				networkOn("host-bridge-deleting", "node2", "head", db.NETWORK_DELETING),
+				networkOn("host-bridge-del-pending", "node2", "head", db.NETWORK_DEL_PENDING),
+				// 他のノード、割当なし
+				networkOn("host-bridge-node3", "node3", "head", db.NETWORK_ACTIVE),
+				networkOn("unassigned", "", "head", db.NETWORK_ACTIVE),
+				// ヘッドとフォロワーの関係を作る
+				networkOn("mgmt-head", "node1", "head", db.NETWORK_ACTIVE),
+				followerNetworkOn("follower-of-head-node3", "node3", "head-with-followers-node2", db.NETWORK_ACTIVE),
+			}
+
+			env.firstDownConfirmation()
+			Expect(env.store.netStatuses).To(BeEmpty(), "1回目の確認ではネットワークを変更しない")
+
+			env.secondDownConfirmation()
+			Expect(statusCallIDs(env.store.netStatuses)).To(ConsistOf("mgmt-follower-node2", "host-bridge-node2", "labelless-node2"))
+			expectStatusCalls(env.store.netStatuses, db.NETWORK_ACTIVE, db.NETWORK_UNKNOWN)
+		})
+
+		It("ACTIVE のゲートウェイだけを UNKNOWN にする", func() {
+			env.store.gateways = []api.Gateway{
+				gatewayOn("active", "node2", db.GATEWAY_ACTIVE),
+				gatewayOn("pending", "node2", db.GATEWAY_PENDING),
+				gatewayOn("provisioning", "node2", db.GATEWAY_PROVISIONING),
+				gatewayOn("configuring", "node2", db.GATEWAY_CONFIGURING),
+				gatewayOn("failed", "node2", db.GATEWAY_FAILED),
+				gatewayOn("deleting", "node2", db.GATEWAY_DELETING),
+				gatewayOn("other-node", "node3", db.GATEWAY_ACTIVE),
+				gatewayOn("unassigned", "", db.GATEWAY_ACTIVE),
+			}
+
+			env.firstDownConfirmation()
+			Expect(env.store.gwStatuses).To(BeEmpty(), "1回目の確認ではゲートウェイを変更しない")
+
+			env.secondDownConfirmation()
+			Expect(statusCallIDs(env.store.gwStatuses)).To(ConsistOf("active"))
+			expectStatusCalls(env.store.gwStatuses, db.GATEWAY_ACTIVE, db.GATEWAY_UNKNOWN)
+		})
+
+		It("ACTIVE の VPN ゲートウェイだけを UNKNOWN にする", func() {
+			env.store.vpns = []api.VpnGateway{
+				vpnOn("active", "node2", db.VPN_GATEWAY_ACTIVE),
+				vpnOn("pending", "node2", db.VPN_GATEWAY_PENDING),
+				vpnOn("provisioning", "node2", db.VPN_GATEWAY_PROVISIONING),
+				vpnOn("configuring", "node2", db.VPN_GATEWAY_CONFIGURING),
+				vpnOn("failed", "node2", db.VPN_GATEWAY_FAILED),
+				vpnOn("deleting", "node2", db.VPN_GATEWAY_DELETING),
+				vpnOn("other-node", "node3", db.VPN_GATEWAY_ACTIVE),
+				vpnOn("unassigned", "", db.VPN_GATEWAY_ACTIVE),
+			}
+
+			env.firstDownConfirmation()
+			Expect(env.store.vpnStatuses).To(BeEmpty(), "1回目の確認では VPN ゲートウェイを変更しない")
+
+			env.secondDownConfirmation()
+			Expect(statusCallIDs(env.store.vpnStatuses)).To(ConsistOf("active"))
+			expectStatusCalls(env.store.vpnStatuses, db.VPN_GATEWAY_ACTIVE, db.VPN_GATEWAY_UNKNOWN)
+		})
+
+		It("ACTIVE と DEGRADED のロードバランサーを UNKNOWN にする", func() {
+			env.store.lbs = []api.ApplicationLoadBalancer{
+				albOn("active", "node2", db.LOAD_BALANCER_ACTIVE),
+				albOn("degraded", "node2", db.LOAD_BALANCER_DEGRADED),
+				albOn("pending", "node2", db.LOAD_BALANCER_PENDING),
+				albOn("provisioning", "node2", db.LOAD_BALANCER_PROVISIONING),
+				albOn("configuring", "node2", db.LOAD_BALANCER_CONFIGURING),
+				albOn("failed", "node2", db.LOAD_BALANCER_FAILED),
+				albOn("deleting", "node2", db.LOAD_BALANCER_DELETING),
+				albOn("other-node", "node3", db.LOAD_BALANCER_ACTIVE),
+				albOn("unassigned", "", db.LOAD_BALANCER_ACTIVE),
+			}
+
+			env.firstDownConfirmation()
+			Expect(env.store.lbStatuses).To(BeEmpty(), "1回目の確認ではロードバランサーを変更しない")
+
+			env.secondDownConfirmation()
+			Expect(statusCallIDs(env.store.lbStatuses)).To(ConsistOf("active", "degraded"))
+			for _, s := range env.store.lbStatuses {
+				want := db.LOAD_BALANCER_ACTIVE
+				if s.id == "degraded" {
+					want = db.LOAD_BALANCER_DEGRADED
+				}
+				expectStatusCalls([]statusCall{s}, want, db.LOAD_BALANCER_UNKNOWN)
 			}
 		})
-	}
-}
 
-func TestClusterControllerDoesNotActWhenTheStateCannotBeSaved(t *testing.T) {
-	env := newClusterTestEnv(true)
-	env.store.healthErr = errors.New("etcd down")
-	env.store.hosts = hostsWithDownNode(env.now, healthHost("node2", 0, statePtr(api.Down)))
-	env.loop()
-	if len(env.store.cordons) != 0 || len(env.store.statuses) != 0 {
-		t.Fatalf("no action is allowed when the state is not saved: %+v", env.store)
-	}
-}
+		It("ACTIVE と DEGRADED のネットワークロードバランサーを UNKNOWN にする", func() {
+			env.store.nlbs = []api.NetworkLoadBalancer{
+				nlbOn("active", "node2", db.NETWORK_LOAD_BALANCER_ACTIVE),
+				nlbOn("degraded", "node2", db.NETWORK_LOAD_BALANCER_DEGRADED),
+				nlbOn("pending", "node2", db.NETWORK_LOAD_BALANCER_PENDING),
+				nlbOn("provisioning", "node2", db.NETWORK_LOAD_BALANCER_PROVISIONING),
+				nlbOn("configuring", "node2", db.NETWORK_LOAD_BALANCER_CONFIGURING),
+				nlbOn("failed", "node2", db.NETWORK_LOAD_BALANCER_FAILED),
+				nlbOn("deleting", "node2", db.NETWORK_LOAD_BALANCER_DELETING),
+				nlbOn("other-node", "node3", db.NETWORK_LOAD_BALANCER_ACTIVE),
+				nlbOn("unassigned", "", db.NETWORK_LOAD_BALANCER_ACTIVE),
+			}
 
-func TestClusterControllerDoesNothingWhenTheJudgementIsSkipped(t *testing.T) {
-	env := newClusterTestEnv(true)
-	stale := env.now.Add(-(marmotd.DownHostThreshold + 10*time.Second))
-	env.store.hosts = []api.HostStatus{
-		withHeartbeat(healthHost("node1", 0, nil), env.now),
-		withHeartbeat(healthHost("node2", 0, statePtr(api.Active)), stale),
-		withHeartbeat(healthHost("node3", 0, statePtr(api.Active)), stale),
-		withHeartbeat(healthHost("node4", 0, statePtr(api.Active)), stale),
-	}
-	env.loop()
-	env.loop()
-	if len(env.store.healthCalls) != 0 || len(env.store.cordons) != 0 || len(env.store.statuses) != 0 {
-		t.Fatalf("a skipped judgement must not act: %+v", env.store)
-	}
-}
+			env.firstDownConfirmation()
+			Expect(env.store.nlbStatuses).To(BeEmpty(), "1回目の確認ではネットワークロードバランサーを変更しない")
 
-func TestClusterControllerResetsCountsWhenLeadershipIsLost(t *testing.T) {
-	leader := true
-	env := newClusterTestEnv(true)
-	env.c.isLeader = func() bool { return leader }
-	env.store.hosts = hostsWithDownNode(env.now, healthHost("node2", 0, statePtr(api.Active)))
-	env.loop()
-	if env.c.judge.nodes["node2"] == nil {
-		t.Fatalf("the leader must keep counts")
-	}
+			env.secondDownConfirmation()
+			Expect(statusCallIDs(env.store.nlbStatuses)).To(ConsistOf("active", "degraded"))
+			for _, s := range env.store.nlbStatuses {
+				want := db.NETWORK_LOAD_BALANCER_ACTIVE
+				if s.id == "degraded" {
+					want = db.NETWORK_LOAD_BALANCER_DEGRADED
+				}
+				expectStatusCalls([]statusCall{s}, want, db.NETWORK_LOAD_BALANCER_UNKNOWN)
+			}
+		})
+	})
 
-	leader = false
-	env.loop()
-	if len(env.c.judge.nodes) != 0 || !env.c.lastRun.IsZero() {
-		t.Fatalf("counts must be discarded when leadership is lost: %+v", env.c.judge.nodes)
-	}
-}
+	Describe("ノードが復帰したとき", func() {
+		DescribeTable("cordon の設定者に応じて uncordon するか決める",
+			func(by *api.HostStatusUnschedulableBy, wantCalls int) {
+				unschedulable := true
+				node2 := healthHost("node2", 2*time.Second, statePtr(api.Active))
+				node2.Unschedulable = &unschedulable
+				node2.UnschedulableBy = by
+				node1 := withHeartbeat(healthHost("node1", 0, nil), env.now)
+				env.store.hosts = []api.HostStatus{node1, node2}
+				env.loop()
+
+				Expect(env.store.cordons).To(HaveLen(wantCalls))
+				if wantCalls == 1 {
+					Expect(env.store.cordons[0]).To(Equal(cordonCall{"node2", false, api.Controller}))
+				}
+			},
+			Entry("コントローラーが cordon した場合は uncordon する", unschedulableBy(api.Controller), 1),
+			Entry("オペレーターが cordon した場合は uncordon しない", unschedulableBy(api.Operator), 0),
+			Entry("設定者が不明な場合は uncordon しない", nil, 0),
+		)
+	})
+})

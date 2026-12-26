@@ -12,13 +12,13 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-// startTestSSHCommandServer starts a minimal in-process SSH server that accepts any
-// public key and, for each "exec" request, either:
-//   - immediately exits 0 (for any command not equal to hangCmd), or
-//   - never responds (to simulate a remote command that hangs forever, e.g. apt-get
-//     stuck on a dpkg lock).
+// startTestSSHCommandServer は、任意の公開鍵を受け付ける最小限のインプロセス SSH サーバーを起動する。
+// "exec" リクエストごとに、次のいずれかの動作をする。
+//   - hangCmd と等しくないコマンドは、直ちに終了コード 0 で終了する
+//   - hangCmd と等しいコマンドは、応答しない（dpkg のロックで apt-get が止まるような、
+//     永遠にハングするリモートコマンドを再現する）
 //
-// It returns the listener address and a teardown func.
+// リッスンしているアドレスと、後始末用の関数を返す。
 func startTestSSHCommandServer(hangCmd string, clientPub ssh.PublicKey) (string, func()) {
 	hostKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	Expect(err).NotTo(HaveOccurred())
@@ -84,8 +84,8 @@ func handleTestSSHConn(conn net.Conn, config *ssh.ServerConfig, hangCmd string, 
 				if req.WantReply {
 					_ = req.Reply(true, nil)
 				}
-				// payload encodes the command as a length-prefixed string; for this
-				// test we only need to distinguish the hang command from any other.
+				// ペイロードは、コマンドを長さ付き文字列としてエンコードしたもの。
+				// このテストでは、hangCmd とそれ以外を区別できれば十分。
 				cmd := string(req.Payload)
 				if len(cmd) >= 4 {
 					cmd = cmd[4:]
@@ -138,7 +138,8 @@ var _ = Describe("kubernetesEngineNodeSSHRunner timeout", func() {
 		return ssh.NewClient(clientConn, chans, reqs)
 	}
 
-	It("returns a timeout error instead of blocking forever when the remote command hangs", func() {
+	It("リモートコマンドがハングしても、永遠にブロックせず、タイムアウトのエラーを返す", func() {
+		// コマンドのタイムアウトを短くし、テスト終了時に元へ戻す
 		oldTimeout := kubernetesEngineNodeSSHCommandTimeout
 		kubernetesEngineNodeSSHCommandTimeout = 300 * time.Millisecond
 		defer func() { kubernetesEngineNodeSSHCommandTimeout = oldTimeout }()
@@ -155,7 +156,7 @@ var _ = Describe("kubernetesEngineNodeSSHRunner timeout", func() {
 		Expect(elapsed).To(BeNumerically("<", 2*time.Second))
 	})
 
-	It("still succeeds normally for commands that return promptly", func() {
+	It("すぐに返るコマンドは、従来どおり成功する", func() {
 		oldTimeout := kubernetesEngineNodeSSHCommandTimeout
 		kubernetesEngineNodeSSHCommandTimeout = 5 * time.Second
 		defer func() { kubernetesEngineNodeSSHCommandTimeout = oldTimeout }()

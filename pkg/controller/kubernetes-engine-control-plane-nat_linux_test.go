@@ -17,6 +17,7 @@ var _ = Describe("KubernetesEngineControlPlaneNAT", func() {
 		origEnableIPForward = controlPlaneEnableIPForward
 	)
 
+	// iptables / sysctl などの関数変数を退避し、各テストの終了後に元へ戻す
 	AfterEach(func() {
 		controlPlaneRunIPTables = origRunIPTables
 		controlPlaneRunSysctl = origRunSysctl
@@ -24,21 +25,21 @@ var _ = Describe("KubernetesEngineControlPlaneNAT", func() {
 		controlPlaneEnableIPForward = origEnableIPForward
 	})
 
-	It("rejects invalid inputs", func() {
+	It("不正な入力を拒否する", func() {
 		Expect(EnsureKubernetesEngineControlPlaneNAT("", "172.16.90.100", 6443)).To(HaveOccurred())
 		Expect(EnsureKubernetesEngineControlPlaneNAT("not-an-ip", "172.16.90.100", 6443)).To(HaveOccurred())
 		Expect(EnsureKubernetesEngineControlPlaneNAT("203.0.113.10", "not-an-ip", 6443)).To(HaveOccurred())
 		Expect(EnsureKubernetesEngineControlPlaneNAT("203.0.113.10", "172.16.90.100", 0)).To(HaveOccurred())
 	})
 
-	It("enables ip_forward and adds DNAT/MASQUERADE rules when absent", func() {
+	It("ip_forward を有効にし、ルールがなければ DNAT / MASQUERADE のルールを追加する", func() {
 		var iptablesCalls [][]string
 		controlPlaneEnableIPForward = func() error { return nil }
 		controlPlaneRunIPTables = func(args ...string) ([]byte, error) {
 			iptablesCalls = append(iptablesCalls, append([]string(nil), args...))
 			for _, a := range args {
 				if a == "-C" {
-					// -C (check) always reports "rule not found" so -A (add) is exercised.
+					// -C（確認）は常に「ルールなし」を返し、-A（追加）が実行されるようにする。
 					return nil, errors.New("rule not found")
 				}
 			}
@@ -73,7 +74,7 @@ var _ = Describe("KubernetesEngineControlPlaneNAT", func() {
 		Expect(sawMasqAdd).To(BeTrue())
 	})
 
-	It("skips adding rules that already exist (idempotent)", func() {
+	It("すでに存在するルールは追加しない（冪等）", func() {
 		controlPlaneEnableIPForward = func() error { return nil }
 		var addCalled bool
 		controlPlaneRunIPTables = func(args ...string) ([]byte, error) {
@@ -82,7 +83,7 @@ var _ = Describe("KubernetesEngineControlPlaneNAT", func() {
 					addCalled = true
 				}
 			}
-			// -C succeeds: rule already present.
+			// -C が成功する（ルールが既に存在する）。
 			return nil, nil
 		}
 
@@ -90,7 +91,7 @@ var _ = Describe("KubernetesEngineControlPlaneNAT", func() {
 		Expect(addCalled).To(BeFalse())
 	})
 
-	It("removes existing DNAT/MASQUERADE rules in reverse order", func() {
+	It("既存の DNAT / MASQUERADE のルールを、追加と逆の順序で削除する", func() {
 		var deleteChains []string
 		controlPlaneRunIPTables = func(args ...string) ([]byte, error) {
 			for i, a := range args {
@@ -98,7 +99,7 @@ var _ = Describe("KubernetesEngineControlPlaneNAT", func() {
 					deleteChains = append(deleteChains, args[i+1])
 				}
 			}
-			// -C succeeds: rule present, so -D will be attempted.
+			// -C が成功する（ルールが存在する）ため、-D（削除）が試行される。
 			return nil, nil
 		}
 
@@ -106,7 +107,7 @@ var _ = Describe("KubernetesEngineControlPlaneNAT", func() {
 		Expect(deleteChains).To(Equal([]string{"POSTROUTING", "OUTPUT", "PREROUTING"}))
 	})
 
-	It("skips removing rules that are already absent", func() {
+	It("すでに存在しないルールは削除しない", func() {
 		var deleteCalled bool
 		controlPlaneRunIPTables = func(args ...string) ([]byte, error) {
 			for _, a := range args {
@@ -114,7 +115,7 @@ var _ = Describe("KubernetesEngineControlPlaneNAT", func() {
 					deleteCalled = true
 				}
 			}
-			// -C always fails: rule absent.
+			// -C は常に失敗する（ルールが存在しない）。
 			return nil, errors.New("rule not found")
 		}
 
@@ -122,7 +123,7 @@ var _ = Describe("KubernetesEngineControlPlaneNAT", func() {
 		Expect(deleteCalled).To(BeFalse())
 	})
 
-	It("persists and applies net.ipv4.ip_forward=1", func() {
+	It("net.ipv4.ip_forward=1 を永続化して適用する", func() {
 		var writtenPath string
 		var writtenData []byte
 		var writtenMode os.FileMode

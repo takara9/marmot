@@ -8,436 +8,288 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"testing"
 	"time"
 
 	"github.com/takara9/marmot/api"
 	"github.com/takara9/marmot/pkg/db"
 	"github.com/takara9/marmot/pkg/marmotd"
 	"github.com/takara9/marmot/pkg/util"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
 )
 
-func TestGatewayControllerStateTransitions(t *testing.T) {
-	database := newGatewayTestDatabase(t)
-	setupGatewayAnsibleTestHooks(t, func(playbookPath, gatewayAddress, privateKeyPath string) error {
-		if _, err := os.Stat(playbookPath); err != nil {
+// Describe 名は、make test-gateway の focus（InternetGateway コントローラー）に一致させている。
+var _ = Describe("InternetGateway コントローラー 状態遷移・Ansible 設定", func() {
+	var (
+		database *db.Database
+		ctrl     *gwController
+	)
+
+	BeforeEach(func() {
+		database = newGatewayTestDatabase(GinkgoT())
+		ctrl = &gwController{
+			db:            database,
+			marmot:        &marmotd.Marmot{NodeName: "hvc", Db: database},
+			deletionDelay: 15 * time.Second,
+		}
+	})
+
+	getGateway := func(id string) api.Gateway {
+		GinkgoHelper()
+		gateway, err := database.GetGatewayById(id)
+		Expect(err).NotTo(HaveOccurred())
+		return gateway
+	}
+
+	// setRunning は、ゲートウェイの管理サーバーを RUNNING にする。
+	setRunning := func(serverID string) {
+		GinkgoHelper()
+		Expect(database.UpdateServerStatus(serverID, db.SERVER_RUNNING, "")).To(Succeed())
+	}
+
+	// backdateConfiguringSince は、SSH 待機の猶予時間が経過した状態を作る。
+	backdateConfiguringSince := func(gatewayID string) {
+		GinkgoHelper()
+		err := ctrl.updateGatewayLabels(gatewayID, func(labels map[string]interface{}) {
+			db.SetGatewayConfiguringSince(labels, time.Now().Add(-2*gatewaySSHReadinessTimeout))
+		})
+		Expect(err).NotTo(HaveOccurred())
+	}
+
+	// prepareGateway は、仮想ネットワーク、内部サーバー、ゲートウェイを作成して返す。
+	prepareGateway := func(name, publicIP string) api.Gateway {
+		GinkgoHelper()
+		_ = mustCreateVirtualNetwork(GinkgoT(), database, "web-servers")
+		mustCreateInternalServer(database, "server-10", "web-servers", "172.16.10.2")
+		return mustCreateGateway(database, name, "web-servers", publicIP)
+	}
+
+	// toConfiguring は、PENDING から PROVISIONING を経て CONFIGURING になるまで進める。
+	toConfiguring := func(created api.Gateway) (gatewayID, serverID string, configuring api.Gateway) {
+		GinkgoHelper()
+		gatewayID = api.GatewayID(created)
+		ctrl.reconcileGatewayPending(created)
+		afterPending := getGateway(gatewayID)
+		serverID = gatewayManagedServerID(afterPending)
+		setRunning(serverID)
+		ctrl.reconcileGatewayProvisioning(afterPending)
+		configuring = getGateway(gatewayID)
+		return gatewayID, serverID, configuring
+	}
+
+	It("PENDING から ACTIVE まで、各 reconcile で状態が遷移する", func() {
+		setupGatewayAnsibleTestHooks(func(playbookPath, gatewayAddress, privateKeyPath string) error {
+			_, err := os.Stat(playbookPath)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(strings.TrimSpace(gatewayAddress)).NotTo(BeEmpty())
+			Expect(strings.TrimSpace(privateKeyPath)).NotTo(BeEmpty())
+			return nil
+		})
+		createdGateway := prepareGateway("igw-unit", "192.168.1.110")
+		gatewayID := api.GatewayID(createdGateway)
+
+		ctrl.reconcileGatewayPending(createdGateway)
+		afterPending := getGateway(gatewayID)
+		Expect(afterPending.Status).NotTo(BeNil())
+		Expect(afterPending.Status.StatusCode).To(Equal(db.GATEWAY_PROVISIONING))
+
+		serverID := gatewayManagedServerID(afterPending)
+		Expect(strings.TrimSpace(serverID)).NotTo(BeEmpty(), "管理サーバー ID が空")
+		_, err := database.GetServerById(serverID)
+		Expect(err).NotTo(HaveOccurred())
+		setRunning(serverID)
+
+		ctrl.reconcileGatewayProvisioning(getGateway(gatewayID))
+		afterProvisioning := getGateway(gatewayID)
+		Expect(afterProvisioning.Status).NotTo(BeNil())
+		Expect(afterProvisioning.Status.StatusCode).To(Equal(db.GATEWAY_CONFIGURING))
+
+		ctrl.reconcileGatewayConfiguring(afterProvisioning)
+		afterConfiguring := getGateway(gatewayID)
+		Expect(afterConfiguring.Status).NotTo(BeNil())
+		Expect(afterConfiguring.Status.StatusCode).To(Equal(db.GATEWAY_ACTIVE))
+		if afterConfiguring.Status.Message != nil {
+			Expect(strings.TrimSpace(*afterConfiguring.Status.Message)).To(BeEmpty())
+		}
+	})
+
+	It("制御ループを3回実行すると、作成から ACTIVE まで遷移する", func() {
+		setupGatewayAnsibleTestHooks(func(playbookPath, gatewayAddress, privateKeyPath string) error {
+			_, err := os.Stat(playbookPath)
 			return err
+		})
+		createdGateway := prepareGateway("igw-int", "192.168.1.111")
+		gatewayID := api.GatewayID(createdGateway)
+
+		ctrl.gatewayControllerLoop()
+		afterFirstLoop := getGateway(gatewayID)
+		Expect(afterFirstLoop.Status).NotTo(BeNil())
+		Expect(afterFirstLoop.Status.StatusCode).To(Equal(db.GATEWAY_PROVISIONING))
+
+		serverID := gatewayManagedServerID(afterFirstLoop)
+		Expect(strings.TrimSpace(serverID)).NotTo(BeEmpty(), "1回目のループ後に管理サーバー ID が空")
+		setRunning(serverID)
+
+		ctrl.gatewayControllerLoop()
+		afterSecondLoop := getGateway(gatewayID)
+		Expect(afterSecondLoop.Status).NotTo(BeNil())
+		Expect(afterSecondLoop.Status.StatusCode).To(Equal(db.GATEWAY_CONFIGURING))
+
+		ctrl.gatewayControllerLoop()
+		afterThirdLoop := getGateway(gatewayID)
+		Expect(afterThirdLoop.Status).NotTo(BeNil())
+		Expect(afterThirdLoop.Status.StatusCode).To(Equal(db.GATEWAY_ACTIVE))
+		if afterThirdLoop.Status.Message != nil {
+			Expect(strings.TrimSpace(*afterThirdLoop.Status.Message)).To(BeEmpty())
 		}
-		if strings.TrimSpace(gatewayAddress) == "" || strings.TrimSpace(privateKeyPath) == "" {
-			t.Fatalf("ansible runner received empty arguments: gateway=%q key=%q", gatewayAddress, privateKeyPath)
-		}
-		return nil
-	})
-	ctrl := &gwController{
-		db:            database,
-		marmot:        &marmotd.Marmot{NodeName: "hvc", Db: database},
-		deletionDelay: 15 * time.Second,
-	}
-
-	_ = mustCreateVirtualNetwork(t, database, "web-servers")
-	mustCreateInternalServer(t, database, "server-10", "web-servers", "172.16.10.2")
-	createdGateway := mustCreateGateway(t, database, "igw-unit", "web-servers", "192.168.1.110")
-
-	ctrl.reconcileGatewayPending(createdGateway)
-
-	gatewayID := api.GatewayID(createdGateway)
-	gatewayAfterPending, err := database.GetGatewayById(gatewayID)
-	if err != nil {
-		t.Fatalf("GetGatewayById() failed after pending reconcile: %v", err)
-	}
-	if gatewayAfterPending.Status == nil || gatewayAfterPending.Status.StatusCode != db.GATEWAY_PROVISIONING {
-		t.Fatalf("gateway status after pending reconcile = %v, want %d(PROVISIONING)", gatewayAfterPending.Status, db.GATEWAY_PROVISIONING)
-	}
-
-	serverID := gatewayManagedServerID(gatewayAfterPending)
-	if strings.TrimSpace(serverID) == "" {
-		t.Fatalf("gateway managed server id is empty")
-	}
-	if _, err := database.GetServerById(serverID); err != nil {
-		t.Fatalf("GetServerById() failed for managed server %q: %v", serverID, err)
-	}
-
-	if err := database.UpdateServerStatus(serverID, db.SERVER_RUNNING, ""); err != nil {
-		t.Fatalf("UpdateServerStatus() failed for running transition: %v", err)
-	}
-
-	gatewayBeforeProvisioning, err := database.GetGatewayById(gatewayID)
-	if err != nil {
-		t.Fatalf("GetGatewayById() failed before provisioning reconcile: %v", err)
-	}
-	ctrl.reconcileGatewayProvisioning(gatewayBeforeProvisioning)
-	gatewayAfterProvisioning, err := database.GetGatewayById(gatewayID)
-	if err != nil {
-		t.Fatalf("GetGatewayById() failed after provisioning reconcile: %v", err)
-	}
-	if gatewayAfterProvisioning.Status == nil || gatewayAfterProvisioning.Status.StatusCode != db.GATEWAY_CONFIGURING {
-		t.Fatalf("gateway status after provisioning reconcile = %v, want %d(CONFIGURING)", gatewayAfterProvisioning.Status, db.GATEWAY_CONFIGURING)
-	}
-
-	ctrl.reconcileGatewayConfiguring(gatewayAfterProvisioning)
-
-	gatewayAfterConfiguring, err := database.GetGatewayById(gatewayID)
-	if err != nil {
-		t.Fatalf("GetGatewayById() failed after configuring reconcile: %v", err)
-	}
-	if gatewayAfterConfiguring.Status == nil || gatewayAfterConfiguring.Status.StatusCode != db.GATEWAY_ACTIVE {
-		t.Fatalf("gateway status after configuring reconcile = %v, want %d(ACTIVE)", gatewayAfterConfiguring.Status, db.GATEWAY_ACTIVE)
-	}
-	if gatewayAfterConfiguring.Status.Message != nil && strings.TrimSpace(*gatewayAfterConfiguring.Status.Message) != "" {
-		t.Fatalf("gateway message after configuring reconcile = %q, want empty", *gatewayAfterConfiguring.Status.Message)
-	}
-}
-
-func TestGatewayControllerLoopIntegration_CreateToActive(t *testing.T) {
-	database := newGatewayTestDatabase(t)
-	setupGatewayAnsibleTestHooks(t, func(playbookPath, gatewayAddress, privateKeyPath string) error {
-		if _, err := os.Stat(playbookPath); err != nil {
-			return err
-		}
-		return nil
-	})
-	ctrl := &gwController{
-		db:            database,
-		marmot:        &marmotd.Marmot{NodeName: "hvc", Db: database},
-		deletionDelay: 15 * time.Second,
-	}
-
-	_ = mustCreateVirtualNetwork(t, database, "web-servers")
-	mustCreateInternalServer(t, database, "server-10", "web-servers", "172.16.10.2")
-	createdGateway := mustCreateGateway(t, database, "igw-int", "web-servers", "192.168.1.111")
-	gatewayID := api.GatewayID(createdGateway)
-
-	ctrl.gatewayControllerLoop()
-
-	gatewayAfterFirstLoop, err := database.GetGatewayById(gatewayID)
-	if err != nil {
-		t.Fatalf("GetGatewayById() failed after first loop: %v", err)
-	}
-	if gatewayAfterFirstLoop.Status == nil || gatewayAfterFirstLoop.Status.StatusCode != db.GATEWAY_PROVISIONING {
-		t.Fatalf("gateway status after first loop = %v, want %d(PROVISIONING)", gatewayAfterFirstLoop.Status, db.GATEWAY_PROVISIONING)
-	}
-
-	serverID := gatewayManagedServerID(gatewayAfterFirstLoop)
-	if strings.TrimSpace(serverID) == "" {
-		t.Fatalf("gateway managed server id is empty after first loop")
-	}
-
-	if err := database.UpdateServerStatus(serverID, db.SERVER_RUNNING, ""); err != nil {
-		t.Fatalf("UpdateServerStatus() failed for running transition: %v", err)
-	}
-	ctrl.gatewayControllerLoop()
-
-	gatewayAfterSecondLoop, err := database.GetGatewayById(gatewayID)
-	if err != nil {
-		t.Fatalf("GetGatewayById() failed after second loop: %v", err)
-	}
-	if gatewayAfterSecondLoop.Status == nil || gatewayAfterSecondLoop.Status.StatusCode != db.GATEWAY_CONFIGURING {
-		t.Fatalf("gateway status after second loop = %v, want %d(CONFIGURING)", gatewayAfterSecondLoop.Status, db.GATEWAY_CONFIGURING)
-	}
-
-	ctrl.gatewayControllerLoop()
-
-	gatewayAfterThirdLoop, err := database.GetGatewayById(gatewayID)
-	if err != nil {
-		t.Fatalf("GetGatewayById() failed after third loop: %v", err)
-	}
-	if gatewayAfterThirdLoop.Status == nil || gatewayAfterThirdLoop.Status.StatusCode != db.GATEWAY_ACTIVE {
-		t.Fatalf("gateway status after third loop = %v, want %d(ACTIVE)", gatewayAfterThirdLoop.Status, db.GATEWAY_ACTIVE)
-	}
-	if gatewayAfterThirdLoop.Status.Message != nil && strings.TrimSpace(*gatewayAfterThirdLoop.Status.Message) != "" {
-		t.Fatalf("gateway message after third loop = %q, want empty", *gatewayAfterThirdLoop.Status.Message)
-	}
-}
-
-func TestGatewayControllerConfigRetryExceeded(t *testing.T) {
-	database := newGatewayTestDatabase(t)
-	setupGatewayAnsibleTestHooks(t, func(playbookPath, gatewayAddress, privateKeyPath string) error {
-		return fmt.Errorf("simulated ansible failure")
-	})
-	ctrl := &gwController{
-		db:            database,
-		marmot:        &marmotd.Marmot{NodeName: "hvc", Db: database},
-		deletionDelay: 15 * time.Second,
-	}
-
-	_ = mustCreateVirtualNetwork(t, database, "web-servers")
-	mustCreateInternalServer(t, database, "server-10", "web-servers", "172.16.10.2")
-	createdGateway := mustCreateGateway(t, database, "igw-retry", "web-servers", "192.168.1.112")
-	gatewayID := api.GatewayID(createdGateway)
-
-	ctrl.reconcileGatewayPending(createdGateway)
-	gatewayAfterPending, err := database.GetGatewayById(gatewayID)
-	if err != nil {
-		t.Fatalf("GetGatewayById() failed after pending reconcile: %v", err)
-	}
-	serverID := gatewayManagedServerID(gatewayAfterPending)
-	if err := database.UpdateServerStatus(serverID, db.SERVER_RUNNING, ""); err != nil {
-		t.Fatalf("UpdateServerStatus() failed for running transition: %v", err)
-	}
-	ctrl.reconcileGatewayProvisioning(gatewayAfterPending)
-
-	for i := 0; i < gatewayAnsibleMaxRetryCount; i++ {
-		gateway, err := database.GetGatewayById(gatewayID)
-		if err != nil {
-			t.Fatalf("GetGatewayById() failed in retry loop: %v", err)
-		}
-		ctrl.reconcileGatewayConfiguring(gateway)
-	}
-
-	failedGateway, err := database.GetGatewayById(gatewayID)
-	if err != nil {
-		t.Fatalf("GetGatewayById() failed after retry exhaustion: %v", err)
-	}
-	if failedGateway.Status == nil || failedGateway.Status.StatusCode != db.GATEWAY_FAILED {
-		t.Fatalf("gateway status after retry exhaustion = %v, want %d(FAILED)", failedGateway.Status, db.GATEWAY_FAILED)
-	}
-	if failedGateway.Metadata.Labels == nil {
-		t.Fatalf("gateway labels missing after retry exhaustion")
-	}
-	if got := db.GetGatewayAnsibleRetries(*failedGateway.Metadata.Labels); got != gatewayAnsibleMaxRetryCount {
-		t.Fatalf("ansible retries = %d, want %d", got, gatewayAnsibleMaxRetryCount)
-	}
-}
-
-// TestGatewayConfiguringWaitsForSSHReadiness は、SSH未応答の間はansibleRetriesを消費せず
-// CONFIGURINGで待機し、readiness timeout経過後は通常のリトライ経路へ移ることを確認する。
-func TestGatewayConfiguringWaitsForSSHReadiness(t *testing.T) {
-	database := newGatewayTestDatabase(t)
-
-	playbookCalls := 0
-	setupGatewayAnsibleTestHooks(t, func(playbookPath, gatewayAddress, privateKeyPath string) error {
-		playbookCalls++
-		return nil
 	})
 
-	reachable := false
-	oldProbe := isGatewaySSHReachable
-	isGatewaySSHReachable = func(string) bool { return reachable }
-	t.Cleanup(func() { isGatewaySSHReachable = oldProbe })
+	It("ansible の失敗が上限回数に達すると FAILED になる", func() {
+		setupGatewayAnsibleTestHooks(func(playbookPath, gatewayAddress, privateKeyPath string) error {
+			return fmt.Errorf("simulated ansible failure")
+		})
+		createdGateway := prepareGateway("igw-retry", "192.168.1.112")
+		gatewayID, _, _ := toConfiguring(createdGateway)
 
-	ctrl := &gwController{
-		db:            database,
-		marmot:        &marmotd.Marmot{NodeName: "hvc", Db: database},
-		deletionDelay: 15 * time.Second,
-	}
-
-	_ = mustCreateVirtualNetwork(t, database, "web-servers")
-	mustCreateInternalServer(t, database, "server-10", "web-servers", "172.16.10.2")
-	createdGateway := mustCreateGateway(t, database, "igw-readiness", "web-servers", "192.168.1.120")
-	gatewayID := api.GatewayID(createdGateway)
-
-	ctrl.reconcileGatewayPending(createdGateway)
-	afterPending, err := database.GetGatewayById(gatewayID)
-	if err != nil {
-		t.Fatalf("GetGatewayById() failed after pending reconcile: %v", err)
-	}
-	serverID := gatewayManagedServerID(afterPending)
-	if err := database.UpdateServerStatus(serverID, db.SERVER_RUNNING, ""); err != nil {
-		t.Fatalf("UpdateServerStatus() failed for running transition: %v", err)
-	}
-	ctrl.reconcileGatewayProvisioning(afterPending)
-	afterProvisioning, err := database.GetGatewayById(gatewayID)
-	if err != nil {
-		t.Fatalf("GetGatewayById() failed after provisioning reconcile: %v", err)
-	}
-	if afterProvisioning.Status == nil || afterProvisioning.Status.StatusCode != db.GATEWAY_CONFIGURING {
-		t.Fatalf("gateway status after provisioning reconcile = %v, want %d(CONFIGURING)", afterProvisioning.Status, db.GATEWAY_CONFIGURING)
-	}
-
-	// SSH not reachable yet: must stay in CONFIGURING without running ansible or consuming retries.
-	ctrl.reconcileGatewayConfiguring(afterProvisioning)
-	afterFirstWait, err := database.GetGatewayById(gatewayID)
-	if err != nil {
-		t.Fatalf("GetGatewayById() failed after first readiness wait: %v", err)
-	}
-	if afterFirstWait.Status == nil || afterFirstWait.Status.StatusCode != db.GATEWAY_CONFIGURING {
-		t.Fatalf("gateway status after first readiness wait = %v, want %d(CONFIGURING)", afterFirstWait.Status, db.GATEWAY_CONFIGURING)
-	}
-	if playbookCalls != 0 {
-		t.Fatalf("playbookCalls = %d, want 0 while SSH is not reachable", playbookCalls)
-	}
-	if got := db.GetGatewayAnsibleRetries(*afterFirstWait.Metadata.Labels); got != 0 {
-		t.Fatalf("ansibleRetries = %d, want 0 while waiting for SSH readiness", got)
-	}
-	if _, hasSince := db.GetGatewayConfiguringSince(*afterFirstWait.Metadata.Labels); !hasSince {
-		t.Fatalf("configuringSince label was not recorded")
-	}
-
-	// Simulate the readiness grace period having elapsed.
-	if err := ctrl.updateGatewayLabels(gatewayID, func(labels map[string]interface{}) {
-		db.SetGatewayConfiguringSince(labels, time.Now().Add(-2*gatewaySSHReadinessTimeout))
-	}); err != nil {
-		t.Fatalf("updateGatewayLabels() failed to backdate configuringSince: %v", err)
-	}
-	afterBackdate, err := database.GetGatewayById(gatewayID)
-	if err != nil {
-		t.Fatalf("GetGatewayById() failed after backdating configuringSince: %v", err)
-	}
-	ctrl.reconcileGatewayConfiguring(afterBackdate)
-	afterTimeout, err := database.GetGatewayById(gatewayID)
-	if err != nil {
-		t.Fatalf("GetGatewayById() failed after readiness timeout: %v", err)
-	}
-	if playbookCalls != 0 {
-		t.Fatalf("playbookCalls = %d, want 0 after readiness timeout without ansible attempt", playbookCalls)
-	}
-	if got := db.GetGatewayAnsibleRetries(*afterTimeout.Metadata.Labels); got != 1 {
-		t.Fatalf("ansibleRetries = %d, want 1 after readiness timeout falls back to retry accounting", got)
-	}
-	if afterTimeout.Status == nil || afterTimeout.Status.StatusCode != db.GATEWAY_CONFIGURING {
-		t.Fatalf("gateway status after readiness timeout = %v, want %d(CONFIGURING)", afterTimeout.Status, db.GATEWAY_CONFIGURING)
-	}
-
-	// Once SSH becomes reachable, ansible must run and the gateway must become ACTIVE.
-	reachable = true
-	ctrl.reconcileGatewayConfiguring(afterTimeout)
-	afterActive, err := database.GetGatewayById(gatewayID)
-	if err != nil {
-		t.Fatalf("GetGatewayById() failed after readiness success: %v", err)
-	}
-	if afterActive.Status == nil || afterActive.Status.StatusCode != db.GATEWAY_ACTIVE {
-		t.Fatalf("gateway status after readiness success = %v, want %d(ACTIVE)", afterActive.Status, db.GATEWAY_ACTIVE)
-	}
-	if playbookCalls != 1 {
-		t.Fatalf("playbookCalls = %d, want 1 after SSH becomes reachable", playbookCalls)
-	}
-	if afterActive.Metadata.Labels != nil {
-		if _, hasSince := db.GetGatewayConfiguringSince(*afterActive.Metadata.Labels); hasSince {
-			t.Fatalf("configuringSince label should be cleared once ACTIVE")
+		for i := 0; i < gatewayAnsibleMaxRetryCount; i++ {
+			ctrl.reconcileGatewayConfiguring(getGateway(gatewayID))
 		}
-	}
-}
 
-func TestGatewayConfiguringResetsSSHReadinessWhenManagedServerRecreated(t *testing.T) {
-	database := newGatewayTestDatabase(t)
-
-	playbookCalls := 0
-	setupGatewayAnsibleTestHooks(t, func(playbookPath, gatewayAddress, privateKeyPath string) error {
-		playbookCalls++
-		return nil
+		failedGateway := getGateway(gatewayID)
+		Expect(failedGateway.Status).NotTo(BeNil())
+		Expect(failedGateway.Status.StatusCode).To(Equal(db.GATEWAY_FAILED))
+		Expect(failedGateway.Metadata.Labels).NotTo(BeNil())
+		Expect(db.GetGatewayAnsibleRetries(*failedGateway.Metadata.Labels)).To(Equal(gatewayAnsibleMaxRetryCount))
 	})
 
-	reachable := false
-	oldProbe := isGatewaySSHReachable
-	isGatewaySSHReachable = func(string) bool { return reachable }
-	t.Cleanup(func() { isGatewaySSHReachable = oldProbe })
+	Context("SSH の到達性を待つとき", func() {
+		var (
+			playbookCalls int
+			reachable     bool
+		)
 
-	ctrl := &gwController{
-		db:            database,
-		marmot:        &marmotd.Marmot{NodeName: "hvc", Db: database},
-		deletionDelay: 15 * time.Second,
-	}
+		BeforeEach(func() {
+			playbookCalls = 0
+			reachable = false
+			setupGatewayAnsibleTestHooks(func(playbookPath, gatewayAddress, privateKeyPath string) error {
+				playbookCalls++
+				return nil
+			})
 
-	_ = mustCreateVirtualNetwork(t, database, "web-servers")
-	mustCreateInternalServer(t, database, "server-10", "web-servers", "172.16.10.2")
-	createdGateway := mustCreateGateway(t, database, "igw-recreate", "web-servers", "192.168.1.121")
-	gatewayID := api.GatewayID(createdGateway)
+			// このコンテキストでは SSH の到達性を個別に制御する
+			oldProbe := isGatewaySSHReachable
+			isGatewaySSHReachable = func(string) bool { return reachable }
+			DeferCleanup(func() { isGatewaySSHReachable = oldProbe })
+		})
 
-	ctrl.reconcileGatewayPending(createdGateway)
-	afterPending, err := database.GetGatewayById(gatewayID)
-	if err != nil {
-		t.Fatalf("GetGatewayById() failed after pending reconcile: %v", err)
-	}
-	oldServerID := gatewayManagedServerID(afterPending)
-	if err := database.UpdateServerStatus(oldServerID, db.SERVER_RUNNING, ""); err != nil {
-		t.Fatalf("UpdateServerStatus() failed for first running transition: %v", err)
-	}
-	ctrl.reconcileGatewayProvisioning(afterPending)
-	afterProvisioning, err := database.GetGatewayById(gatewayID)
-	if err != nil {
-		t.Fatalf("GetGatewayById() failed after provisioning reconcile: %v", err)
-	}
+		// SSH 未応答の間は ansibleRetries を消費せず CONFIGURING で待機し、
+		// 待機時間の超過後は通常のリトライ経路へ移ることを確認する。
+		It("SSH 未応答の間は CONFIGURING で待機し、タイムアウト後にリトライを数え、到達すると ACTIVE になる", func() {
+			createdGateway := prepareGateway("igw-readiness", "192.168.1.120")
+			gatewayID, _, afterProvisioning := toConfiguring(createdGateway)
+			Expect(afterProvisioning.Status).NotTo(BeNil())
+			Expect(afterProvisioning.Status.StatusCode).To(Equal(db.GATEWAY_CONFIGURING))
 
-	ctrl.reconcileGatewayConfiguring(afterProvisioning)
-	afterFirstWait, err := database.GetGatewayById(gatewayID)
-	if err != nil {
-		t.Fatalf("GetGatewayById() failed after first readiness wait: %v", err)
-	}
-	if afterFirstWait.Status == nil || afterFirstWait.Status.StatusCode != db.GATEWAY_CONFIGURING {
-		t.Fatalf("gateway status after first readiness wait = %v, want %d(CONFIGURING)", afterFirstWait.Status, db.GATEWAY_CONFIGURING)
-	}
-	if _, hasSince := db.GetGatewayConfiguringSince(*afterFirstWait.Metadata.Labels); !hasSince {
-		t.Fatalf("configuringSince label was not recorded before managed server recreation")
-	}
-	if err := ctrl.updateGatewayLabels(gatewayID, func(labels map[string]interface{}) {
-		db.SetGatewayConfiguringSince(labels, time.Now().Add(-2*gatewaySSHReadinessTimeout))
-	}); err != nil {
-		t.Fatalf("updateGatewayLabels() failed to backdate configuringSince: %v", err)
-	}
+			// SSH が未応答の間は、ansible を実行せず、リトライも消費せずに CONFIGURING のまま待つ
+			ctrl.reconcileGatewayConfiguring(afterProvisioning)
+			afterFirstWait := getGateway(gatewayID)
+			Expect(afterFirstWait.Status).NotTo(BeNil())
+			Expect(afterFirstWait.Status.StatusCode).To(Equal(db.GATEWAY_CONFIGURING))
+			Expect(playbookCalls).To(BeZero(), "SSH 未応答の間は ansible を実行しない")
+			Expect(db.GetGatewayAnsibleRetries(*afterFirstWait.Metadata.Labels)).To(BeZero(), "SSH 待機中はリトライを消費しない")
+			_, hasSince := db.GetGatewayConfiguringSince(*afterFirstWait.Metadata.Labels)
+			Expect(hasSince).To(BeTrue(), "configuringSince ラベルが記録されていない")
 
-	if err := database.DeleteServerById(oldServerID); err != nil {
-		t.Fatalf("DeleteServerById() failed for old managed server: %v", err)
-	}
-	newServerID, err := ctrl.ensureGatewayServerEntry(afterFirstWait)
-	if err != nil {
-		t.Fatalf("ensureGatewayServerEntry() failed for replacement managed server: %v", err)
-	}
-	if newServerID == oldServerID {
-		t.Fatalf("managed server id was not replaced: old=%q new=%q", oldServerID, newServerID)
-	}
-	if err := ctrl.ensureGatewayManagedServerLabel(gatewayID, newServerID); err != nil {
-		t.Fatalf("ensureGatewayManagedServerLabel() failed for replacement managed server: %v", err)
-	}
-	afterReassign, err := database.GetGatewayById(gatewayID)
-	if err != nil {
-		t.Fatalf("GetGatewayById() failed after reassigning managed server: %v", err)
-	}
-	if afterReassign.Metadata.Labels != nil {
-		if _, hasSince := db.GetGatewayConfiguringSince(*afterReassign.Metadata.Labels); hasSince {
-			t.Fatalf("configuringSince label should stay cleared after assigning a replacement server")
-		}
-	}
+			// 待機の猶予時間が経過した状態にする
+			backdateConfiguringSince(gatewayID)
+			ctrl.reconcileGatewayConfiguring(getGateway(gatewayID))
+			afterTimeout := getGateway(gatewayID)
+			Expect(playbookCalls).To(BeZero(), "タイムアウト後も ansible は実行しない")
+			Expect(db.GetGatewayAnsibleRetries(*afterTimeout.Metadata.Labels)).To(Equal(1), "タイムアウト後は通常のリトライとして数える")
+			Expect(afterTimeout.Status).NotTo(BeNil())
+			Expect(afterTimeout.Status.StatusCode).To(Equal(db.GATEWAY_CONFIGURING))
 
-	if err := database.UpdateServerStatus(newServerID, db.SERVER_RUNNING, ""); err != nil {
-		t.Fatalf("UpdateServerStatus() failed for replacement running transition: %v", err)
-	}
-	ctrl.reconcileGatewayConfiguring(afterReassign)
-	afterReplacementWait, err := database.GetGatewayById(gatewayID)
-	if err != nil {
-		t.Fatalf("GetGatewayById() failed after replacement readiness wait: %v", err)
-	}
-	if afterReplacementWait.Status == nil || afterReplacementWait.Status.StatusCode != db.GATEWAY_CONFIGURING {
-		t.Fatalf("gateway status after replacement readiness wait = %v, want %d(CONFIGURING)", afterReplacementWait.Status, db.GATEWAY_CONFIGURING)
-	}
-	if playbookCalls != 0 {
-		t.Fatalf("playbookCalls = %d, want 0 while replacement SSH is not reachable", playbookCalls)
-	}
-	if got := db.GetGatewayAnsibleRetries(*afterReplacementWait.Metadata.Labels); got != 0 {
-		t.Fatalf("ansibleRetries = %d, want 0 while replacement gateway is waiting for SSH readiness", got)
-	}
-	if _, hasSince := db.GetGatewayConfiguringSince(*afterReplacementWait.Metadata.Labels); !hasSince {
-		t.Fatalf("configuringSince label was not re-recorded for the replacement server")
-	}
-}
+			// SSH に到達できるようになったら、ansible を実行して ACTIVE になる
+			reachable = true
+			ctrl.reconcileGatewayConfiguring(afterTimeout)
+			afterActive := getGateway(gatewayID)
+			Expect(afterActive.Status).NotTo(BeNil())
+			Expect(afterActive.Status.StatusCode).To(Equal(db.GATEWAY_ACTIVE))
+			Expect(playbookCalls).To(Equal(1))
+			if afterActive.Metadata.Labels != nil {
+				_, hasSince := db.GetGatewayConfiguringSince(*afterActive.Metadata.Labels)
+				Expect(hasSince).To(BeFalse(), "ACTIVE になったら configuringSince ラベルは消える")
+			}
+		})
 
-func TestGatewayControllerDeletesGatewayWhenInternalServerMissing(t *testing.T) {
-	database := newGatewayTestDatabase(t)
-	setupGatewayAnsibleTestHooks(t, func(playbookPath, gatewayAddress, privateKeyPath string) error {
-		return nil
+		It("管理サーバーが再作成されたら、SSH 待機の計測をやり直す", func() {
+			createdGateway := prepareGateway("igw-recreate", "192.168.1.121")
+			gatewayID, oldServerID, afterProvisioning := toConfiguring(createdGateway)
+
+			ctrl.reconcileGatewayConfiguring(afterProvisioning)
+			afterFirstWait := getGateway(gatewayID)
+			Expect(afterFirstWait.Status).NotTo(BeNil())
+			Expect(afterFirstWait.Status.StatusCode).To(Equal(db.GATEWAY_CONFIGURING))
+			_, hasSince := db.GetGatewayConfiguringSince(*afterFirstWait.Metadata.Labels)
+			Expect(hasSince).To(BeTrue(), "管理サーバーの再作成前に configuringSince が記録されていない")
+			backdateConfiguringSince(gatewayID)
+
+			// 管理サーバーを削除して、置き換えのサーバーを作成する
+			Expect(database.DeleteServerById(oldServerID)).To(Succeed())
+			newServerID, err := ctrl.ensureGatewayServerEntry(afterFirstWait)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(newServerID).NotTo(Equal(oldServerID), "管理サーバー ID が置き換わっていない")
+			Expect(ctrl.ensureGatewayManagedServerLabel(gatewayID, newServerID)).To(Succeed())
+
+			afterReassign := getGateway(gatewayID)
+			if afterReassign.Metadata.Labels != nil {
+				_, hasSince := db.GetGatewayConfiguringSince(*afterReassign.Metadata.Labels)
+				Expect(hasSince).To(BeFalse(), "置き換えのサーバーを割り当てた後は configuringSince がクリアされたまま")
+			}
+
+			setRunning(newServerID)
+			ctrl.reconcileGatewayConfiguring(afterReassign)
+			afterReplacementWait := getGateway(gatewayID)
+			Expect(afterReplacementWait.Status).NotTo(BeNil())
+			Expect(afterReplacementWait.Status.StatusCode).To(Equal(db.GATEWAY_CONFIGURING))
+			Expect(playbookCalls).To(BeZero(), "置き換えのサーバーに SSH 未到達の間は ansible を実行しない")
+			Expect(db.GetGatewayAnsibleRetries(*afterReplacementWait.Metadata.Labels)).To(BeZero(), "置き換えのサーバーの SSH 待機中はリトライを消費しない")
+			_, hasSince = db.GetGatewayConfiguringSince(*afterReplacementWait.Metadata.Labels)
+			Expect(hasSince).To(BeTrue(), "置き換えのサーバーで configuringSince が再記録されていない")
+		})
 	})
-	ctrl := &gwController{
-		db:            database,
-		marmot:        &marmotd.Marmot{NodeName: "hvc", Db: database},
-		deletionDelay: 15 * time.Second,
-	}
 
-	_ = mustCreateVirtualNetwork(t, database, "web-servers")
-	internalServer := mustCreateInternalServer(t, database, "server-10", "web-servers", "172.16.10.2")
-	createdGateway := mustCreateGateway(t, database, "igw-missing-target", "web-servers", "192.168.1.113")
+	It("内部サーバーが存在しなくなったゲートウェイを削除する", func() {
+		setupGatewayAnsibleTestHooks(func(playbookPath, gatewayAddress, privateKeyPath string) error {
+			return nil
+		})
+		_ = mustCreateVirtualNetwork(GinkgoT(), database, "web-servers")
+		internalServer := mustCreateInternalServer(database, "server-10", "web-servers", "172.16.10.2")
+		createdGateway := mustCreateGateway(database, "igw-missing-target", "web-servers", "192.168.1.113")
 
-	ctrl.reconcileGatewayPending(createdGateway)
+		ctrl.reconcileGatewayPending(createdGateway)
+		Expect(database.DeleteServerById(api.ServerID(internalServer))).To(Succeed())
 
-	if err := database.DeleteServerById(api.ServerID(internalServer)); err != nil {
-		t.Fatalf("DeleteServerById() failed for internal server: %v", err)
-	}
+		ctrl.gatewayControllerLoop()
 
-	ctrl.gatewayControllerLoop()
+		_, err := database.GetGatewayById(api.GatewayID(createdGateway))
+		Expect(errors.Is(err, db.ErrNotFound)).To(BeTrue(), "GetGatewayById() error = %v, want ErrNotFound", err)
+	})
+})
 
-	_, err := database.GetGatewayById(api.GatewayID(createdGateway))
-	if !errors.Is(err, db.ErrNotFound) {
-		t.Fatalf("GetGatewayById() error = %v, want ErrNotFound", err)
-	}
-}
+var _ = Describe("InternetGateway コントローラー firstHostAddressFromCIDR", func() {
+	It("IPv4 の CIDR から先頭のホストアドレスを返す", func() {
+		got, err := firstHostAddressFromCIDR("172.16.30.0/24")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(got).To(Equal("172.16.30.1"))
+	})
+
+	It("IPv6 の CIDR は拒否する", func() {
+		_, err := firstHostAddressFromCIDR("2001:db8::/64")
+		Expect(err).To(HaveOccurred())
+	})
+})
 
 // testingT は *testing.T と Ginkgo の GinkgoT() の両方を受け取れるテストヘルパー用の最小インターフェース。
 type testingT interface {
@@ -464,8 +316,8 @@ func mustCreateVirtualNetwork(t testingT, database *db.Database, name string) ap
 	return vnet
 }
 
-func mustCreateGateway(t *testing.T, database *db.Database, name, internalNetwork, publicIP string) api.Gateway {
-	t.Helper()
+func mustCreateGateway(database *db.Database, name, internalNetwork, publicIP string) api.Gateway {
+	GinkgoHelper()
 	gateway, err := database.CreateGateway(api.Gateway{
 		ApiVersion: "v1",
 		Kind:       "Gateway",
@@ -480,17 +332,13 @@ func mustCreateGateway(t *testing.T, database *db.Database, name, internalNetwor
 			ServerPorts:            []string{"80/tcp"},
 		},
 	})
-	if err != nil {
-		t.Fatalf("CreateGateway() failed: %v", err)
-	}
-	if strings.TrimSpace(api.GatewayID(gateway)) == "" {
-		t.Fatalf("CreateGateway() returned empty gateway id")
-	}
+	Expect(err).NotTo(HaveOccurred())
+	Expect(strings.TrimSpace(api.GatewayID(gateway))).NotTo(BeEmpty(), "CreateGateway() returned empty gateway id")
 	return gateway
 }
 
-func mustCreateInternalServer(t *testing.T, database *db.Database, name, networkName, ipAddress string) api.Server {
-	t.Helper()
+func mustCreateInternalServer(database *db.Database, name, networkName, ipAddress string) api.Server {
+	GinkgoHelper()
 	server, err := database.MakeServerEntry(api.Server{
 		ApiVersion: "v1",
 		Kind:       "Server",
@@ -505,36 +353,32 @@ func mustCreateInternalServer(t *testing.T, database *db.Database, name, network
 			}},
 		},
 	})
-	if err != nil {
-		t.Fatalf("MakeServerEntry() failed for internal server: %v", err)
-	}
-	if err := database.UpdateServerStatus(api.ServerID(server), db.SERVER_RUNNING, ""); err != nil {
-		t.Fatalf("UpdateServerStatus() failed for running transition: %v", err)
-	}
+	Expect(err).NotTo(HaveOccurred())
+	Expect(database.UpdateServerStatus(api.ServerID(server), db.SERVER_RUNNING, "")).To(Succeed())
 	return server
 }
 
-func setupGatewayAnsibleTestHooks(t *testing.T, runner func(playbookPath, gatewayAddress, privateKeyPath string) error) {
-	t.Helper()
+// setupGatewayAnsibleTestHooks は、ansible の実行、プレイブックの出力先、秘密鍵、SSH 到達性の確認を
+// テスト用に差し替え、テスト終了時に元へ戻す。
+func setupGatewayAnsibleTestHooks(runner func(playbookPath, gatewayAddress, privateKeyPath string) error) {
+	GinkgoHelper()
 	oldRunner := runGatewayPlaybook
 	oldDir := gatewayPlaybookDir
 	oldKey := gatewayPrivateKeyPath
 	oldProbe := isGatewaySSHReachable
 
-	tempDir := t.TempDir()
+	tempDir := GinkgoT().TempDir()
 	keyPath := filepath.Join(tempDir, "private.key")
-	if err := os.WriteFile(keyPath, []byte("dummy-private-key"), 0o600); err != nil {
-		t.Fatalf("WriteFile() failed for test private key: %v", err)
-	}
+	Expect(os.WriteFile(keyPath, []byte("dummy-private-key"), 0o600)).To(Succeed())
 
 	runGatewayPlaybook = runner
 	gatewayPlaybookDir = filepath.Join(tempDir, "playbooks")
 	gatewayPrivateKeyPath = keyPath
-	// SSH到達性は別テスト(TestGatewayConfiguringWaitsForSSHReadiness)で個別に検証するため、
+	// SSH 到達性は「SSH の到達性を待つとき」のコンテキストで個別に検証するため、
 	// 既存のシナリオでは常に到達済み扱いにしてゲートをバイパスする。
 	isGatewaySSHReachable = func(string) bool { return true }
 
-	t.Cleanup(func() {
+	DeferCleanup(func() {
 		runGatewayPlaybook = oldRunner
 		gatewayPlaybookDir = oldDir
 		gatewayPrivateKeyPath = oldKey
@@ -611,22 +455,4 @@ func getFreeTCPPort(t testingT) int {
 		t.Fatalf("listener address is not TCP")
 	}
 	return addr.Port
-}
-
-func TestFirstHostAddressFromCIDR(t *testing.T) {
-	t.Run("ipv4", func(t *testing.T) {
-		got, err := firstHostAddressFromCIDR("172.16.30.0/24")
-		if err != nil {
-			t.Fatalf("firstHostAddressFromCIDR() failed: %v", err)
-		}
-		if got != "172.16.30.1" {
-			t.Fatalf("firstHostAddressFromCIDR() = %q, want %q", got, "172.16.30.1")
-		}
-	})
-
-	t.Run("ipv6 rejected", func(t *testing.T) {
-		if _, err := firstHostAddressFromCIDR("2001:db8::/64"); err == nil {
-			t.Fatalf("firstHostAddressFromCIDR() expected error for IPv6 CIDR")
-		}
-	})
 }

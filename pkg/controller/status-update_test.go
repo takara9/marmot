@@ -4,42 +4,38 @@ import (
 	"bytes"
 	"errors"
 	"log/slog"
-	"strings"
-	"testing"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
 )
 
-func captureDefaultLogger(t *testing.T) *bytes.Buffer {
-	t.Helper()
+// captureDefaultLogger は、デフォルトロガーの出力をバッファに取得し、テスト終了時に元へ戻す。
+func captureDefaultLogger() *bytes.Buffer {
+	GinkgoHelper()
 	var buf bytes.Buffer
 	old := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
-	t.Cleanup(func() { slog.SetDefault(old) })
+	DeferCleanup(func() { slog.SetDefault(old) })
 	return &buf
 }
 
-func TestLogStatusUpdateError_LogsFailureAndReturnsError(t *testing.T) {
-	buf := captureDefaultLogger(t)
-	want := errors.New("etcd unavailable")
+var _ = Describe("logStatusUpdateError", func() {
+	It("失敗を ERROR ログに出力し、元のエラーをそのまま返す", func() {
+		buf := captureDefaultLogger()
+		want := errors.New("etcd unavailable")
 
-	got := logStatusUpdateError("gateway", "gw-1", 7, want)
+		got := logStatusUpdateError("gateway", "gw-1", 7, want)
 
-	if !errors.Is(got, want) {
-		t.Fatalf("logStatusUpdateError() = %v, want %v", got, want)
-	}
-	for _, s := range []string{"level=ERROR", "resource=gateway", "id=gw-1", "status=7", "etcd unavailable"} {
-		if !strings.Contains(buf.String(), s) {
-			t.Fatalf("log output %q does not contain %q", buf.String(), s)
+		Expect(errors.Is(got, want)).To(BeTrue(), "元のエラーを返す")
+		for _, s := range []string{"level=ERROR", "resource=gateway", "id=gw-1", "status=7", "etcd unavailable"} {
+			Expect(buf.String()).To(ContainSubstring(s))
 		}
-	}
-}
+	})
 
-func TestLogStatusUpdateError_NoLogOnSuccess(t *testing.T) {
-	buf := captureDefaultLogger(t)
+	It("成功したとき（エラーなし）は、ログを出力せず nil を返す", func() {
+		buf := captureDefaultLogger()
 
-	if err := logStatusUpdateError("gateway", "gw-1", 7, nil); err != nil {
-		t.Fatalf("logStatusUpdateError() = %v, want nil", err)
-	}
-	if buf.Len() != 0 {
-		t.Fatalf("unexpected log output: %q", buf.String())
-	}
-}
+		Expect(logStatusUpdateError("gateway", "gw-1", 7, nil)).To(Succeed())
+		Expect(buf.Len()).To(BeZero(), "ログが出力されてはならない: %q", buf.String())
+	})
+})

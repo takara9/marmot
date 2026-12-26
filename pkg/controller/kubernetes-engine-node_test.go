@@ -12,7 +12,7 @@ import (
 )
 
 var _ = Describe("KubernetesEngineNode", func() {
-	It("builds a node server spec with resources, networks and labels", func() {
+	It("リソース、ネットワーク、ラベルを持つノードのサーバー仕様を組み立てる", func() {
 		external := "host-bridge"
 		cpu := 4
 		memory := 8192
@@ -35,6 +35,7 @@ var _ = Describe("KubernetesEngineNode", func() {
 		Expect(server.Spec.Cpu).To(HaveValue(Equal(cpu)))
 		Expect(server.Spec.Memory).To(HaveValue(Equal(memory)))
 		Expect(server.Spec.NetworkInterface).To(HaveValue(HaveLen(2)))
+		// 1つ目が host-bridge、2つ目がクラスター専用のネットワーク
 		nics := *server.Spec.NetworkInterface
 		Expect(nics[0].Networkname).To(Equal("host-bridge"))
 		Expect(nics[1].Networkname).To(Equal("mke-demo"))
@@ -44,7 +45,7 @@ var _ = Describe("KubernetesEngineNode", func() {
 		Expect(server.Spec.Auth.PublicKey).To(HaveValue(Equal("ssh-rsa AAAA")))
 	})
 
-	It("merges spec.nodeSpec.auth users/key with MKE's own managed root key", func() {
+	It("spec.nodeSpec.auth のユーザーと鍵を、MKE 自身が管理する root の鍵とマージする", func() {
 		ke := api.KubernetesEngine{
 			Metadata: api.Metadata{Name: "demo"},
 			Spec: api.KubernetesEngineSpec{
@@ -62,11 +63,12 @@ var _ = Describe("KubernetesEngineNode", func() {
 		server, err := buildKubernetesEngineNodeServerSpec(ke, 0, "ssh-rsa MKEKEY")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(server.Spec.Auth).NotTo(BeNil())
+		// MKE の鍵が先頭で、root が先頭のユーザーになる
 		Expect(server.Spec.Auth.PublicKey).To(HaveValue(Equal("ssh-rsa MKEKEY\nssh-rsa USERKEY")))
 		Expect(server.Spec.Auth.Users).To(HaveValue(Equal([]string{"root", "alice"})))
 	})
 
-	It("rejects spec.nodeSpec.auth with both user and users set", func() {
+	It("spec.nodeSpec.auth に user と users の両方が指定されていたら拒否する", func() {
 		ke := api.KubernetesEngine{
 			Metadata: api.Metadata{Name: "demo"},
 			Spec: api.KubernetesEngineSpec{
@@ -85,7 +87,7 @@ var _ = Describe("KubernetesEngineNode", func() {
 		Expect(err).To(HaveOccurred())
 	})
 
-	It("reports nodes ready only when every listed node has a True Ready condition", func() {
+	It("一覧のすべてのノードの Ready 条件が True のときだけ、ノードの準備完了と判定する", func() {
 		data := []byte(`{"items":[
 			{"metadata":{"name":"node-1"},"status":{"conditions":[{"type":"Ready","status":"True"}]}},
 			{"metadata":{"name":"node-2"},"status":{"conditions":[{"type":"Ready","status":"False"}]}}
@@ -103,7 +105,7 @@ var _ = Describe("KubernetesEngineNode", func() {
 		Expect(ready).To(BeTrue())
 	})
 
-	It("resolves a node's internal IP from its network interfaces", func() {
+	It("ノードのネットワークインターフェースから、内部 IP アドレスを解決する", func() {
 		server := api.Server{Metadata: api.Metadata{Name: "node-1"}, Spec: api.ServerSpec{
 			NetworkInterface: &[]api.NetworkInterface{
 				{Networkname: "default"},
@@ -115,7 +117,7 @@ var _ = Describe("KubernetesEngineNode", func() {
 		Expect(address).To(Equal("172.16.1.10"))
 	})
 
-	It("rejects an unsupported nodeSpec.network.cni-plugin", func() {
+	It("サポートしていない nodeSpec.network.cni-plugin を拒否する", func() {
 		kind := "flannel"
 		ke := api.KubernetesEngine{
 			Metadata: api.Metadata{Name: "demo"},
@@ -129,12 +131,12 @@ var _ = Describe("KubernetesEngineNode", func() {
 		Expect(err.Error()).To(ContainSubstring("nodeSpec.network.cni-plugin"))
 	})
 
-	It("defaults nodeSpec.network.cni-plugin to bridge (none) when unset", func() {
+	It("nodeSpec.network.cni-plugin が未指定なら、bridge（none）を既定にする", func() {
 		ke := api.KubernetesEngine{Metadata: api.Metadata{Name: "demo"}}
 		Expect(kubernetesEngineNodeNetworkKind(ke)).To(Equal(kubernetesEngineNetworkKindBridge))
 	})
 
-	It("recognizes cilium as a valid nodeSpec.network.cni-plugin", func() {
+	It("cilium を有効な nodeSpec.network.cni-plugin として認識する（大文字小文字は区別しない）", func() {
 		kind := "Cilium"
 		ke := api.KubernetesEngine{
 			Metadata: api.Metadata{Name: "demo"},
@@ -145,16 +147,16 @@ var _ = Describe("KubernetesEngineNode", func() {
 		Expect(kubernetesEngineNodeNetworkKind(ke)).To(Equal(kubernetesEngineNetworkKindCilium))
 	})
 
-	It("derives the pod CIDR from the node index", func() {
+	It("ノードのインデックスから Pod の CIDR を決める", func() {
 		Expect(kubernetesEnginePodCIDR(0)).To(Equal("10.244.1.0/24"))
 		Expect(kubernetesEnginePodCIDR(4)).To(Equal("10.244.5.0/24"))
 	})
 
-	It("points the kubelet at systemd-resolved's real upstream resolv.conf to avoid a self-loop", func() {
+	It("kubelet が自己ループしないよう、systemd-resolved の上流の resolv.conf を指す", func() {
 		Expect(renderKubernetesEngineKubeletConfig()).To(ContainSubstring("resolvConf: /run/systemd/resolve/resolv.conf"))
 	})
 
-	It("derives the node index from its name", func() {
+	It("ノード名からノードのインデックスを求める", func() {
 		index, err := kubernetesEngineNodeIndex("mke-demo-node-3")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(index).To(Equal(2))
@@ -163,7 +165,8 @@ var _ = Describe("KubernetesEngineNode", func() {
 		Expect(err).To(HaveOccurred())
 	})
 
-	It("reconciles cross-node pod routes for every running node when bridge CNI is used", func() {
+	It("bridge CNI の場合、稼働中のすべてのノードについて、ノード間の Pod ルートを reconcile する", func() {
+		// SSH 経由のルーティング処理を記録用の関数に差し替え、テスト終了時に元へ戻す
 		origRouting := runKubernetesEngineNodeRouting
 		DeferCleanup(func() { runKubernetesEngineNodeRouting = origRouting })
 
@@ -204,6 +207,7 @@ var _ = Describe("KubernetesEngineNode", func() {
 			},
 		}
 
+		// 稼働中の 2 ノードだけが対象で、PENDING の 3 つ目のノードは対象外
 		Expect(reconcileKubernetesEngineNodeRoutes(ke, servers)).To(Succeed())
 		Expect(calls).To(HaveLen(2))
 		for _, c := range calls {
@@ -222,7 +226,7 @@ var _ = Describe("KubernetesEngineNode", func() {
 		})
 		AfterEach(func() { runKubernetesEngineNodeIptablesReconcile = origReconcile })
 
-		It("calls the reconcile stub with the correct arguments for a Bridge node", func() {
+		It("Bridge ノードに対して、reconcile の関数を正しい引数で呼ぶ", func() {
 			runKubernetesEngineNodeIptablesReconcile = func(address, privateKeyPath, namespace, nodeID string) error {
 				calls = append(calls, struct{ address, namespace, nodeID string }{address, namespace, nodeID})
 				return nil
@@ -238,7 +242,7 @@ var _ = Describe("KubernetesEngineNode", func() {
 			Expect(calls[0].nodeID).To(Equal("ke123-mke-demo-node-1"))
 		})
 
-		It("propagates errors from the reconcile stub", func() {
+		It("reconcile の関数が返したエラーを、そのまま呼び出し元に返す", func() {
 			runKubernetesEngineNodeIptablesReconcile = func(address, privateKeyPath, namespace, nodeID string) error {
 				return errors.New("ssh connection refused")
 			}

@@ -2,29 +2,33 @@ package controller
 
 import (
 	"path/filepath"
-	"strings"
-	"testing"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
 )
 
-func TestResourceIDFromPlaybookPath(t *testing.T) {
-	got := resourceIDFromPlaybookPath("/var/lib/marmot/ansible-playbooks/gateway-gw-123.yaml", "gateway-")
-	if got != "gw-123" {
-		t.Fatalf("resourceIDFromPlaybookPath() = %q, want %q", got, "gw-123")
-	}
-}
-
-func TestAnsiblePlaybookLogPath_UsesResourceNameAndID(t *testing.T) {
-	oldDir := ansiblePlaybookLogDirPath
-	ansiblePlaybookLogDirPath = t.TempDir()
-	t.Cleanup(func() {
-		ansiblePlaybookLogDirPath = oldDir
+var _ = Describe("Ansible プレイブックのログ", func() {
+	Describe("resourceIDFromPlaybookPath", func() {
+		It("プレイブックのパスからプレフィックスと拡張子を除いたリソース ID を返す", func() {
+			got := resourceIDFromPlaybookPath("/var/lib/marmot/ansible-playbooks/gateway-gw-123.yaml", "gateway-")
+			Expect(got).To(Equal("gw-123"))
+		})
 	})
 
-	path, err := ansiblePlaybookLogPath("gateway", "gw-123")
-	if err != nil {
-		t.Fatalf("ansiblePlaybookLogPath() failed: %v", err)
-	}
-	if !strings.HasSuffix(path, filepath.Join("gateway-gw-123.log")) {
-		t.Fatalf("ansiblePlaybookLogPath() = %q, want suffix %q", path, filepath.Join("gateway-gw-123.log"))
-	}
-}
+	Describe("ansiblePlaybookLogPath", func() {
+		BeforeEach(func() {
+			// ログの出力先を一時ディレクトリに差し替え、テスト終了時に元へ戻す
+			oldDir := ansiblePlaybookLogDirPath
+			ansiblePlaybookLogDirPath = GinkgoT().TempDir()
+			DeferCleanup(func() {
+				ansiblePlaybookLogDirPath = oldDir
+			})
+		})
+
+		It("リソース名と ID からログファイル名を組み立てる", func() {
+			path, err := ansiblePlaybookLogPath("gateway", "gw-123")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(path).To(Equal(filepath.Join(ansiblePlaybookLogDirPath, "gateway-gw-123.log")))
+		})
+	})
+})

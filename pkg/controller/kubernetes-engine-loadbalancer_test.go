@@ -8,7 +8,7 @@ import (
 )
 
 var _ = Describe("KubernetesEngineLoadBalancer", func() {
-	It("is disabled by default but enabled when external is host-bridge", func() {
+	It("既定では無効だが、external が host-bridge のときは有効になる", func() {
 		ke := api.KubernetesEngine{Metadata: api.Metadata{Name: "demo"}}
 		Expect(kubernetesEngineLoadBalancerEnabled(ke)).To(BeFalse())
 
@@ -23,7 +23,7 @@ var _ = Describe("KubernetesEngineLoadBalancer", func() {
 		Expect(kubernetesEngineLoadBalancerEnabled(ke)).To(BeTrue())
 	})
 
-	It("builds a load balancer server spec with host-bridge and cluster networks", func() {
+	It("host-bridge とクラスターのネットワークを持つロードバランサーのサーバー仕様を組み立てる", func() {
 		ke := api.KubernetesEngine{
 			Metadata: api.Metadata{Name: "demo"},
 			Spec:     api.KubernetesEngineSpec{Nodes: 1},
@@ -36,6 +36,7 @@ var _ = Describe("KubernetesEngineLoadBalancer", func() {
 		Expect(server.Spec.Cpu).To(HaveValue(Equal(defaultKubernetesEngineLoadBalancerCPU)))
 		Expect(server.Spec.Memory).To(HaveValue(Equal(defaultKubernetesEngineLoadBalancerMemory)))
 		Expect(server.Spec.NetworkInterface).To(HaveValue(HaveLen(2)))
+		// 1つ目が host-bridge、2つ目がクラスター専用のネットワーク
 		nics := *server.Spec.NetworkInterface
 		Expect(nics[0].Networkname).To(Equal("host-bridge"))
 		Expect(nics[1].Networkname).To(Equal("mke-demo"))
@@ -43,24 +44,24 @@ var _ = Describe("KubernetesEngineLoadBalancer", func() {
 		Expect((*server.Metadata.Labels)[kubernetesEngineNodeLabelRole]).To(Equal(kubernetesEngineLoadBalancerRoleValue))
 	})
 
-	It("rejects an empty public key", func() {
+	It("空の公開鍵を拒否する", func() {
 		ke := api.KubernetesEngine{Metadata: api.Metadata{Name: "demo"}}
 		_, err := buildKubernetesEngineLoadBalancerServerSpec(ke, "  ")
 		Expect(err).To(HaveOccurred())
 	})
 
-	It("includes the custom marmotd CA file when HTTPS is enabled", func() {
+	It("HTTPS が有効なときは、marmotd の独自 CA ファイルを指定する", func() {
 		unit := kubernetesEngineLoadBalancerControllerUnit("https://10.0.0.10:8750", kubernetesEngineLoadBalancerMarmotdCAPath, "ke123", false)
 		Expect(unit).To(ContainSubstring("--marmotd-ca-file=/etc/marmot/mke-lb-marmotd-ca.pem"))
 		Expect(unit).NotTo(ContainSubstring("--cloud-controller-manager-enabled"))
 	})
 
-	It("includes the cloud-controller-manager-enabled flag when CCM is enabled for the cluster", func() {
+	It("クラスターで CCM が有効なときは、cloud-controller-manager-enabled フラグを指定する", func() {
 		unit := kubernetesEngineLoadBalancerControllerUnit("https://10.0.0.10:8750", "", "ke123", true)
 		Expect(unit).To(ContainSubstring("--cloud-controller-manager-enabled=true"))
 	})
 
-	It("skips provisioning entirely when the load balancer is disabled", func() {
+	It("ロードバランサーが無効なときは、プロビジョニングを丸ごとスキップする", func() {
 		defaultExternal := "default"
 		ke := api.KubernetesEngine{
 			Metadata: api.Metadata{Name: "demo"},
@@ -70,6 +71,7 @@ var _ = Describe("KubernetesEngineLoadBalancer", func() {
 				},
 			},
 		}
+		// 無効なら DB もコントローラー設定も使わず（nil を渡しても）、準備完了として扱う
 		ready, err := ProvisionKubernetesEngineLoadBalancer(nil, nil, ke)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(ready).To(BeTrue())

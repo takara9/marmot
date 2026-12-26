@@ -113,6 +113,12 @@ jobs:
         sudo env PATH=/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin make test-gateway
         cd ../..
 
+    - name: コントローラー パッケージ 追加テスト（KubernetesEngine・クラスター・ネットワーク・スケジューラー等）
+      run: | 
+        cd pkg/controller
+        sudo env PATH=/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin make test-ci
+        cd ../..
+
   package-qcow2-manipulation:
     runs-on: [ self-hosted, any ]
     needs: 

@@ -36,22 +36,22 @@ func buildFakeEtcdArchive(tag, arch, binaryContent string) []byte {
 }
 
 var _ = Describe("EtcdBinary", func() {
-	It("builds the etcd binary path from the version and host arch", func() {
+	It("バージョンとホストのアーキテクチャから、etcd バイナリのパスを組み立てる", func() {
 		path, err := EtcdBinaryPath("/var/lib/marmot/mke/etcd", "3.6.8")
 		Expect(err).NotTo(HaveOccurred())
 		want := filepath.Join("/var/lib/marmot/mke/etcd", "v3.6.8-linux-"+runtime.GOARCH, "etcd")
 		Expect(path).To(Equal(want))
 	})
 
-	It("rejects unsupported GOARCH values", func() {
+	It("サポートしていない GOARCH を拒否する", func() {
 		_, err := etcdArchFromGOARCH("riscv64")
 		Expect(err).To(HaveOccurred())
 	})
 
-	It("downloads, verifies and caches the etcd binary", func() {
+	It("etcd バイナリをダウンロードして検証し、キャッシュする", func() {
 		arch, err := etcdArchFromGOARCH(runtime.GOARCH)
 		if err != nil {
-			Skip(fmt.Sprintf("unsupported test host arch: %v", err))
+			Skip(fmt.Sprintf("テストホストのアーキテクチャが未対応のためスキップ: %v", err))
 		}
 
 		const version = "3.6.8"
@@ -62,6 +62,7 @@ var _ = Describe("EtcdBinary", func() {
 		sum := sha256.Sum256(archive)
 		sumsContent := fmt.Sprintf("%s  %s\n", hex.EncodeToString(sum[:]), assetName)
 
+		// ダウンロード処理を差し替え、アーカイブとチェックサムを返す。呼び出し回数も数える
 		origDownload := etcdDownload
 		downloadCount := 0
 		DeferCleanup(func() { etcdDownload = origDownload })
@@ -85,6 +86,7 @@ var _ = Describe("EtcdBinary", func() {
 		Expect(string(content)).To(Equal(binaryContent))
 		info, err := os.Stat(binPath)
 		Expect(err).NotTo(HaveOccurred())
+		// バイナリとチェックサムの2回をダウンロードし、実行権限が付くこと
 		Expect(info.Mode().Perm() & 0o100).NotTo(BeZero())
 		Expect(downloadCount).To(Equal(2))
 
@@ -94,10 +96,10 @@ var _ = Describe("EtcdBinary", func() {
 		Expect(downloadCount).To(Equal(2))
 	})
 
-	It("rejects a checksum mismatch", func() {
+	It("チェックサムが一致しない場合は拒否する", func() {
 		arch, err := etcdArchFromGOARCH(runtime.GOARCH)
 		if err != nil {
-			Skip(fmt.Sprintf("unsupported test host arch: %v", err))
+			Skip(fmt.Sprintf("テストホストのアーキテクチャが未対応のためスキップ: %v", err))
 		}
 		const version = "3.6.8"
 		const tag = "v3.6.8"

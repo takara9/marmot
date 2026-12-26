@@ -9,11 +9,11 @@ import (
 )
 
 var _ = Describe("KubernetesEngineCloudControllerManagerUnit", func() {
-	It("derives the systemd unit name from the cluster name", func() {
+	It("クラスター名から systemd の unit 名を決める", func() {
 		Expect(KubernetesEngineCloudControllerManagerUnitName("demo")).To(Equal("mke-cloud-controller-manager-demo.service"))
 	})
 
-	It("renders the kubeconfig path and extra args into the unit file", func() {
+	It("kubeconfig のパスと追加の引数を unit ファイルに出力する", func() {
 		content := renderKubernetesEngineCloudControllerManagerUnit(KubernetesEngineCloudControllerManagerUnitConfig{
 			ClusterName:    "demo",
 			BinaryPath:     "/bin/mke-node-controller",
@@ -30,7 +30,8 @@ var _ = Describe("KubernetesEngineCloudControllerManagerUnit", func() {
 		Expect(content).NotTo(ContainSubstring("NetworkNamespacePath"))
 	})
 
-	It("creates and deletes the cloud-controller-manager unit", func() {
+	It("cloud-controller-manager の unit を作成して削除する", func() {
+		// systemd の操作を記録用の関数に差し替え、unit の出力先を一時ディレクトリにする
 		recorder := installFakeSystemd()
 		origUnitDir := controlPlaneSystemdUnitDir
 		controlPlaneSystemdUnitDir = GinkgoT().TempDir()
@@ -63,7 +64,7 @@ var _ = Describe("KubernetesEngineCloudControllerManagerUnit", func() {
 		Expect(os.IsNotExist(err)).To(BeTrue())
 	})
 
-	It("treats deletion of a never-created unit as a success", func() {
+	It("作成されていない unit の削除は成功として扱う", func() {
 		installFakeSystemd()
 		origUnitDir := controlPlaneSystemdUnitDir
 		controlPlaneSystemdUnitDir = GinkgoT().TempDir()

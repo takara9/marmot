@@ -14,16 +14,17 @@ import (
 )
 
 var _ = Describe("KubernetesEngineControlPlaneNetwork", func() {
-	It("derives namespace and veth names from the cluster name", func() {
+	It("クラスター名から namespace と veth の名前を決める", func() {
 		namespace, hostVeth, peerVeth, err := KubernetesEngineControlPlaneNetworkNames("demo")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(namespace).To(Equal("mke-demo"))
+		// Linux のインターフェース名の上限は15文字
 		Expect(len(hostVeth)).To(BeNumerically("<=", 15))
 		Expect(len(peerVeth)).To(BeNumerically("<=", 15))
 		Expect(hostVeth).NotTo(Equal(peerVeth))
 	})
 
-	It("creates the control-plane namespace via the ip subprocess", func() {
+	It("ip コマンドを使って、コントロールプレーンの namespace を作成する", func() {
 		originalRunIP := controlPlaneRunIP
 		DeferCleanup(func() { controlPlaneRunIP = originalRunIP })
 
@@ -37,7 +38,8 @@ var _ = Describe("KubernetesEngineControlPlaneNetwork", func() {
 		Expect(got).To(Equal([]string{"netns", "add", "mke-demo"}))
 	})
 
-	It("sets up and tears down the control-plane network in order", func() {
+	It("コントロールプレーンのネットワークを順番どおりに構築して削除する", func() {
+		// 実環境の操作をフェイクに差し替え、呼び出し順を記録する
 		var calls []string
 		installFakeControlPlaneNetworkOps(&calls)
 		cfg, err := NewKubernetesEngineControlPlaneNetworkConfig("demo", "br-demo", "172.16.90.100/24")
@@ -56,7 +58,7 @@ var _ = Describe("KubernetesEngineControlPlaneNetwork", func() {
 		Expect(calls).To(Equal([]string{"ovs-delete:" + cfg.PeerVethName, "ovs-delete:" + cfg.HostVethName, "netns-delete:mke-demo"}))
 	})
 
-	It("rolls back already-created resources when a later setup step fails", func() {
+	It("構築の途中のステップが失敗したら、作成済みのリソースを巻き戻す", func() {
 		var calls []string
 		installFakeControlPlaneNetworkOps(&calls)
 		controlPlaneSetHostVethUp = func(string) error {
@@ -77,9 +79,10 @@ var _ = Describe("KubernetesEngineControlPlaneNetwork", func() {
 		}))
 	})
 
-	It("allocates the next free API server port outside used ranges", func() {
+	It("使用済みの範囲を避けて、次に空いている API サーバーのポートを割り当てる", func() {
 		origProbe := kubernetesEnginePortProbe
 		DeferCleanup(func() { kubernetesEnginePortProbe = origProbe })
+		// 26443 は既存のクラスターが使用中、26444 は他のプロセスが使用中、として 26445 が選ばれる
 		kubernetesEnginePortProbe = func(port int) bool { return port != 26444 }
 		engines := []api.KubernetesEngine{{Status: &api.Status{ApiServerPort: util.IntPtrInt(26443)}}}
 		port, err := AllocateKubernetesEngineAPIServerPort(engines, 26443, 26446)
@@ -96,6 +99,7 @@ var _ = Describe("DialInKubernetesEngineNetworkNamespace", func() {
 		origNetDial    = dialNamespaceNetDial
 	)
 
+	// namespace 関連の関数変数を退避し、各テストの終了後に元へ戻す
 	AfterEach(func() {
 		dialNamespaceGetCurrent = origGetCurrent
 		dialNamespaceGetByName = origGetByName
@@ -103,7 +107,7 @@ var _ = Describe("DialInKubernetesEngineNetworkNamespace", func() {
 		dialNamespaceNetDial = origNetDial
 	})
 
-	It("dials directly without touching namespaces when namespace is empty", func() {
+	It("namespace が空なら、namespace に触れずに直接ダイヤルする", func() {
 		var gotNetwork, gotAddress string
 		dialNamespaceNetDial = func(network, address string, timeout time.Duration) (net.Conn, error) {
 			gotNetwork, gotAddress = network, address
@@ -119,7 +123,7 @@ var _ = Describe("DialInKubernetesEngineNetworkNamespace", func() {
 		Expect(gotAddress).To(Equal("172.16.1.10:22"))
 	})
 
-	It("switches into the target namespace, dials, and restores the original namespace", func() {
+	It("対象の namespace に切り替えてダイヤルし、元の namespace に戻す", func() {
 		origHandle := netns.NsHandle(-2)
 		targetHandle := netns.NsHandle(-3)
 		var setCalls []netns.NsHandle
@@ -134,7 +138,7 @@ var _ = Describe("DialInKubernetesEngineNetworkNamespace", func() {
 			return nil
 		}
 		dialNamespaceNetDial = func(network, address string, timeout time.Duration) (net.Conn, error) {
-			// namespaceの切り替え後にダイヤルされることを保証する。
+			// namespace の切り替え後にダイヤルされることを保証する。
 			Expect(setCalls).To(Equal([]netns.NsHandle{targetHandle}))
 			return nil, nil
 		}
@@ -144,7 +148,7 @@ var _ = Describe("DialInKubernetesEngineNetworkNamespace", func() {
 		Expect(setCalls).To(Equal([]netns.NsHandle{targetHandle, origHandle}))
 	})
 
-	It("returns an error when the target namespace cannot be opened", func() {
+	It("対象の namespace を開けないときは、エラーを返す", func() {
 		dialNamespaceGetCurrent = func() (netns.NsHandle, error) { return netns.NsHandle(-2), nil }
 		dialNamespaceGetByName = func(name string) (netns.NsHandle, error) {
 			return netns.NsHandle(0), errors.New("no such namespace")
@@ -155,7 +159,7 @@ var _ = Describe("DialInKubernetesEngineNetworkNamespace", func() {
 		Expect(err.Error()).To(ContainSubstring("failed to open network namespace missing"))
 	})
 
-	It("propagates the dial error and still restores the original namespace", func() {
+	It("ダイヤルのエラーをそのまま返し、元の namespace には必ず戻す", func() {
 		origHandle := netns.NsHandle(-2)
 		targetHandle := netns.NsHandle(-3)
 		var setCalls []netns.NsHandle

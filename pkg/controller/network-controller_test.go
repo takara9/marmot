@@ -14,12 +14,13 @@ import (
 	etcd "go.etcd.io/etcd/client/v3"
 )
 
-var _ = Describe("network controller watch", func() {
-	It("reconciles only network key changes and recovers after etcd restarts", func() {
+var _ = Describe("ネットワークコントローラーの watch", func() {
+	It("ネットワークのキーの変更だけで reconcile し、etcd の再起動後も復帰する", func() {
 		binary, err := exec.LookPath("etcd")
 		if err != nil {
-			Skip("etcd binary not available")
+			Skip("etcd バイナリが見つからないためスキップ")
 		}
+		// 空きポートを取得して、テスト用の etcd の URL を作る
 		freeAddress := func() string {
 			listener, err := net.Listen("tcp", "127.0.0.1:0")
 			Expect(err).NotTo(HaveOccurred())
@@ -87,15 +88,15 @@ var _ = Describe("network controller watch", func() {
 			Eventually(done).WithTimeout(time.Second).Should(BeClosed())
 		})
 
-		By("reconciling when the watch starts")
+		By("watch の開始時に reconcile する")
 		Eventually(reconciled).WithTimeout(3 * time.Second).Should(Receive())
-		By("ignoring the network load balancer keys that share the network prefix text")
+		By("ネットワークのプレフィックスと文字列が共通する、ネットワークロードバランサーのキーは無視する")
 		put(db.NetworkLoadBalancerPrefix+"/watch-test", "unrelated")
 		Consistently(reconciled).WithTimeout(500 * time.Millisecond).ShouldNot(Receive())
-		By("reconciling a network update without waiting for the periodic tick")
+		By("定期実行を待たずに、ネットワークの更新を reconcile する")
 		put(db.NetworkPrefix+"/watch-test", "before-restart")
 		Eventually(reconciled).WithTimeout(2 * time.Second).Should(Receive())
-		By("recovering after etcd restarts")
+		By("etcd の再起動後に復帰する")
 		stopProcess()
 		_ = cmd.Wait()
 		stopProcess, cmd = startEtcd()
@@ -109,11 +110,12 @@ var _ = Describe("network controller watch", func() {
 	})
 })
 
-var _ = Describe("network controller overlay membership reconciliation", func() {
+var _ = Describe("ネットワークコントローラーのオーバーレイメンバーシップ reconcile", func() {
 	var (
 		c     *networkController
 		calls int
 	)
+	// reconcileWith は、呼び出し回数を数え、指定した結果を返す reconcile 関数を作る。
 	reconcileWith := func(changed bool, err error) func() (bool, error) {
 		return func() (bool, error) {
 			calls++
@@ -126,7 +128,7 @@ var _ = Describe("network controller overlay membership reconciliation", func() 
 		calls = 0
 	})
 
-	It("keeps the signature when the leader's reconciliation fails and retries the same change", func() {
+	It("リーダーの reconcile が失敗したらシグネチャを保持し、同じ変更を再試行する", func() {
 		Expect(c.reconcileMemberChange("hv0,hv1", true, reconcileWith(false, errors.New("etcd unavailable")))).To(BeFalse())
 		Expect(c.lastNetworkMemberSignature).To(BeEmpty())
 
@@ -135,12 +137,12 @@ var _ = Describe("network controller overlay membership reconciliation", func() 
 		Expect(c.lastNetworkMemberSignature).To(Equal("hv0,hv1"))
 	})
 
-	It("reports a partial change while keeping the signature after a failed reconciliation", func() {
+	It("reconcile が失敗しても、一部が変更された場合は変更ありと報告し、シグネチャは保持する", func() {
 		Expect(c.reconcileMemberChange("hv0,hv1", true, reconcileWith(true, errors.New("one entry failed")))).To(BeTrue())
 		Expect(c.lastNetworkMemberSignature).To(BeEmpty())
 	})
 
-	It("commits the signature after success and skips an unchanged membership", func() {
+	It("成功後にシグネチャを確定し、メンバーシップが変わらなければ reconcile を省略する", func() {
 		Expect(c.reconcileMemberChange("hv0,hv1", true, reconcileWith(false, nil))).To(BeFalse())
 		Expect(c.lastNetworkMemberSignature).To(Equal("hv0,hv1"))
 
@@ -148,7 +150,7 @@ var _ = Describe("network controller overlay membership reconciliation", func() 
 		Expect(calls).To(Equal(1))
 	})
 
-	It("retries after a failed reconciliation even when the membership returns to the committed signature", func() {
+	It("reconcile が失敗した後は、メンバーシップが確定済みのシグネチャに戻っても再試行する", func() {
 		Expect(c.reconcileMemberChange("hv0", true, reconcileWith(false, nil))).To(BeFalse())
 		Expect(c.reconcileMemberChange("hv0,hv1", true, reconcileWith(true, errors.New("one entry failed")))).To(BeTrue())
 		Expect(c.lastNetworkMemberSignature).To(Equal("hv0"))
@@ -159,13 +161,13 @@ var _ = Describe("network controller overlay membership reconciliation", func() 
 		Expect(calls).To(Equal(3))
 	})
 
-	It("records the signature without reconciling when this node is not the leader", func() {
+	It("このノードがリーダーでなければ、reconcile せずにシグネチャだけを記録する", func() {
 		Expect(c.reconcileMemberChange("hv0,hv1", false, reconcileWith(true, nil))).To(BeFalse())
 		Expect(calls).To(BeZero())
 		Expect(c.lastNetworkMemberSignature).To(Equal("hv0,hv1"))
 	})
 
-	It("reconciles once on gaining leadership even when the membership signature is unchanged", func() {
+	It("リーダーになったときは、メンバーシップのシグネチャが変わらなくても1回だけ reconcile する", func() {
 		Expect(c.reconcileMemberChange("hv0,hv1", false, reconcileWith(true, nil))).To(BeFalse())
 		Expect(c.reconcileMemberChange("hv0,hv1", false, reconcileWith(true, nil))).To(BeFalse())
 		Expect(calls).To(BeZero())
