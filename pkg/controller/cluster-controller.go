@@ -27,6 +27,16 @@ type clusterStore interface {
 	UpdateVolumeStatusIfCode(id string, expectedStatus, status int, message string) (bool, error)
 	GetImages() ([]api.Image, error)
 	UpdateImageStatusIfCode(id string, expectedStatus, status int, message string) (bool, error)
+	GetVirtualNetworks() ([]api.VirtualNetwork, error)
+	UpdateVirtualNetworkStatusIfCode(id string, expectedStatus, status int, message string) (bool, error)
+	GetGateways() ([]api.Gateway, error)
+	UpdateGatewayStatusIfCode(id string, expectedStatus, status int, message string) (bool, error)
+	GetVpnGateways() ([]api.VpnGateway, error)
+	UpdateVpnGatewayStatusIfCode(id string, expectedStatus, status int, message string) (bool, error)
+	GetLoadBalancers() ([]api.ApplicationLoadBalancer, error)
+	UpdateLoadBalancerStatusIfCode(id string, expectedStatus, status int, message string) (bool, error)
+	GetNetworkLoadBalancers() ([]api.NetworkLoadBalancer, error)
+	UpdateNetworkLoadBalancerStatusIfCode(id string, expectedStatus, status int, message string) (bool, error)
 }
 
 // clusterController は、スケジューラーのリーダーで動き、ノードの状態を判定して、必要な処置をとる。
@@ -205,6 +215,11 @@ func (c *clusterController) act(v healthVerdict, host api.HostStatus) {
 		c.markServersUnknown(v.NodeName)
 		c.markVolumesUnknown(v.NodeName)
 		c.markImagesUnknown(v.NodeName)
+		c.markNetworksUnknown(v.NodeName)
+		c.markGatewaysUnknown(v.NodeName)
+		c.markVpnGatewaysUnknown(v.NodeName)
+		c.markLoadBalancersUnknown(v.NodeName)
+		c.markNetworkLoadBalancersUnknown(v.NodeName)
 	case api.Active:
 		c.uncordon(v.NodeName, host)
 	}
@@ -278,6 +293,155 @@ func isServerStatusMarkedUnknown(status int) bool {
 		}
 	}
 	return false
+}
+
+// markLoadBalancersUnknown は、所有ノード（metadata.nodeName）が Down の ALB の ACTIVE と DEGRADED を、UNKNOWN にする。
+// 所有ノードのコントローラーが動かず、状態が固定されるため。作成中、エラー、削除中などの状態は、そのまま残す。
+// バックエンドのサーバーが Down のノードにある場合は、所有ノードのコントローラーが、UNKNOWN にする。
+func (c *clusterController) markLoadBalancersUnknown(node string) {
+	loadBalancers, err := c.store.GetLoadBalancers()
+	if err != nil {
+		slog.Error("GetLoadBalancers() failed", "node", node, "err", err)
+		return
+	}
+	message := fmt.Sprintf("所有ノード %s と疎通がありません。ALB の状態を確認できません", node)
+	for _, lb := range loadBalancers {
+		if lb.Metadata.NodeName == nil || strings.TrimSpace(*lb.Metadata.NodeName) != node || lb.Status == nil {
+			continue
+		}
+		from := lb.Status.StatusCode
+		if from != db.LOAD_BALANCER_ACTIVE && from != db.LOAD_BALANCER_DEGRADED {
+			continue
+		}
+		applied, err := c.store.UpdateLoadBalancerStatusIfCode(api.LoadBalancerID(lb), from, db.LOAD_BALANCER_UNKNOWN, message)
+		if err != nil {
+			slog.Error("UpdateLoadBalancerStatusIfCode() failed", "id", api.LoadBalancerID(lb), "node", node, "err", err)
+			continue
+		}
+		if applied {
+			slog.Warn("所有ノードと疎通がないため、ALB を UNKNOWN にしました",
+				"id", api.LoadBalancerID(lb), "name", lb.Metadata.Name, "node", node, "from", db.LoadBalancerStatus[from])
+		}
+	}
+}
+
+// markNetworkLoadBalancersUnknown は、所有ノード（metadata.nodeName）が Down の NLB の ACTIVE と DEGRADED を、UNKNOWN にする。
+// 所有ノードのコントローラーが動かず、状態が固定されるため。作成中、エラー、削除中などの状態は、そのまま残す。
+// バックエンドのサーバーが Down のノードにある場合は、所有ノードのコントローラーが、UNKNOWN にする。
+func (c *clusterController) markNetworkLoadBalancersUnknown(node string) {
+	loadBalancers, err := c.store.GetNetworkLoadBalancers()
+	if err != nil {
+		slog.Error("GetNetworkLoadBalancers() failed", "node", node, "err", err)
+		return
+	}
+	message := fmt.Sprintf("所有ノード %s と疎通がありません。NLB の状態を確認できません", node)
+	for _, lb := range loadBalancers {
+		if lb.Metadata.NodeName == nil || strings.TrimSpace(*lb.Metadata.NodeName) != node || lb.Status == nil {
+			continue
+		}
+		from := lb.Status.StatusCode
+		if from != db.NETWORK_LOAD_BALANCER_ACTIVE && from != db.NETWORK_LOAD_BALANCER_DEGRADED {
+			continue
+		}
+		applied, err := c.store.UpdateNetworkLoadBalancerStatusIfCode(api.NetworkLoadBalancerID(lb), from, db.NETWORK_LOAD_BALANCER_UNKNOWN, message)
+		if err != nil {
+			slog.Error("UpdateNetworkLoadBalancerStatusIfCode() failed", "id", api.NetworkLoadBalancerID(lb), "node", node, "err", err)
+			continue
+		}
+		if applied {
+			slog.Warn("所有ノードと疎通がないため、NLB を UNKNOWN にしました",
+				"id", api.NetworkLoadBalancerID(lb), "name", lb.Metadata.Name, "node", node, "from", db.NetworkLoadBalancerStatus[from])
+		}
+	}
+}
+
+// markVpnGatewaysUnknown は、所有ノード（metadata.nodeName）が Down の VPN ゲートウェイの ACTIVE を、UNKNOWN にする。
+// 所有ノードのコントローラーが動かず、状態が固定されるため。作成中、エラー、削除中などの状態は、そのまま残す。
+// バックエンドのサーバーが Down のノードにある場合は、所有ノードのコントローラーが、UNKNOWN にする。
+func (c *clusterController) markVpnGatewaysUnknown(node string) {
+	vpnGateways, err := c.store.GetVpnGateways()
+	if err != nil {
+		slog.Error("GetVpnGateways() failed", "node", node, "err", err)
+		return
+	}
+	message := fmt.Sprintf("所有ノード %s と疎通がありません。VPN ゲートウェイの状態を確認できません", node)
+	for _, vpn := range vpnGateways {
+		if vpn.Metadata.NodeName == nil || strings.TrimSpace(*vpn.Metadata.NodeName) != node || vpn.Status == nil {
+			continue
+		}
+		if vpn.Status.StatusCode != db.VPN_GATEWAY_ACTIVE {
+			continue
+		}
+		applied, err := c.store.UpdateVpnGatewayStatusIfCode(api.VpnGatewayID(vpn), db.VPN_GATEWAY_ACTIVE, db.VPN_GATEWAY_UNKNOWN, message)
+		if err != nil {
+			slog.Error("UpdateVpnGatewayStatusIfCode() failed", "id", api.VpnGatewayID(vpn), "node", node, "err", err)
+			continue
+		}
+		if applied {
+			slog.Warn("所有ノードと疎通がないため、VPN ゲートウェイを UNKNOWN にしました",
+				"id", api.VpnGatewayID(vpn), "name", vpn.Metadata.Name, "node", node)
+		}
+	}
+}
+
+// markGatewaysUnknown は、所有ノード（metadata.nodeName）が Down のゲートウェイの ACTIVE を、UNKNOWN にする。
+// 所有ノードのコントローラーが動かず、状態が固定されるため。作成中、エラー、削除中などの状態は、そのまま残す。
+// バックエンドのサーバーが Down のノードにある場合は、所有ノードのコントローラーが、UNKNOWN にする。
+func (c *clusterController) markGatewaysUnknown(node string) {
+	gateways, err := c.store.GetGateways()
+	if err != nil {
+		slog.Error("GetGateways() failed", "node", node, "err", err)
+		return
+	}
+	message := fmt.Sprintf("所有ノード %s と疎通がありません。ゲートウェイの状態を確認できません", node)
+	for _, gw := range gateways {
+		if gw.Metadata.NodeName == nil || strings.TrimSpace(*gw.Metadata.NodeName) != node || gw.Status == nil {
+			continue
+		}
+		if gw.Status.StatusCode != db.GATEWAY_ACTIVE {
+			continue
+		}
+		applied, err := c.store.UpdateGatewayStatusIfCode(api.GatewayID(gw), db.GATEWAY_ACTIVE, db.GATEWAY_UNKNOWN, message)
+		if err != nil {
+			slog.Error("UpdateGatewayStatusIfCode() failed", "gatewayId", api.GatewayID(gw), "node", node, "err", err)
+			continue
+		}
+		if applied {
+			slog.Warn("所有ノードと疎通がないため、ゲートウェイを UNKNOWN にしました",
+				"gatewayId", api.GatewayID(gw), "gatewayName", gw.Metadata.Name, "node", node)
+		}
+	}
+}
+
+// markNetworksUnknown は、Down のノードに割り当てられたネットワークの ACTIVE を、UNKNOWN にする。
+// 対象は、フォロワーと、他のノードにフォロワーを持たないヘッド（ノード専用の host-bridge など）。
+// フォロワーを持つヘッドは、オーバーレイ全体の整合の処理への影響を確認するまで、対象外とする。
+// 作成中、同期待ち、削除中、エラーなどの状態は、そのまま残す。
+func (c *clusterController) markNetworksUnknown(node string) {
+	networks, err := c.store.GetVirtualNetworks()
+	if err != nil {
+		slog.Error("GetVirtualNetworks() failed", "node", node, "err", err)
+		return
+	}
+	headsWithFollowers := marmotd.HeadNetworkIDsWithFollowers(networks)
+	message := fmt.Sprintf("ノード %s と疎通がありません。ネットワークの実体を確認できません", node)
+	for _, vnet := range networks {
+		if vnet.Metadata.NodeName == nil || strings.TrimSpace(*vnet.Metadata.NodeName) != node || vnet.Status == nil {
+			continue
+		}
+		if vnet.Status.StatusCode != db.NETWORK_ACTIVE || !marmotd.IsNetworkUnknownTarget(vnet, headsWithFollowers) {
+			continue
+		}
+		applied, err := c.store.UpdateVirtualNetworkStatusIfCode(api.VirtualNetworkID(vnet), db.NETWORK_ACTIVE, db.NETWORK_UNKNOWN, message)
+		if err != nil {
+			slog.Error("UpdateVirtualNetworkStatusIfCode() failed", "networkId", api.VirtualNetworkID(vnet), "node", node, "err", err)
+			continue
+		}
+		if applied {
+			slog.Warn("割当ノードと疎通がないため、ネットワークを UNKNOWN にしました",
+				"networkId", api.VirtualNetworkID(vnet), "networkName", vnet.Metadata.Name, "node", node)
+		}
+	}
 }
 
 // markImagesUnknown は、Down のノードに割り当てられたフォロワーのイメージの AVAILABLE を、UNKNOWN にする。
