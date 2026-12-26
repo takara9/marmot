@@ -19,6 +19,7 @@ const (
 	VPN_GATEWAY_DELETING     = 3
 	VPN_GATEWAY_PROVISIONING = 4
 	VPN_GATEWAY_CONFIGURING  = 5
+	VPN_GATEWAY_UNKNOWN      = 6 // 所有ノード、またはバックエンドのサーバーと疎通がなく、状態を確認できない
 
 	VpnGatewayLabelManagedServerID  = "vpnGatewayServerId"
 	VpnGatewayLabelManagedBy        = "managedBy"
@@ -38,6 +39,7 @@ var VpnGatewayStatus = map[int]string{
 	3: "DELETING",
 	4: "PROVISIONING",
 	5: "CONFIGURING",
+	6: "UNKNOWN",
 }
 
 func SetVpnGatewayManagedServerID(labels map[string]interface{}, serverID string) {
@@ -283,6 +285,128 @@ func (d *Database) SetDeleteTimestampVpnGateway(id string) error {
 		}
 		return err
 	}
+}
+
+// UpdateVpnGatewayStatusIfCode は、更新時に読み直した VPN ゲートウェイの状態コードが expectedStatus と一致する
+// 場合だけ、状態とメッセージを更新する。一致しなければ更新せず false を返す。
+// 確認と更新を同じロックの中で行うため、運用者の操作や、他の更新を上書きしない。
+func (d *Database) UpdateVpnGatewayStatusIfCode(id string, expectedStatus, status int, message string) (bool, error) {
+	for {
+		applied, err := d.updateVpnGatewayStatusIfCode(id, expectedStatus, status, message)
+		if err == ErrUpdateConflict {
+			slog.Warn("UpdateVpnGatewayStatusIfCode() retrying due to update conflict", "vpnGatewayId", id)
+			continue
+		} else if err != nil {
+			slog.Error("UpdateVpnGatewayStatusIfCode() failed", "err", err, "vpnGatewayId", id)
+			return false, err
+		}
+		return applied, nil
+	}
+}
+
+func (d *Database) updateVpnGatewayStatusIfCode(id string, expectedStatus, status int, message string) (bool, error) {
+	lockKey := "/lock/vpn-gateway/" + id
+	mutex, err := d.LockKey(lockKey)
+	if err != nil {
+		return false, err
+	}
+	defer d.UnlockKey(mutex)
+
+	var rec api.VpnGateway
+	key := VpnGatewayPrefix + "/" + id
+	resp, err := d.GetJSON(key, &rec)
+	if err != nil {
+		return false, err
+	}
+	if rec.Status == nil || rec.Status.StatusCode != expectedStatus {
+		return false, nil
+	}
+
+	rec.Status.StatusCode = status
+	rec.Status.Status = util.StringPtr(VpnGatewayStatus[status])
+	rec.Status.LastUpdateTimeStamp = util.TimePtr(time.Now())
+	rec.Status.Message = nil
+	if trimmed := strings.TrimSpace(message); trimmed != "" {
+		rec.Status.Message = util.StringPtr(trimmed)
+	}
+
+	api.SetVpnGatewayID(&rec, id)
+	if err := d.PutJSONCAS(key, resp.Kvs[0].ModRevision, &rec); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// UpdateVpnGatewayUnless は、ロックの中で読み直した VPN ゲートウェイを reject に渡し、true が返った場合は
+// 更新せず false を返す。それ以外は、spec を適用して true を返す。
+// 拒否の判定と更新を同じロックの中で行うため、判定の後に状態が変わっても、拒否すべき状態の
+// VPN ゲートウェイを更新しない。
+func (d *Database) UpdateVpnGatewayUnless(id string, spec api.VpnGateway, reject func(api.VpnGateway) (bool, error)) (bool, error) {
+	return d.vpnGatewayUnlessLoop("UpdateVpnGatewayUnless", id, reject, func(rec *api.VpnGateway) {
+		util.PatchStruct(rec, spec)
+	})
+}
+
+// SetDeleteTimestampVpnGatewayUnless は、ロックの中で読み直した VPN ゲートウェイを reject に渡し、true が返った場合は
+// 削除予定日時と DELETING をセットせず false を返す。それ以外は、セットして true を返す。
+func (d *Database) SetDeleteTimestampVpnGatewayUnless(id string, reject func(api.VpnGateway) (bool, error)) (bool, error) {
+	return d.vpnGatewayUnlessLoop("SetDeleteTimestampVpnGatewayUnless", id, reject, func(rec *api.VpnGateway) {
+		if rec.Status == nil {
+			rec.Status = &api.Status{}
+		}
+		rec.Status.StatusCode = VPN_GATEWAY_DELETING
+		rec.Status.Status = util.StringPtr(VpnGatewayStatus[VPN_GATEWAY_DELETING])
+		rec.Status.LastUpdateTimeStamp = util.TimePtr(time.Now())
+		if rec.Status.DeletionTimeStamp == nil {
+			rec.Status.DeletionTimeStamp = util.TimePtr(time.Now())
+		}
+		rec.Status.Message = nil
+	})
+}
+
+func (d *Database) vpnGatewayUnlessLoop(name, id string, reject func(api.VpnGateway) (bool, error), apply func(*api.VpnGateway)) (bool, error) {
+	for {
+		applied, err := d.updateVpnGatewayUnless(id, reject, apply)
+		if err == ErrUpdateConflict {
+			slog.Warn(name+"() retrying due to update conflict", "vpnGatewayId", id)
+			continue
+		} else if err != nil {
+			slog.Error(name+"() failed", "err", err, "vpnGatewayId", id)
+			return false, err
+		}
+		return applied, nil
+	}
+}
+
+func (d *Database) updateVpnGatewayUnless(id string, reject func(api.VpnGateway) (bool, error), apply func(*api.VpnGateway)) (bool, error) {
+	lockKey := "/lock/vpn-gateway/" + id
+	mutex, err := d.LockKey(lockKey)
+	if err != nil {
+		return false, err
+	}
+	defer d.UnlockKey(mutex)
+
+	var rec api.VpnGateway
+	key := VpnGatewayPrefix + "/" + id
+	resp, err := d.GetJSON(key, &rec)
+	if err != nil {
+		return false, err
+	}
+
+	rejected, err := reject(rec)
+	if err != nil {
+		return false, err
+	}
+	if rejected {
+		return false, nil
+	}
+
+	apply(&rec)
+	api.SetVpnGatewayID(&rec, id)
+	if err := d.PutJSONCAS(key, resp.Kvs[0].ModRevision, &rec); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (d *Database) UpdateVpnGatewayStatusWithMessage(id string, status int, message string) error {

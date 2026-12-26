@@ -22,6 +22,7 @@ const (
 	VOLUME_DELETING     = 4 // 削除中
 	VOLUME_UNAVAILABLE  = 5 // 実体欠損
 	//VOLUME_DELETED      = 6 // 削除済み
+	VOLUME_UNKNOWN = 7 // 割当ノードと疎通がなく、実体を確認できない
 )
 
 var VolStatus = map[int]string{
@@ -32,6 +33,7 @@ var VolStatus = map[int]string{
 	4: "DELETING",
 	5: "UNAVAILABLE",
 	//6: "DELETED",
+	7: "UNKNOWN",
 }
 
 // 仮想マシンを生成する時にボリュームを生成して、アタッチする
@@ -476,6 +478,118 @@ func (d *Database) UpdateVolumeStatusMessage(id string, status int, message stri
 		return err
 	}
 	return nil
+}
+
+// UpdateVolumeStatusIfCode は、更新時に読み直したボリュームの状態コードが expectedStatus と一致する場合だけ、
+// 状態とメッセージを更新する。一致しなければ更新せず false を返す。
+// 確認と更新を同じロックの中で行うため、運用者の操作など、別の更新を上書きしない。
+func (d *Database) UpdateVolumeStatusIfCode(id string, expectedStatus, status int, message string) (bool, error) {
+	for {
+		applied, err := d.updateVolumeStatusIfCode(id, expectedStatus, status, message)
+		if err == ErrUpdateConflict {
+			slog.Warn("UpdateVolumeStatusIfCode() retrying due to update conflict", "volumeId", id)
+			continue
+		} else if err != nil {
+			slog.Error("UpdateVolumeStatusIfCode() failed", "err", err, "volumeId", id)
+			return false, err
+		}
+		return applied, nil
+	}
+}
+
+func (d *Database) updateVolumeStatusIfCode(id string, expectedStatus, status int, message string) (bool, error) {
+	if len(id) == 0 {
+		return false, errors.New("invalid volume id")
+	}
+	lockKey := "/lock/volume/" + id
+	mutex, err := d.LockKey(lockKey)
+	if err != nil {
+		slog.Error("failed to lock", "err", err, "lockKey", lockKey)
+		return false, err
+	}
+	defer d.UnlockKey(mutex)
+
+	var rec api.Volume
+	key := VolumePrefix + "/" + id
+	resp, err := d.GetJSON(key, &rec)
+	if err != nil {
+		slog.Error("GetJSON() failed", "err", err, "key", key)
+		return false, err
+	}
+	if rec.Status == nil || rec.Status.StatusCode != expectedStatus {
+		return false, nil
+	}
+
+	rec.Status.StatusCode = status
+	rec.Status.Status = util.StringPtr(VolStatus[status])
+	if len(message) > 0 {
+		rec.Status.Message = util.StringPtr(message)
+	} else {
+		rec.Status.Message = nil
+	}
+	rec.Status.LastUpdateTimeStamp = util.TimePtr(time.Now())
+
+	api.SetVolumeID(&rec, id)
+	expected := resp.Kvs[0].ModRevision
+	if err := d.PutJSONCAS(key, expected, &rec); err != nil {
+		slog.Error("PutJSONCAS() failed", "err", err, "key", key, "expected", expected)
+		return false, err
+	}
+	return true, nil
+}
+
+// UpdateVolumeUnless は、ロックの中で読み直したボリュームを reject に渡し、true が返った場合は更新せず
+// false を返す。それ以外は、patch を適用して true を返す。
+// 拒否の判定と更新を同じロックの中で行うため、判定の後に状態が変わっても、拒否すべき状態の
+// ボリュームを更新しない。
+func (d *Database) UpdateVolumeUnless(id string, patch api.Volume, reject func(api.Volume) (bool, error)) (bool, error) {
+	for {
+		applied, err := d.updateVolumeUnless(id, patch, reject)
+		if err == ErrUpdateConflict {
+			slog.Warn("UpdateVolumeUnless() retrying due to update conflict", "volumeId", id)
+			continue
+		} else if err != nil {
+			slog.Error("UpdateVolumeUnless() failed", "err", err, "volumeId", id)
+			return false, err
+		}
+		return applied, nil
+	}
+}
+
+func (d *Database) updateVolumeUnless(id string, patch api.Volume, reject func(api.Volume) (bool, error)) (bool, error) {
+	lockKey := "/lock/volume/" + id
+	mutex, err := d.LockKey(lockKey)
+	if err != nil {
+		slog.Error("failed to lock", "err", err, "lockKey", lockKey)
+		return false, err
+	}
+	defer d.UnlockKey(mutex)
+
+	var rec api.Volume
+	key := VolumePrefix + "/" + id
+	resp, err := d.GetJSON(key, &rec)
+	if err != nil {
+		slog.Error("GetJSON() failed", "err", err, "key", key)
+		return false, err
+	}
+
+	rejected, err := reject(rec)
+	if err != nil {
+		return false, err
+	}
+	if rejected {
+		return false, nil
+	}
+
+	api.SetVolumeID(&rec, id)
+	util.PatchStruct(&rec, patch)
+
+	expected := resp.Kvs[0].ModRevision
+	if err := d.PutJSONCAS(key, expected, &rec); err != nil {
+		slog.Error("PutJSONCAS() failed", "err", err, "key", key, "expected", expected)
+		return false, err
+	}
+	return true, nil
 }
 
 // 削除タイムスタンプのセット

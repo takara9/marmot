@@ -56,10 +56,7 @@ func (d *Database) PutHostStatus(status api.HostStatus) error {
 		}
 		status = incoming
 		status.CreationTimeStamp = resolveHostStatusCreationTimestamp(status, existing, time.Now())
-		// 定期更新が、クラスタ離脱中の配置禁止を上書きしないよう引き継ぐ
-		if status.Unschedulable == nil && existing != nil {
-			status.Unschedulable = existing.Unschedulable
-		}
+		carryOverHostStatusControlFields(&status, existing)
 		err = d.PutJSONCAS(key, rev, status)
 		if err != ErrUpdateConflict {
 			return err
@@ -68,8 +65,61 @@ func (d *Database) PutHostStatus(status api.HostStatus) error {
 	return ErrUpdateConflict
 }
 
+// コントローラーと運用者が設定する項目は、ノード自身の定期更新では設定されない。
+// 定期更新が、これらを上書きして消さないよう、既存のレコードから引き継ぐ。
+// 対象は、クラスタ離脱中などの配置禁止と設定者、およびクラスタコントローラーの判定結果。
+func carryOverHostStatusControlFields(status *api.HostStatus, existing *api.HostStatus) {
+	if existing == nil {
+		return
+	}
+	if status.Unschedulable == nil {
+		status.Unschedulable = existing.Unschedulable
+		if status.UnschedulableBy == nil {
+			status.UnschedulableBy = existing.UnschedulableBy
+		}
+	}
+	if status.HealthState == nil {
+		status.HealthState = existing.HealthState
+	}
+	if status.HealthStateSince == nil {
+		status.HealthStateSince = existing.HealthStateSince
+	}
+	if status.LastObservedHeartbeat == nil {
+		status.LastObservedHeartbeat = existing.LastObservedHeartbeat
+	}
+	if status.HealthJudgedAt == nil {
+		status.HealthJudgedAt = existing.HealthJudgedAt
+	}
+	if status.HealthJudgedBy == nil {
+		status.HealthJudgedBy = existing.HealthJudgedBy
+	}
+}
+
+// applyHostUnschedulable は、配置禁止とその設定者を status に反映し、変更があれば true を返す。
+// 配置禁止を解除するときは、設定者の記録も消す。
+// クラスタコントローラーは、すでに配置禁止のノードの設定者を変えない。運用者の配置禁止を、
+// 自動で解除される対象にしないため。
+func applyHostUnschedulable(status *api.HostStatus, unschedulable bool, by api.HostStatusUnschedulableBy) bool {
+	alreadyUnschedulable := status.Unschedulable != nil && *status.Unschedulable
+	if unschedulable && alreadyUnschedulable && by == api.Controller {
+		return false
+	}
+	if !unschedulable && by == api.Controller &&
+		(status.UnschedulableBy == nil || *status.UnschedulableBy != api.Controller) {
+		return false
+	}
+	status.Unschedulable = &unschedulable
+	if unschedulable {
+		status.UnschedulableBy = &by
+	} else {
+		status.UnschedulableBy = nil
+	}
+	return true
+}
+
 // ノードを新規サーバーの配置対象から外す（または戻す）
-func (d *Database) SetHostUnschedulable(nodeName string, unschedulable bool) error {
+// by は、配置禁止の設定者。解除するときは使われない。
+func (d *Database) SetHostUnschedulable(nodeName string, unschedulable bool, by api.HostStatusUnschedulableBy) error {
 	key := HostStatusPrefix + "/" + nodeName
 	for i := 0; i < hostStatusCASRetries; i++ {
 		status, rev, err := d.getHostStatusWithRevision(key)
@@ -79,7 +129,58 @@ func (d *Database) SetHostUnschedulable(nodeName string, unschedulable bool) err
 		if status == nil {
 			return ErrNotFound
 		}
-		status.Unschedulable = &unschedulable
+		if !applyHostUnschedulable(status, unschedulable, by) {
+			return nil
+		}
+		err = d.PutJSONCAS(key, rev, *status)
+		if err != ErrUpdateConflict {
+			return err
+		}
+	}
+	return ErrUpdateConflict
+}
+
+// HostHealthUpdate は、クラスタコントローラーが HostStatus に書き込む判定結果。
+type HostHealthUpdate struct {
+	State                 api.HostStatusHealthState
+	LastObservedHeartbeat *time.Time
+	JudgedAt              time.Time
+	JudgedBy              string
+}
+
+// applyHostHealth は、判定結果を status に反映する。状態が変わった場合は、変わった時刻も記録する。
+// ノード自身のハートビート（LastUpdated）は、変更しない。
+func applyHostHealth(status *api.HostStatus, u HostHealthUpdate) {
+	if status.HealthState == nil || *status.HealthState != u.State || status.HealthStateSince == nil {
+		since := u.JudgedAt
+		status.HealthStateSince = &since
+	}
+	state := u.State
+	status.HealthState = &state
+	status.LastObservedHeartbeat = u.LastObservedHeartbeat
+	judgedAt := u.JudgedAt
+	status.HealthJudgedAt = &judgedAt
+	judgedBy := u.JudgedBy
+	status.HealthJudgedBy = &judgedBy
+}
+
+// UpdateHostHealth は、ノードの判定結果を HostStatus に書き込む。判定項目以外は変更しない。
+// ノード自身の定期更新（PutHostStatus）と、同じレコードを書き換えるため、比較付き更新で競合を避ける。
+func (d *Database) UpdateHostHealth(nodeName string, u HostHealthUpdate) error {
+	key := HostStatusPrefix + "/" + nodeName
+	for i := 0; i < hostStatusCASRetries; i++ {
+		status, rev, err := d.getHostStatusWithRevision(key)
+		if err != nil {
+			return err
+		}
+		if status == nil {
+			return ErrNotFound
+		}
+		if (status.LastUpdated == nil) != (u.LastObservedHeartbeat == nil) ||
+			(status.LastUpdated != nil && u.LastObservedHeartbeat != nil && !status.LastUpdated.Equal(*u.LastObservedHeartbeat)) {
+			return ErrUpdateConflict
+		}
+		applyHostHealth(status, u)
 		err = d.PutJSONCAS(key, rev, *status)
 		if err != ErrUpdateConflict {
 			return err

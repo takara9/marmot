@@ -198,6 +198,10 @@ func (c *vpnController) vpnGatewayControllerLoop() {
 			c.reconcileVpnGatewayDeleting(item)
 		case db.VPN_GATEWAY_FAILED:
 			slog.Debug("FAILED 状態のVPNゲートウェイを検出", "id", id)
+		case db.VPN_GATEWAY_UNKNOWN:
+			// 所有ノード、またはバックエンドのサーバーと疎通がなく、状態を確認できない状態。
+			// 所有ノードが Active で、サーバーが UNKNOWN でなくなったら、戻す
+			c.reconcileVpnGatewayUnknown(item)
 		default:
 			slog.Warn("不明なVPNゲートウェイ状態", "id", id, "statusCode", item.Status.StatusCode)
 		}
@@ -387,6 +391,11 @@ func (c *vpnController) reconcileVpnGatewayActive(vpnGateway api.VpnGateway) {
 			return
 		}
 		_ = c.setStatus(vpnGatewayID, db.VPN_GATEWAY_FAILED, err.Error())
+		return
+	}
+	// バックエンドのサーバーが UNKNOWN（割当ノードと疎通がない）のときは、VPN ゲートウェイも状態を確認できない
+	if backendServerIsUnknown(server) {
+		c.markVpnGatewayUnknownForBackend(vpnGatewayID)
 		return
 	}
 	if server.Status != nil && server.Status.StatusCode == db.SERVER_ERROR {

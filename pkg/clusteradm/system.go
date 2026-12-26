@@ -332,7 +332,7 @@ func (s *dbStore) ListSchedulerElectionCandidates() ([]string, error) {
 }
 
 func (s *dbStore) CordonNode(nodeName string) error {
-	return s.d.SetHostUnschedulable(nodeName, true)
+	return s.d.SetHostUnschedulable(nodeName, true, api.Operator)
 }
 
 func (s *dbStore) DeleteHostStatus(nodeName string) error {

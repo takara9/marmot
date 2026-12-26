@@ -705,6 +705,10 @@ func (m *Marmot) UpdateVolumeById(id string, volSpec api.Volume) (*api.Volume, e
 	return &vol, nil
 }
 
+// ErrVolumeBackingStoreMissing は、ボリュームの実体（qcow2 ファイル、論理ボリューム）が存在しないことを表す。
+// 存在を確認できない他の失敗（権限の不足など）と区別するために使う。
+var ErrVolumeBackingStoreMissing = errors.New("missing volume backing store")
+
 func CheckVolumeBackingStore(volume api.Volume) error {
 	backingPath, backingType := getVolumeBackingStore(&volume.Spec)
 	if backingPath == "" {
@@ -713,7 +717,7 @@ func CheckVolumeBackingStore(volume api.Volume) error {
 
 	if _, err := os.Stat(backingPath); err != nil {
 		if os.IsNotExist(err) {
-			return fmt.Errorf("missing volume backing store: %s %s", backingType, backingPath)
+			return fmt.Errorf("%w: %s %s", ErrVolumeBackingStoreMissing, backingType, backingPath)
 		}
 		return fmt.Errorf("failed to inspect %s %s: %w", backingType, backingPath, err)
 	}
