@@ -233,6 +233,13 @@ func (c *imageController) imageControllerLoop() {
 			if err != nil {
 				slog.Error("DeleteImageById()", "err", err)
 			}
+		case db.IMAGE_UNKNOWN:
+			// 割当ノードと疎通がなく、実体を確認できない状態。クラスタコントローラーは何もしない。
+			// このノードが Active に戻った後に、実体の有無に合わせて戻す
+			slog.Debug("状態不明のイメージを処理", "image", image.Metadata.Name)
+			if err := c.marmot.ReconcileUnknownImageManage(image.Metadata.Id); err != nil {
+				slog.Error("ReconcileUnknownImageManage()", "imageId", image.Metadata.Id, "err", err)
+			}
 		default:
 			slog.Debug("イメージは安定状態", "image", image.Metadata.Name, "state", *image.Status.Status)
 		}

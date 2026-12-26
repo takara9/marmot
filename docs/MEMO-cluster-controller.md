@@ -224,14 +224,15 @@
 |---|---|---|---|
 | ボリューム | `VOLUME_UNKNOWN = 7` | AVAILABLE | PENDING、PROVISIONING、ERROR、UNAVAILABLE、DELETING |
 | イメージ | `IMAGE_UNKNOWN = 7` | AVAILABLE | PENDING、CREATING、FAILED、WAITING、DELETING、DELETED |
-| ネットワーク | `NETWORK_UNKNOWN = 7` | ACTIVE | PENDING、PROVISIONING、INACTIVE、ERROR、DELETING、WAITING |
+| ネットワーク | `NETWORK_UNKNOWN = 8`（7 は `NETWORK_DEL_PENDING` が使用済み） | ACTIVE | PENDING、PROVISIONING、INACTIVE、ERROR、DELETING、DEL-PENDING、WAITING |
 
 #### 対象を絞る条件
 
 - **ボリューム**：割当ノードに実体を持つ種類（`qcow2`、`lvm`）だけを対象にする。`ceph` は、実体がノードにないため、対象外とする（「ノードと疎通がないため確認できない」という意味が、実態と合わないため）。`lvm` の iSCSI ボリュームは、そのノードの LV が実体のため、対象にする。
 - **イメージ**：ラベル `syncRole` が `follower` のもの（`db.GetFollowerSyncRole`）だけを対象にする。ヘッドは、他のノードのフォロワーの同期元になるため、影響を確認してから判断する。
-- **ネットワーク**：ラベル `syncRole` が `follower` のもの（`db.GetNetworkSyncRole`）だけを対象にする。ヘッドは、オーバーレイ全体の整合の処理への影響を確認してから判断する。
-- ヘッドを対象外にするため、ヘッドのイメージとネットワークは、割当ノードが Down でも、状態が変わらない。この間の動作は、実装時に確認して、メモに記載する。
+- **ネットワーク**：ラベル `syncRole` が `follower` のものと、**他のノードにフォロワーを持たないヘッド**（ラベルなしを含む。ノード専用の `host-bridge` など）を対象にする（`marmotd.IsNetworkUnknownTarget`）。`host-bridge` は、各ノードが自分の libvirt から取り込み、`syncRole` ラベルを付けないため、ヘッドとして扱われる。フォロワーのラベル `headNetworkId` が指すヘッドは、「フォロワーを持つヘッド」で、対象外とする。フォロワーを持つヘッド（例：`mgmt` のヘッド）は、オーバーレイ全体の整合の処理への影響を確認してから判断する。
+- **イメージ**：ヘッドを対象にしない方針は、変えない（フォロワーを持たないヘッドも対象外）。
+- フォロワーを持つヘッドのネットワークと、ヘッドのイメージは、割当ノードが Down でも、状態が変わらない。この間の動作は、実装時に確認して、メモに記載する。
 
 #### 復帰
 
@@ -240,8 +241,8 @@
 | 種類 | 実状態の確認 | 戻す先 |
 |---|---|---|
 | ボリューム | 既存の `CheckVolumeBackingStore` | 実体あり：AVAILABLE、実体なし：UNAVAILABLE（実体欠損の既存の状態） |
-| イメージ | 実体（qcow2 または LV）の有無 | 実体あり：AVAILABLE、実体なし：FAILED |
-| ネットワーク | 既存の ACTIVE の照合処理を再実行 | 成功：ACTIVE、失敗：ERROR |
+| イメージ | 実体（qcow2 または LV）の有無 | 実体あり：AVAILABLE、実体なし：DELETED（既存の AVAILABLE の照合と同じ扱い） |
+| ネットワーク | フォロワー：既存の ACTIVE の照合処理（`reconcileFollowerActiveNetwork`：libvirt の定義とオーバーレイの確認）を再利用。フォロワーを持たないヘッド：libvirt の定義の有無の確認と、ACTIVE のヘッドの既存の照合（オーバーレイ） | 成功：ACTIVE、失敗：ERROR（その後は、既存の ERROR の自動復旧）。libvirt に問い合わせられない場合は、UNKNOWN のまま |
 
 - 実状態を確認できない場合は、UNKNOWN のまま、次の周期で再確認する。
 - 各コントローラーの状態ごとの分岐に、UNKNOWN を追加する。ボリュームは、現状、未知の状態を「不明なステータスのボリュームをスキップ」と警告するため、UNKNOWN の間、毎周期、警告が出ないようにする。
@@ -249,9 +250,12 @@
 #### API の拒否
 
 - UNKNOWN のボリューム、イメージ、ネットワークへの、更新と削除を、HTTP 409 で拒否する。サーバーと同じ方針で、ボリューム、イメージ、ネットワークのどれにも適用する。
+- イメージの削除 API は、同じ名前の全イメージ（ヘッドとフォロワー）に削除日時をセットする。UNKNOWN のイメージが1つでもある場合は、削除全体を拒否する（割当ノードが取り除かれたイメージは、対象外）。一部だけを削除して、UNKNOWN のフォロワーを残すと、ノードの復帰後に、削除済みの名前のイメージが残るため。この結果、フォロワーのノードが Down の間は、そのイメージを削除できない（ノードの復帰、または `maadm cluster prune-node` まで）。
 - 割当ノードが `HostStatus` から取り除かれている場合（`maadm cluster prune-node` の実行後）は、削除を拒否しない。
 - 確認と更新は、サーバーの `UpdateServerStatusUnlessCode` と同様に、種類ごとに、同じロックの中で行う関数を DB に追加する。
-- `maadm cluster prune-node` と `leave` が、UNKNOWN のネットワークを扱えることを、実装時に確認する。
+- `maadm cluster prune-node` と `leave` は、フォロワーのネットワークの削除を、DB を直接操作して行う（`DeleteFollowerNetworks`）ため、状態に依存せず、UNKNOWN のネットワークでも動作する（実装時に確認済み）。
+- ネットワークの API の拒否は、操作の対象のネットワーク自身（更新、削除）に適用する。ヘッドの削除が、フォロワーへ削除意図を配布する処理は、内部の処理（DB を直接操作）のため、拒否の対象外とする。UNKNOWN のフォロワーは、ノードの復帰後に削除される。
+- ヘッドの引き継ぎの候補は、ACTIVE のフォロワーだけのため、UNKNOWN のフォロワーは、候補から自動的に外れる。
 
 #### 表示
 

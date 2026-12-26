@@ -145,6 +145,10 @@ func (c *albController) applicationLoadBalancerControllerLoop() {
 			c.reconcileApplicationLoadBalancerDeleting(item)
 		case db.LOAD_BALANCER_FAILED:
 			slog.Debug("ロードバランサー状態を監視", "id", id, "statusCode", item.Status.StatusCode)
+		case db.LOAD_BALANCER_UNKNOWN:
+			// 所有ノード、またはバックエンドのサーバーと疎通がなく、状態を確認できない状態。
+			// 所有ノードが Active で、サーバーが UNKNOWN でなくなったら、戻す
+			c.reconcileApplicationLoadBalancerUnknown(item)
 		default:
 			slog.Warn("不明なロードバランサー状態", "id", id, "statusCode", item.Status.StatusCode)
 		}
@@ -333,6 +337,12 @@ func (c *albController) reconcileApplicationLoadBalancerActive(loadBalancer api.
 			return
 		}
 		_ = c.setStatus(loadBalancerID, db.LOAD_BALANCER_FAILED, err.Error())
+		return
+	}
+
+	// バックエンドのサーバーが UNKNOWN（割当ノードと疎通がない）のときは、ALB も状態を確認できない
+	if backendServerIsUnknown(server) {
+		c.markApplicationLoadBalancerUnknownForBackend(loadBalancer)
 		return
 	}
 
