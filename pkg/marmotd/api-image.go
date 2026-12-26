@@ -126,6 +126,25 @@ func (s *Server) ApiDeleteImageById(ctx echo.Context, id string) error {
 		slog.Error("ApiDeleteImageById() GetImages failed", "err", err)
 		return ctx.JSON(http.StatusInternalServerError, api.Error{Code: 1, Message: err.Error()})
 	}
+
+	// UNKNOWN のイメージが1つでもあれば、削除全体を拒否する。一部だけを削除して、UNKNOWN のフォロワーを残すと、
+	// ノードの復帰後に、削除済みの名前のイメージが残るため。割当ノードが取り除かれたイメージは、拒否しない
+	var rejected api.Image
+	reject := s.rejectUnknownImage(true, &rejected)
+	for _, img := range allImages {
+		if strings.TrimSpace(img.Metadata.Name) != targetName {
+			continue
+		}
+		isRejected, err := reject(img)
+		if err != nil {
+			slog.Error("ApiDeleteImageById() GetHostStatus failed", "id", id, "err", err)
+			return ctx.JSON(http.StatusInternalServerError, api.Error{Code: 1, Message: err.Error()})
+		}
+		if isRejected {
+			return ctx.JSON(http.StatusConflict, api.Error{Code: 1, Message: imageUnknownMessage(rejected, "削除")})
+		}
+	}
+
 	for _, img := range allImages {
 		if strings.TrimSpace(img.Metadata.Name) == "" || strings.TrimSpace(img.Metadata.Name) != targetName {
 			continue
@@ -134,8 +153,12 @@ func (s *Server) ApiDeleteImageById(ctx echo.Context, id string) error {
 			// 既に削除予定済みのものはスキップ
 			continue
 		}
-		if setErr := s.Ma.Db.SetDeleteTimestampImage(img.Metadata.Id); setErr != nil {
+		// 判定の後に UNKNOWN になった場合に備えて、判定と更新を同じロックの中で行う
+		applied, setErr := s.Ma.Db.SetDeleteTimestampImageUnless(img.Metadata.Id, reject)
+		if setErr != nil {
 			slog.Error("ApiDeleteImageById() SetDeleteTimestampImage failed", "imageId", img.Metadata.Id, "err", setErr)
+		} else if !applied {
+			return ctx.JSON(http.StatusConflict, api.Error{Code: 1, Message: imageUnknownMessage(rejected, "削除")})
 		} else {
 			slog.Debug("ApiDeleteImageById() 削除タイムスタンプをセット", "imageId", img.Metadata.Id, "imageName", targetName)
 		}
@@ -145,6 +168,26 @@ func (s *Server) ApiDeleteImageById(ctx echo.Context, id string) error {
 	resp.Id = id
 	resp.Message = util.StringPtr("Image deleted successfully")
 	return ctx.JSON(http.StatusOK, resp)
+}
+
+// rejectUnknownImage は、UNKNOWN のイメージへの操作を拒否する判定関数を返す。
+// 拒否したイメージは、メッセージの作成に使うため、rejected に保存する。
+func (s *Server) rejectUnknownImage(allowWhenNodeRemoved bool, rejected *api.Image) func(api.Image) (bool, error) {
+	return func(latest api.Image) (bool, error) {
+		reject, err := shouldRejectUnknownImageOp(latest, allowWhenNodeRemoved, func(nodeName string) (bool, error) {
+			if _, err := s.Ma.Db.GetHostStatus(nodeName); err != nil {
+				if errors.Is(err, db.ErrNotFound) {
+					return false, nil
+				}
+				return false, err
+			}
+			return true, nil
+		})
+		if reject {
+			*rejected = latest
+		}
+		return reject, err
+	}
 }
 
 func (s *Server) ApiUpdateImageById(ctx echo.Context, id string) error {
@@ -159,10 +202,14 @@ func (s *Server) ApiUpdateImageById(ctx echo.Context, id string) error {
 		return ctx.JSON(http.StatusBadRequest, api.Error{Code: 1, Message: err.Error()})
 	}
 
-	err := s.Ma.UpdateImageManage(id, imageSpec)
+	var rejected api.Image
+	applied, err := s.Ma.Db.UpdateImageUnless(id, imageSpec, s.rejectUnknownImage(false, &rejected))
 	if err != nil {
 		slog.Error("ApiUpdateImageById()", "err", err)
 		return ctx.JSON(http.StatusInternalServerError, api.Error{Code: 1, Message: err.Error()})
+	}
+	if !applied {
+		return ctx.JSON(http.StatusConflict, api.Error{Code: 1, Message: imageUnknownMessage(rejected, "更新")})
 	}
 
 	var resp api.Success

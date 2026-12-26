@@ -266,6 +266,77 @@ var _ = Describe("Image", Ordered, func() {
 					ids[i] = img.Metadata.Id
 				}
 			})
+
+			It("UpdateImageStatusIfCode は、期待する状態のときだけ更新する", func() {
+				localDB, err := db.NewDatabase(url)
+				Expect(err).NotTo(HaveOccurred())
+				defer func() {
+					Expect(localDB.Close()).NotTo(HaveOccurred())
+				}()
+
+				createdID, err := localDB.MakeImageEntryFromURLWithNode("test-image-ifcode", "http://hmc/ifcode.qcow2", "hv-test-02")
+				Expect(err).NotTo(HaveOccurred())
+				Expect(localDB.UpdateImageStatus(createdID, db.IMAGE_AVAILABLE)).NotTo(HaveOccurred())
+
+				applied, err := localDB.UpdateImageStatusIfCode(createdID, db.IMAGE_AVAILABLE, db.IMAGE_UNKNOWN, "no contact")
+				Expect(err).NotTo(HaveOccurred())
+				Expect(applied).To(BeTrue())
+				got, err := localDB.GetImage(createdID)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(got.Status.StatusCode).To(Equal(db.IMAGE_UNKNOWN))
+				Expect(*got.Status.Status).To(Equal("UNKNOWN"))
+				Expect(*got.Status.Message).To(Equal("no contact"))
+
+				applied, err = localDB.UpdateImageStatusIfCode(createdID, db.IMAGE_AVAILABLE, db.IMAGE_DELETED, "must not apply")
+				Expect(err).NotTo(HaveOccurred())
+				Expect(applied).To(BeFalse())
+				got, err = localDB.GetImage(createdID)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(got.Status.StatusCode).To(Equal(db.IMAGE_UNKNOWN))
+				Expect(*got.Status.Message).To(Equal("no contact"))
+			})
+
+			It("UpdateImageUnless と SetDeleteTimestampImageUnless は、拒否された場合に更新しない", func() {
+				localDB, err := db.NewDatabase(url)
+				Expect(err).NotTo(HaveOccurred())
+				defer func() {
+					Expect(localDB.Close()).NotTo(HaveOccurred())
+				}()
+
+				createdID, err := localDB.MakeImageEntryFromURLWithNode("test-image-unless", "http://hmc/unless.qcow2", "hv-test-03")
+				Expect(err).NotTo(HaveOccurred())
+				rejectUnknown := func(img api.Image) (bool, error) {
+					return img.Status != nil && img.Status.StatusCode == db.IMAGE_UNKNOWN, nil
+				}
+				patch := api.Image{Spec: api.ImageSpec{OsName: stringPtr("patched")}}
+
+				By("UNKNOWN のときは、更新も削除予定日時のセットも拒否する")
+				Expect(localDB.UpdateImageStatus(createdID, db.IMAGE_UNKNOWN)).NotTo(HaveOccurred())
+				applied, err := localDB.UpdateImageUnless(createdID, patch, rejectUnknown)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(applied).To(BeFalse())
+				applied, err = localDB.SetDeleteTimestampImageUnless(createdID, rejectUnknown)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(applied).To(BeFalse())
+				got, err := localDB.GetImage(createdID)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(got.Spec.OsName).To(BeNil())
+				Expect(got.Status.DeletionTimeStamp).To(BeNil())
+
+				By("UNKNOWN 以外のときは、更新する")
+				Expect(localDB.UpdateImageStatus(createdID, db.IMAGE_AVAILABLE)).NotTo(HaveOccurred())
+				applied, err = localDB.UpdateImageUnless(createdID, patch, rejectUnknown)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(applied).To(BeTrue())
+				applied, err = localDB.SetDeleteTimestampImageUnless(createdID, rejectUnknown)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(applied).To(BeTrue())
+				got, err = localDB.GetImage(createdID)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(got.Spec.OsName).NotTo(BeNil())
+				Expect(*got.Spec.OsName).To(Equal("patched"))
+				Expect(got.Status.DeletionTimeStamp).NotTo(BeNil())
+			})
 		})
 	})
 })

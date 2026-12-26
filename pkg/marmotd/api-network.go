@@ -90,26 +90,44 @@ func (s *Server) ApiGetNetworkById(ctx echo.Context, id string) error {
 func (s *Server) ApiDeleteNetworkById(ctx echo.Context, id string) error {
 	slog.Debug("===", "ApiDeleteNetworkById is called", "===")
 
-	if _, err := s.Ma.Db.GetVirtualNetworkById(id); err != nil {
-		slog.Error("ApiDeleteNetworkById() GetVirtualNetworkById failed", "networkId", id, "err", err)
+	// UNKNOWN の判定と更新は、同じロックの中で行う。割当ノードが取り除かれている場合は、削除を拒否しない
+	var rejected api.VirtualNetwork
+	applied, err := s.Ma.Db.SetDeleteTimestampVirtualNetworkUnless(id, s.rejectUnknownNetwork(true, &rejected))
+	if err != nil {
+		slog.Error("ApiDeleteNetworkById() SetDeleteTimestampVirtualNetworkUnless failed", "networkId", id, "err", err)
 		if errors.Is(err, db.ErrNotFound) {
 			return ctx.JSON(http.StatusNotFound, api.Error{Code: 1, Message: "IDが存在しません"})
 		}
 		return ctx.JSON(http.StatusInternalServerError, api.Error{Code: 1, Message: err.Error()})
 	}
-
-	if err := s.Ma.Db.SetDeleteTimestampVirtualNetwork(id); err != nil {
-		slog.Error("ApiDeleteNetworkById() SetDeleteTimestampVirtualNetwork failed", "networkId", id, "err", err)
-		if errors.Is(err, db.ErrNotFound) {
-			return ctx.JSON(http.StatusNotFound, api.Error{Code: 1, Message: "IDが存在しません"})
-		}
-		return ctx.JSON(http.StatusInternalServerError, api.Error{Code: 1, Message: err.Error()})
+	if !applied {
+		return ctx.JSON(http.StatusConflict, api.Error{Code: 1, Message: networkUnknownMessage(rejected, "削除")})
 	}
 
 	var resp api.Success
 	resp.Id = id
 	resp.Message = util.StringPtr("Accepted the request to delete the network")
 	return ctx.JSON(http.StatusOK, resp)
+}
+
+// rejectUnknownNetwork は、UNKNOWN のネットワークへの操作を拒否する判定関数を返す。
+// 拒否したネットワークは、メッセージの作成に使うため、rejected に保存する。
+func (s *Server) rejectUnknownNetwork(allowWhenNodeRemoved bool, rejected *api.VirtualNetwork) func(api.VirtualNetwork) (bool, error) {
+	return func(latest api.VirtualNetwork) (bool, error) {
+		reject, err := shouldRejectUnknownNetworkOp(latest, allowWhenNodeRemoved, func(nodeName string) (bool, error) {
+			if _, err := s.Ma.Db.GetHostStatus(nodeName); err != nil {
+				if errors.Is(err, db.ErrNotFound) {
+					return false, nil
+				}
+				return false, err
+			}
+			return true, nil
+		})
+		if reject {
+			*rejected = latest
+		}
+		return reject, err
+	}
 }
 
 // クライアントから仮想ネットワークの情報を受け取って、仮想ネットワークをIDで更新する
@@ -121,9 +139,14 @@ func (s *Server) ApiUpdateNetworkById(ctx echo.Context, id string) error {
 		return echo.NewHTTPError(400, "invalid request body")
 	}
 
-	if err := s.Ma.Db.UpdateVirtualNetworkById(id, spec); err != nil {
+	var rejected api.VirtualNetwork
+	applied, err := s.Ma.Db.UpdateVirtualNetworkUnless(id, spec, s.rejectUnknownNetwork(false, &rejected))
+	if err != nil {
 		slog.Error("failed to update virtual network", "err", err, "networkId", id)
 		return echo.NewHTTPError(500, "failed to update virtual network")
+	}
+	if !applied {
+		return ctx.JSON(http.StatusConflict, api.Error{Code: 1, Message: networkUnknownMessage(rejected, "更新")})
 	}
 
 	var resp api.Success
