@@ -201,6 +201,10 @@ func (c *nlbController) networkLoadBalancerControllerLoop() {
 			c.reconcileNetworkLoadBalancerDeleting(item)
 		case db.NETWORK_LOAD_BALANCER_FAILED:
 			slog.Debug("ネットワークロードバランサー状態を監視", "id", id, "statusCode", item.Status.StatusCode)
+		case db.NETWORK_LOAD_BALANCER_UNKNOWN:
+			// 所有ノード、またはバックエンドのサーバーと疎通がなく、状態を確認できない状態。
+			// 所有ノードが Active で、サーバーが UNKNOWN でなくなったら、戻す
+			c.reconcileNetworkLoadBalancerUnknown(item)
 		default:
 			slog.Warn("不明なネットワークロードバランサー状態", "id", id, "statusCode", item.Status.StatusCode)
 		}
@@ -393,6 +397,11 @@ func (c *nlbController) reconcileNetworkLoadBalancerActive(loadBalancer api.Netw
 		_ = c.setStatus(loadBalancerID, db.NETWORK_LOAD_BALANCER_FAILED, err.Error())
 		return
 	}
+	// バックエンドのサーバーが UNKNOWN（割当ノードと疎通がない）のときは、NLB も状態を確認できない
+	if backendServerIsUnknown(server) {
+		c.markNetworkLoadBalancerUnknownForBackend(loadBalancer)
+		return
+	}
 	if server.Status != nil && server.Status.StatusCode == db.SERVER_ERROR {
 		msg := "network load balancer server entered error state"
 		if server.Status.Message != nil && strings.TrimSpace(*server.Status.Message) != "" {
@@ -572,12 +581,7 @@ func (c *nlbController) buildNetworkLoadBalancerServerSpec(loadBalancer api.Netw
 	}
 
 	meta := api.Metadata{Name: serverName, Labels: &labels}
-	if loadBalancer.Metadata.NodeName != nil {
-		node := strings.TrimSpace(*loadBalancer.Metadata.NodeName)
-		if node != "" {
-			meta.NodeName = util.StringPtr(node)
-		}
-	}
+	// 注意: リソースのNodeName(コントローラー担当ホスト)をVMへコピーしない。コピーするとスケジューラーが配置を分散できない。
 
 	spec := api.ServerSpec{
 		Cpu:              util.IntPtrInt(1),

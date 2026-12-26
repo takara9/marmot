@@ -13,6 +13,14 @@ const (
 	// アクティブとみなすHostStatusの最終更新からの許容時間
 	// HostControllerが10秒間隔で更新するため、3サイクル分を許容する
 	ActiveHostThreshold = 30 * time.Second
+
+	// SuspectHostThreshold は、ハートビートがこの時間を超えて更新されないノードを、疑い（Suspect）と判定する閾値。
+	// スケジューラーの配置対象の判定（ActiveHostThreshold）と同じ値を共有する。
+	SuspectHostThreshold = ActiveHostThreshold
+
+	// DownHostThreshold は、ハートビートがこの時間を超えて更新されないノードを、停止（Down）と判定する閾値。
+	// ハートビートの約9回分。収集の詰まりや etcd の一時的な遅延、時計のずれで、誤って確定しない値にしている。
+	DownHostThreshold = 90 * time.Second
 )
 
 var ErrNoActiveHosts = errors.New("scheduler: no active hosts available")

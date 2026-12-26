@@ -143,6 +143,10 @@ func (c *gwController) gatewayControllerLoop() {
 			c.reconcileGatewayDeleting(gateway)
 		case db.GATEWAY_FAILED:
 			slog.Debug("FAILED 状態のゲートウェイを検出", "gatewayId", gatewayID)
+		case db.GATEWAY_UNKNOWN:
+			// 所有ノード、またはバックエンドのサーバーと疎通がなく、状態を確認できない状態。
+			// 所有ノードが Active で、サーバーが UNKNOWN でなくなったら、戻す
+			c.reconcileGatewayUnknown(gateway)
 		default:
 			slog.Warn("不明なゲートウェイ状態", "gatewayId", gatewayID, "statusCode", gateway.Status.StatusCode)
 		}
@@ -342,6 +346,11 @@ func (c *gwController) reconcileGatewayActive(gateway api.Gateway) {
 		_ = c.setStatus(gatewayID, db.GATEWAY_FAILED, err.Error())
 		return
 	}
+	// バックエンドのサーバーが UNKNOWN（割当ノードと疎通がない）のときは、ゲートウェイも状態を確認できない
+	if backendServerIsUnknown(server) {
+		c.markGatewayUnknownForBackend(gatewayID)
+		return
+	}
 	if server.Status != nil && server.Status.StatusCode == db.SERVER_ERROR {
 		msg := "gateway server entered error state"
 		if server.Status.Message != nil && strings.TrimSpace(*server.Status.Message) != "" {
@@ -503,12 +512,7 @@ func (c *gwController) buildGatewayServerSpec(gateway api.Gateway, serverName st
 	}
 
 	meta := api.Metadata{Name: serverName, Labels: &labels}
-	if gateway.Metadata.NodeName != nil {
-		node := strings.TrimSpace(*gateway.Metadata.NodeName)
-		if node != "" {
-			meta.NodeName = util.StringPtr(node)
-		}
-	}
+	// 注意: リソースのNodeName(コントローラー担当ホスト)をVMへコピーしない。コピーするとスケジューラーが配置を分散できない。
 
 	spec := api.ServerSpec{
 		Cpu:              util.IntPtrInt(1),

@@ -164,10 +164,11 @@
 | 実行中 | RUNNING |
 | 停止 | STOPPED |
 | 定義なし | ERROR（メッセージ：libvirt 上に VM の定義が見つかりません） |
+| 一時停止・クラッシュなど、停止と断定できない状態（`DomainStateOther`） | UNKNOWN のまま。次の周期で再確認する |
 | 取得できない | UNKNOWN のまま。次の周期で再確認する |
 
 - 戻す条件：自ノードの判定が Active に戻っていること（補助条件3の復帰判定を満たした後）。ハートビートが遅れているだけで、サーバーコントローラーは動いているノードで、UNKNOWN と RUNNING が短い周期で入れ替わるのを防ぐため。Active への更新は、クラスタコントローラー（リーダー）が行うため、リーダーが不在の間は、UNKNOWN は戻らない。
-- 更新は、「現在も UNKNOWN の場合だけ」更新する条件付き更新（`UpdateServerStatusIfCode`）で行い、運用者の操作や他の更新を上書きしない。
+- 更新は、「現在も UNKNOWN で、インスタンス名が一致する場合だけ」更新する条件付き更新（`UpdateServerStatusIfCurrent`）で行い、運用者の操作や他の更新を上書きしない。
 - UNKNOWN になる前に受け付けていた STARTING や STOPPING の要求は、失われる。復帰後は、実際の状態に戻るため、運用者が必要なら、操作をやり直す。
 - 運用者が、復帰を待たずに UNKNOWN のサーバーを操作した場合は、API が拒否する（「UNKNOWN のサーバーへの操作の拒否」を参照）。
 
@@ -200,7 +201,7 @@
 
 | 列 | 内容 |
 |---|---|
-| STATE | 判定結果。Active、Suspect、Down のいずれか。次の場合は `N/A` と表示する。<br>・項目がない（コントローラーが未判定、または古いバージョンのノード）<br>・最終判定時刻が、一定時間（案：30秒）より古い（クラスタコントローラーが動いていない可能性がある） |
+| STATE | 判定結果。ACTIVE、SUSPECT、DOWN のいずれか（サーバーの状態と同じ大文字で表示する。`HostStatus` の `healthState` の値は、Active、Suspect、Down のまま）。次の場合は `N/A` と表示する。<br>・項目がない（コントローラーが未判定、または古いバージョンのノード）<br>・最終判定時刻が、一定時間（案：30秒）より古い（クラスタコントローラーが動いていない可能性がある） |
 | CORDON | 配置対象から外れていなければ `-`。外れている場合は、設定者（`controller` または `operator`）。設定者が不明な場合は `N/A` |
 | JUDGED | 最終判定時刻からの経過時間。表示の形式は、AGE 列と同じ（`timeSinceText`）。項目がない場合は `N/A` |
 
@@ -209,9 +210,97 @@
 - 表示を変えるため、`cmd/mactl/cmd/marmot_cluster_test.go` の列の期待値を更新する。
 - `mactl cluster` は API 経由で `HostStatus` を取得する。`maadm cluster` には、一覧表示のサブコマンドを追加しない。
 
+### ボリューム、イメージ、ネットワークの扱い
+
+サーバーだけでなく、Down のノード上の実体を持つオブジェクトも、UNKNOWN にする。割当ノードが Down でも、`mactl get server` は UNKNOWN になるのに、`mactl get vol`、イメージ、ネットワークが、変わらないままになるのを防ぐため。
+
+#### 対象と状態
+
+- 割当ノード（`Metadata.NodeName`）が Down のノードと一致するオブジェクトが対象。割当ノードが未設定のものは、対象外。
+- 種類ごとに、別の状態コードの表を持つため、種類ごとに `UNKNOWN` を新設する（コードは、他の状態や、コメントアウトされた `VOLUME_DELETED = 6` と重ならない値にする）。
+- サーバーと同じ考え方で、稼働中の状態だけを UNKNOWN にする。作成中や削除中の状態は変えない。
+
+| 種類 | 新設する状態 | UNKNOWN にする状態 | 変えない状態 |
+|---|---|---|---|
+| ボリューム | `VOLUME_UNKNOWN = 7` | AVAILABLE | PENDING、PROVISIONING、ERROR、UNAVAILABLE、DELETING |
+| イメージ | `IMAGE_UNKNOWN = 7` | AVAILABLE | PENDING、CREATING、FAILED、WAITING、DELETING、DELETED |
+| ネットワーク | `NETWORK_UNKNOWN = 8`（7 は `NETWORK_DEL_PENDING` が使用済み） | ACTIVE | PENDING、PROVISIONING、INACTIVE、ERROR、DELETING、DEL-PENDING、WAITING |
+
+#### 対象を絞る条件
+
+- **ボリューム**：割当ノードに実体を持つ種類（`qcow2`、`lvm`）だけを対象にする。`ceph` は、実体がノードにないため、対象外とする（「ノードと疎通がないため確認できない」という意味が、実態と合わないため）。`lvm` の iSCSI ボリュームは、そのノードの LV が実体のため、対象にする。
+- **イメージ**：ラベル `syncRole` が `follower` のもの（`db.GetFollowerSyncRole`）だけを対象にする。ヘッドは、他のノードのフォロワーの同期元になるため、影響を確認してから判断する。
+- **ネットワーク**：ラベル `syncRole` が `follower` のものと、**他のノードにフォロワーを持たないヘッド**（ラベルなしを含む。ノード専用の `host-bridge` など）を対象にする（`marmotd.IsNetworkUnknownTarget`）。`host-bridge` は、各ノードが自分の libvirt から取り込み、`syncRole` ラベルを付けないため、ヘッドとして扱われる。フォロワーのラベル `headNetworkId` が指すヘッドは、「フォロワーを持つヘッド」で、対象外とする。フォロワーを持つヘッド（例：`mgmt` のヘッド）は、オーバーレイ全体の整合の処理への影響を確認してから判断する。
+- **イメージ**：ヘッドを対象にしない方針は、変えない（フォロワーを持たないヘッドも対象外）。
+- フォロワーを持つヘッドのネットワークと、ヘッドのイメージは、割当ノードが Down でも、状態が変わらない。この間の動作は、実装時に確認して、メモに記載する。
+
+#### 復帰
+
+ノードが Active に戻った後に、そのノードのコントローラーが、実状態に合わせて戻す。サーバーと同じ条件（自ノードの `healthState` が Active）で、更新は、「現在も UNKNOWN の場合だけ」更新する条件付き更新で行う。
+
+| 種類 | 実状態の確認 | 戻す先 |
+|---|---|---|
+| ボリューム | 既存の `CheckVolumeBackingStore` | 実体あり：AVAILABLE、実体なし：UNAVAILABLE（実体欠損の既存の状態） |
+| イメージ | 実体（qcow2 または LV）の有無 | 実体あり：AVAILABLE、実体なし：DELETED（既存の AVAILABLE の照合と同じ扱い） |
+| ネットワーク | フォロワー：既存の ACTIVE の照合処理（`reconcileFollowerActiveNetwork`：libvirt の定義とオーバーレイの確認）を再利用。フォロワーを持たないヘッド：libvirt の定義の有無の確認と、ACTIVE のヘッドの既存の照合（オーバーレイ） | 成功：ACTIVE、失敗：ERROR（その後は、既存の ERROR の自動復旧）。libvirt に問い合わせられない場合は、UNKNOWN のまま |
+
+- 実状態を確認できない場合は、UNKNOWN のまま、次の周期で再確認する。
+- 各コントローラーの状態ごとの分岐に、UNKNOWN を追加する。ボリュームは、現状、未知の状態を「不明なステータスのボリュームをスキップ」と警告するため、UNKNOWN の間、毎周期、警告が出ないようにする。
+
+#### API の拒否
+
+- UNKNOWN のボリューム、イメージ、ネットワークへの、更新と削除を、HTTP 409 で拒否する。サーバーと同じ方針で、ボリューム、イメージ、ネットワークのどれにも適用する。
+- イメージの削除 API は、同じ名前の全イメージ（ヘッドとフォロワー）に削除日時をセットする。UNKNOWN のイメージが1つでもある場合は、削除全体を拒否する（割当ノードが取り除かれたイメージは、対象外）。一部だけを削除して、UNKNOWN のフォロワーを残すと、ノードの復帰後に、削除済みの名前のイメージが残るため。この結果、フォロワーのノードが Down の間は、そのイメージを削除できない（ノードの復帰、または `maadm cluster prune-node` まで）。
+- 割当ノードが `HostStatus` から取り除かれている場合（`maadm cluster prune-node` の実行後）は、削除を拒否しない。
+- 確認と更新は、サーバーの `UpdateServerStatusUnlessCode` と同様に、種類ごとに、同じロックの中で行う関数を DB に追加する。
+- `maadm cluster prune-node` と `leave` は、フォロワーのネットワークの削除を、DB を直接操作して行う（`DeleteFollowerNetworks`）ため、状態に依存せず、UNKNOWN のネットワークでも動作する（実装時に確認済み）。
+- ネットワークの API の拒否は、操作の対象のネットワーク自身（更新、削除）に適用する。ヘッドの削除が、フォロワーへ削除意図を配布する処理は、内部の処理（DB を直接操作）のため、拒否の対象外とする。UNKNOWN のフォロワーは、ノードの復帰後に削除される。
+- ヘッドの引き継ぎの候補は、ACTIVE のフォロワーだけのため、UNKNOWN のフォロワーは、候補から自動的に外れる。
+
+#### 表示
+
+- `mactl get vol`、`mactl get image`、`mactl get network` の状態の表示に、`UNKNOWN` を追加する。
+
 ### 未決事項
 
 - なし。
+
+---
+
+## 実装計画
+
+1変更セット = 1機能、1変更セット = 別 PR とする。順序は 1 → 2 → 3 → 4 → 5（5 は 1 の後なら、いつでもよい）。
+
+| # | 内容 | 主な変更 |
+|---|---|---|
+| 1 | HostStatus の項目追加と cordon の設定者の記録 | `api/marmot-api-v1.yaml`（状態、状態に変わった時刻、最後に観測したハートビート、最終判定時刻、cordon の設定者、判定したノード）と再生成。`pkg/db/db-host.go`（`PutHostStatus` の項目の引き継ぎ、`SetHostUnschedulable` の設定者の引数）。`pkg/clusteradm/system.go`（`CordonNode` は運用者として記録）。動作は変わらない |
+| 2 | `SERVER_UNKNOWN` の追加と、起動、停止、削除の API 拒否 | `pkg/db/db-servers.go`（定数、対応表、「UNKNOWN でない場合だけ更新する」関数）、`pkg/marmotd/api-server.go`（409 を返す）、`api/marmot-api-v1.yaml`（409 応答）、`pkg/controller/server-controller.go`（UNKNOWN の分岐を追加し、何もしない）。この時点では UNKNOWN になるサーバーがなく、安全 |
+| 3 | UNKNOWN からの復帰 | `pkg/controller/server-controller.go`（割当ノードが Active のとき、libvirt の実状態で、RUNNING、STOPPED、ERROR へ戻す）、`pkg/marmotd` の libvirt 照合の関数。コントローラー導入前に入れるため、UNKNOWN が復帰できずに残らない |
+| 4 | クラスタコントローラー本体 | `pkg/controller/cluster-controller.go`（新設）、`cmd/marmotd/marmotd-main.go` と `cmd/mactl/test-helper.go` への組み込み、閾値の定数（`pkg/marmotd/scheduler.go`）。状態の遷移、補助条件、自動 cordon と uncordon、UNKNOWN への更新、ログ出力 |
+| 5 | `mactl cluster` の表示 | `cmd/mactl/cmd/marmot_cluster.go`（STATE、CORDON、JUDGED の3列）、`marmot_cluster_test.go`、`docs/COMMAND-REFERENCE-mactl.md` |
+| 6 | ボリュームの UNKNOWN（`qcow2`、`lvm`） | `VOLUME_UNKNOWN`、条件付き更新、API の拒否、クラスタコントローラーの対象の追加、ボリュームコントローラーの復帰 |
+| 7 | イメージの UNKNOWN（フォロワーだけ） | 変更セット6と同様 |
+| 8 | ネットワークの UNKNOWN（フォロワーだけ） | 変更セット6と同様。`prune-node` と `leave` への影響の確認を含む |
+
+変更セット6〜8は、変更セット1〜5の後に、種類ごとに、別の変更として行う。ボリュームは、実体の確認の仕組みと、UNAVAILABLE の先例があるため、最初に行う。ネットワークは、ヘッドとフォロワー、オーバーレイの整合の処理との結合が最も強いため、最後に行う。
+
+### 流用する既存の部品
+
+- リーダー判定は `marmotd.IsSchedulerLeader` を使う。ループの枠組みは `runServerController` と `StartSchedulerController` を流用する。
+- `HostStatus` の書き込みは、`pkg/db/db-host.go` の比較付き更新（`PutJSONCAS`）を使う。
+- サーバーの状態更新は、`updateServerStatusIfCurrent`（`pkg/db/db-servers.go`）と同じ、ロックと比較付き更新の方式にする。
+- API は `make generate` で生成する。`api/marmot-api-v1.go` は直接編集しない。
+
+### テストの方針
+
+- 状態の判定は、時刻を引数で受け取る純粋な関数にする。etcd なしで、遷移、連続確認、補助条件2（3台以上、時計の妥当性）、cordon の設定者の保護を、表形式のテストで確認する。
+- `HostStatus` の項目の引き継ぎと、「UNKNOWN でない場合だけ更新する」は、既存の etcd を使うテストの基盤で確認する。
+
+### 実装上の注意
+
+- ノードを1台ずつ更新する間は、古いバージョンのノードが混在する。古いノードは、UNKNOWN を復帰できない。リーダーが新しいバージョンになる前に、全ノードを更新する手順が必要。`HostStatus` の `marmotVersion` で、混在を確認できる。
+- クラスタコントローラーは、`LastUpdated` を書き換えない。ノードのハートビートを偽装してしまうため。
+- リーダーの交代時に、前のリーダーが書いた状態が残らないことを確認する。
 
 ---
 

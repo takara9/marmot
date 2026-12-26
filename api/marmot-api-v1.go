@@ -12,6 +12,45 @@ import (
 	"github.com/oapi-codegen/runtime"
 )
 
+// Defines values for HostStatusHealthState.
+const (
+	Active  HostStatusHealthState = "Active"
+	Down    HostStatusHealthState = "Down"
+	Suspect HostStatusHealthState = "Suspect"
+)
+
+// Valid indicates whether the value is a known member of the HostStatusHealthState enum.
+func (e HostStatusHealthState) Valid() bool {
+	switch e {
+	case Active:
+		return true
+	case Down:
+		return true
+	case Suspect:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for HostStatusUnschedulableBy.
+const (
+	Controller HostStatusUnschedulableBy = "controller"
+	Operator   HostStatusUnschedulableBy = "operator"
+)
+
+// Valid indicates whether the value is a known member of the HostStatusUnschedulableBy enum.
+func (e HostStatusUnschedulableBy) Valid() bool {
+	switch e {
+	case Controller:
+		return true
+	case Operator:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for StorageClassType.
 const (
 	Ceph StorageClassType = "ceph"
@@ -298,11 +337,26 @@ type HostStatus struct {
 	Allocation        *HostAllocation `json:"allocation,omitempty" yaml:"allocation,omitempty"`
 	Capacity          *HostCapacity   `json:"capacity,omitempty" yaml:"capacity,omitempty"`
 	CreationTimeStamp *time.Time      `json:"creationTimeStamp,omitempty" yaml:"creationTimeStamp,omitempty"`
-	HostId            *string         `json:"hostId,omitempty" yaml:"hostId,omitempty"`
-	InitiatorId       *string         `json:"initiatorId,omitempty" yaml:"initiatorId,omitempty"`
-	IpAddress         *string         `json:"ipAddress,omitempty" yaml:"ipAddress,omitempty"`
-	IscsiServer       *bool           `json:"iscsiServer,omitempty" yaml:"iscsiServer,omitempty"`
-	LastUpdated       *time.Time      `json:"lastUpdated,omitempty" yaml:"lastUpdated,omitempty"`
+
+	// HealthJudgedAt Time when the cluster controller last judged this node. A stale value means the cluster controller may not be running.
+	HealthJudgedAt *time.Time `json:"healthJudgedAt,omitempty" yaml:"healthJudgedAt,omitempty"`
+
+	// HealthJudgedBy Name of the node whose cluster controller made the last judgement.
+	HealthJudgedBy *string `json:"healthJudgedBy,omitempty" yaml:"healthJudgedBy,omitempty"`
+
+	// HealthState Health of the node judged by the cluster controller from the heartbeat (lastUpdated). Omitted when the node has not been judged yet.
+	HealthState *HostStatusHealthState `json:"healthState,omitempty" yaml:"healthState,omitempty"`
+
+	// HealthStateSince Time when healthState changed to the current value.
+	HealthStateSince *time.Time `json:"healthStateSince,omitempty" yaml:"healthStateSince,omitempty"`
+	HostId           *string    `json:"hostId,omitempty" yaml:"hostId,omitempty"`
+	InitiatorId      *string    `json:"initiatorId,omitempty" yaml:"initiatorId,omitempty"`
+	IpAddress        *string    `json:"ipAddress,omitempty" yaml:"ipAddress,omitempty"`
+	IscsiServer      *bool      `json:"iscsiServer,omitempty" yaml:"iscsiServer,omitempty"`
+
+	// LastObservedHeartbeat The lastUpdated value of this node that the cluster controller observed at the last judgement.
+	LastObservedHeartbeat *time.Time `json:"lastObservedHeartbeat,omitempty" yaml:"lastObservedHeartbeat,omitempty"`
+	LastUpdated           *time.Time `json:"lastUpdated,omitempty" yaml:"lastUpdated,omitempty"`
 
 	// MarmotVersion Marmot version running on this node.
 	MarmotVersion *string `json:"marmotVersion,omitempty" yaml:"marmotVersion,omitempty"`
@@ -313,7 +367,16 @@ type HostStatus struct {
 
 	// Unschedulable True when the scheduler must not place new servers on this node (e.g. while leaving the cluster).
 	Unschedulable *bool `json:"unschedulable,omitempty" yaml:"unschedulable,omitempty"`
+
+	// UnschedulableBy Who set unschedulable. "controller" is the cluster controller (automatic cordon), "operator" is an operator action such as `maadm cluster leave`. Omitted when unschedulable is not set or the setter is unknown.
+	UnschedulableBy *HostStatusUnschedulableBy `json:"unschedulableBy,omitempty" yaml:"unschedulableBy,omitempty"`
 }
+
+// HostStatusHealthState Health of the node judged by the cluster controller from the heartbeat (lastUpdated). Omitted when the node has not been judged yet.
+type HostStatusHealthState string
+
+// HostStatusUnschedulableBy Who set unschedulable. "controller" is the cluster controller (automatic cordon), "operator" is an operator action such as `maadm cluster leave`. Omitted when unschedulable is not set or the setter is unknown.
+type HostStatusUnschedulableBy string
 
 // IPAddress defines model for IPAddress.
 type IPAddress struct {

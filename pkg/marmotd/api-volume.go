@@ -114,14 +114,6 @@ func (s *Server) ApiCreateVolume(ctx echo.Context) error {
 func (s *Server) ApiDeleteVolumeById(ctx echo.Context, id string) error {
 	slog.Debug("===", "ApiDeleteVolumeById() is called", "===", "volumeId", id)
 
-	if _, err := s.Ma.Db.GetVolumeById(id); err != nil {
-		slog.Error("ApiDeleteVolumeById() GetVolumeById failed", "volumeId", id, "err", err)
-		if errors.Is(err, db.ErrNotFound) {
-			return ctx.JSON(http.StatusNotFound, api.Error{Code: 1, Message: "IDが存在しません"})
-		}
-		return ctx.JSON(http.StatusInternalServerError, api.Error{Code: 1, Message: err.Error()})
-	}
-
 	// レコードは状態だけを変更して、実際の削除はコントローラーが実施する
 	v := api.Volume{
 		Status: &api.Status{
@@ -131,15 +123,41 @@ func (s *Server) ApiDeleteVolumeById(ctx echo.Context, id string) error {
 			LastUpdateTimeStamp: util.TimePtr(time.Now()),
 		},
 	}
-	if err := s.Ma.Db.UpdateVolume(id, v); err != nil {
-		slog.Error("ApiDeleteVolumeById()", "err", err)
+	// UNKNOWN の判定と更新は、同じロックの中で行う。割当ノードが取り除かれている場合は、削除を拒否しない
+	var rejected api.Volume
+	applied, err := s.Ma.Db.UpdateVolumeUnless(id, v, s.rejectUnknownVolume(true, &rejected))
+	if err != nil {
+		slog.Error("ApiDeleteVolumeById()", "volumeId", id, "err", err)
 		if errors.Is(err, db.ErrNotFound) {
 			return ctx.JSON(http.StatusNotFound, api.Error{Code: 1, Message: "IDが存在しません"})
 		}
 		return ctx.JSON(http.StatusInternalServerError, api.Error{Code: 1, Message: err.Error()})
 	}
+	if !applied {
+		return ctx.JSON(http.StatusConflict, api.Error{Code: 1, Message: volumeUnknownMessage(rejected, "削除")})
+	}
 
 	return ctx.JSON(http.StatusOK, api.ReplyMessage{Message: "Successfully deleted"})
+}
+
+// rejectUnknownVolume は、UNKNOWN のボリュームへの操作を拒否する判定関数を返す。
+// 拒否したボリュームは、メッセージの作成に使うため、rejected に保存する。
+func (s *Server) rejectUnknownVolume(allowWhenNodeRemoved bool, rejected *api.Volume) func(api.Volume) (bool, error) {
+	return func(latest api.Volume) (bool, error) {
+		reject, err := shouldRejectUnknownVolumeOp(latest, allowWhenNodeRemoved, func(nodeName string) (bool, error) {
+			if _, err := s.Ma.Db.GetHostStatus(nodeName); err != nil {
+				if errors.Is(err, db.ErrNotFound) {
+					return false, nil
+				}
+				return false, err
+			}
+			return true, nil
+		})
+		if reject {
+			*rejected = latest
+		}
+		return reject, err
+	}
 }
 
 // ボリュームのリストを取得 implements api.ServerInterface.
@@ -213,9 +231,14 @@ func (s *Server) ApiUpdateVolumeById(ctx echo.Context, volumeId string) error {
 	}
 
 	key := db.VolumePrefix + "/" + volumeId
-	if _, err := s.Ma.UpdateVolumeById(volumeId, volume); err != nil {
+	var rejected api.Volume
+	applied, err := s.Ma.Db.UpdateVolumeUnless(volumeId, volume, s.rejectUnknownVolume(false, &rejected))
+	if err != nil {
 		slog.Error("ApiUpdateVolumeById()", "err", err)
 		return ctx.JSON(http.StatusInternalServerError, api.Error{Code: 1, Message: err.Error()})
+	}
+	if !applied {
+		return ctx.JSON(http.StatusConflict, api.Error{Code: 1, Message: volumeUnknownMessage(rejected, "更新")})
 	}
 	volume.Metadata.Key = &key
 	api.SetVolumeID(&volume, volumeId)

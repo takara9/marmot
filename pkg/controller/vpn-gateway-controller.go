@@ -198,6 +198,10 @@ func (c *vpnController) vpnGatewayControllerLoop() {
 			c.reconcileVpnGatewayDeleting(item)
 		case db.VPN_GATEWAY_FAILED:
 			slog.Debug("FAILED 状態のVPNゲートウェイを検出", "id", id)
+		case db.VPN_GATEWAY_UNKNOWN:
+			// 所有ノード、またはバックエンドのサーバーと疎通がなく、状態を確認できない状態。
+			// 所有ノードが Active で、サーバーが UNKNOWN でなくなったら、戻す
+			c.reconcileVpnGatewayUnknown(item)
 		default:
 			slog.Warn("不明なVPNゲートウェイ状態", "id", id, "statusCode", item.Status.StatusCode)
 		}
@@ -389,6 +393,11 @@ func (c *vpnController) reconcileVpnGatewayActive(vpnGateway api.VpnGateway) {
 		_ = c.setStatus(vpnGatewayID, db.VPN_GATEWAY_FAILED, err.Error())
 		return
 	}
+	// バックエンドのサーバーが UNKNOWN（割当ノードと疎通がない）のときは、VPN ゲートウェイも状態を確認できない
+	if backendServerIsUnknown(server) {
+		c.markVpnGatewayUnknownForBackend(vpnGatewayID)
+		return
+	}
 	if server.Status != nil && server.Status.StatusCode == db.SERVER_ERROR {
 		msg := "vpn gateway server entered error state"
 		if server.Status.Message != nil && strings.TrimSpace(*server.Status.Message) != "" {
@@ -545,12 +554,7 @@ func (c *vpnController) buildVpnGatewayServerSpec(vpnGateway api.VpnGateway, ser
 	}
 
 	meta := api.Metadata{Name: serverName, Labels: &labels}
-	if vpnGateway.Metadata.NodeName != nil {
-		node := strings.TrimSpace(*vpnGateway.Metadata.NodeName)
-		if node != "" {
-			meta.NodeName = util.StringPtr(node)
-		}
-	}
+	// 注意: リソースのNodeName(コントローラー担当ホスト)をVMへコピーしない。コピーするとスケジューラーが配置を分散できない。
 
 	spec := api.ServerSpec{
 		Cpu:              util.IntPtrInt(1),
