@@ -218,12 +218,15 @@ test-volume-controller:
 	$(GO) test . -run 'TestController' -ginkgo.focus='ボリュームコントローラーの' -v -race -count=1 -ginkgo.v
 
 # CI の package-controller ジョブから実行する、追加分のターゲットをまとめて順に実行する。
-# test-alb / test-nlb / test-vpn / test-gateway は CI で個別に実行しているため含めない。
-# それらの focus に含まれる test-alb-ansible / test-nlb-ansible / test-nlb-controller /
+# test-alb / test-nlb / test-vpn / test-gateway に含まれる test-alb-ansible / test-nlb-ansible / test-nlb-controller /
 # test-gateway-controller / test-gateway-ansible は、二重実行を避けるため含めない。
 # test-ke-vm-e2e は実機（docker・libvirt）が必要で長時間かかるため含めない（mke-vm-e2e ジョブで実行する）。
 .PHONY: test-ci
 test-ci: \
+	test-alb \
+	test-nlb \
+	test-vpn \
+	test-gateway \
 	test-ansible-playbook-log \
 	test-cluster-controller \
 	test-cluster-health \

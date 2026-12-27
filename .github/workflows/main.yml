@@ -86,32 +86,6 @@ jobs:
     if: always() 
     steps:
     - uses: actions/checkout@v5
-    #- uses: actions/setup-go@v6
-    #  with:
-    #    go-version: '1.27.4'
-    - name: コントローラー パッケージ ロードバランサーテスト
-      run: | 
-        cd pkg/controller
-        sudo env PATH=/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin make test-alb
-        cd ../..
-
-    - name: コントローラー パッケージ ネットワークロードバランサーテスト
-      run: | 
-        cd pkg/controller
-        sudo env PATH=/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin make test-nlb
-        cd ../..
-
-    - name: コントローラー パッケージ VPNゲートウェイテスト
-      run: | 
-        cd pkg/controller
-        sudo env PATH=/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin make test-vpn
-        cd ../..
-
-    - name: コントローラー パッケージ ゲートウェイテスト
-      run: | 
-        cd pkg/controller
-        sudo env PATH=/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin make test-gateway
-        cd ../..
 
     - name: コントローラー パッケージ 追加テスト（KubernetesEngine・クラスター・ネットワーク・スケジューラー等）
       run: | 
