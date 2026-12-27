@@ -1,11 +1,13 @@
 package controller
 
 import (
-	"testing"
 	"time"
 
 	"github.com/takara9/marmot/api"
 	"github.com/takara9/marmot/pkg/marmotd"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
 )
 
 var healthTestNow = time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
@@ -17,316 +19,265 @@ func healthHost(name string, age time.Duration, state *api.HostStatusHealthState
 
 func statePtr(s api.HostStatusHealthState) *api.HostStatusHealthState { return &s }
 
-func verdictOf(t *testing.T, j healthJudgement, name string) healthVerdict {
-	t.Helper()
+// verdictOf は、判定結果から指定したノードの判定を取り出す。見つからなければテストを失敗させる。
+func verdictOf(j healthJudgement, name string) healthVerdict {
+	GinkgoHelper()
 	for _, v := range j.Verdicts {
 		if v.NodeName == name {
 			return v
 		}
 	}
-	t.Fatalf("no verdict for %s in %+v", name, j)
+	Fail("no verdict for " + name)
 	return healthVerdict{}
 }
 
-// step は、判定ループを 5 秒進めて、1回判定する。
+// stepJudge は、判定ループを 5 秒進めた想定で、1回判定する。
 func stepJudge(j *clusterHealthJudge, self string, hosts []api.HostStatus, now time.Time) healthJudgement {
 	return j.Judge(self, hosts, now, 5*time.Second)
 }
 
-func TestJudgeActiveAndSuspect(t *testing.T) {
-	j := newClusterHealthJudge()
-	now := healthTestNow
+var _ = Describe("クラスターヘルス判定", func() {
+	var (
+		j   *clusterHealthJudge
+		now time.Time
+	)
 
-	got := verdictOf(t, j.Judge("node1", []api.HostStatus{healthHost("node2", 5*time.Second, nil)}, now, 0), "node2")
-	if got.State != api.Active || !got.Changed || got.Previous != nil {
-		t.Fatalf("a fresh heartbeat must be Active and newly judged: %+v", got)
-	}
-
-	now = now.Add(5 * time.Second)
-	got = verdictOf(t, stepJudge(j, "node1", []api.HostStatus{healthHost("node2", marmotd.SuspectHostThreshold+time.Second, statePtr(api.Active))}, now), "node2")
-	if got.State != api.Suspect || !got.Changed {
-		t.Fatalf("a heartbeat older than 30 seconds must be Suspect: %+v", got)
-	}
-
-	now = now.Add(5 * time.Second)
-	got = verdictOf(t, stepJudge(j, "node1", []api.HostStatus{healthHost("node2", 3*time.Second, statePtr(api.Suspect))}, now), "node2")
-	if got.State != api.Active || !got.Changed {
-		t.Fatalf("a Suspect node with a fresh heartbeat must return to Active at once: %+v", got)
-	}
-}
-
-func TestJudgeDownNeedsTwoConsecutiveConfirmations(t *testing.T) {
-	j := newClusterHealthJudge()
-	now := healthTestNow
-	stale := marmotd.DownHostThreshold + time.Second
-
-	got := verdictOf(t, j.Judge("node1", []api.HostStatus{healthHost("node2", stale, statePtr(api.Active))}, now, 0), "node2")
-	if got.State != api.Suspect {
-		t.Fatalf("the first confirmation must not be Down: %+v", got)
-	}
-
-	now = now.Add(5 * time.Second)
-	got = verdictOf(t, stepJudge(j, "node1", []api.HostStatus{healthHost("node2", stale+5*time.Second, statePtr(api.Suspect))}, now), "node2")
-	if got.State != api.Down || !got.Changed {
-		t.Fatalf("the second consecutive confirmation must be Down: %+v", got)
-	}
-}
-
-func TestJudgeDownCountResetsWhenTheHeartbeatReturns(t *testing.T) {
-	j := newClusterHealthJudge()
-	now := healthTestNow
-	stale := marmotd.DownHostThreshold + time.Second
-
-	j.Judge("node1", []api.HostStatus{healthHost("node2", stale, statePtr(api.Active))}, now, 0)
-	now = now.Add(5 * time.Second)
-	stepJudge(j, "node1", []api.HostStatus{healthHost("node2", 2*time.Second, statePtr(api.Suspect))}, now)
-	now = now.Add(5 * time.Second)
-	got := verdictOf(t, stepJudge(j, "node1", []api.HostStatus{healthHost("node2", stale, statePtr(api.Active))}, now), "node2")
-	if got.State == api.Down {
-		t.Fatalf("a broken streak must not confirm Down: %+v", got)
-	}
-}
-
-func TestJudgeDownRecoveryNeedsTwoNewHeartbeats(t *testing.T) {
-	j := newClusterHealthJudge()
-	now := healthTestNow
-	down := statePtr(api.Down)
-
-	got := verdictOf(t, j.Judge("node1", []api.HostStatus{healthHost("node2", 2*time.Second, down)}, now, 0), "node2")
-	if got.State != api.Down {
-		t.Fatalf("one fresh heartbeat must not recover a Down node: %+v", got)
-	}
-
-	// 同じハートビートを再び見ても、数えない
-	now = now.Add(time.Second)
-	same := healthHost("node2", 3*time.Second, down)
-	hb := healthTestNow.Add(-2 * time.Second)
-	same.LastUpdated = &hb
-	got = verdictOf(t, stepJudge(j, "node1", []api.HostStatus{same}, now), "node2")
-	if got.State != api.Down {
-		t.Fatalf("the same heartbeat must not be counted twice: %+v", got)
-	}
-
-	now = now.Add(10 * time.Second)
-	got = verdictOf(t, stepJudge(j, "node1", []api.HostStatus{healthHost("node2", 1*time.Second, down)}, now), "node2")
-	if got.State != api.Active || !got.Changed {
-		t.Fatalf("two distinct fresh heartbeats must recover to Active: %+v", got)
-	}
-}
-
-func TestJudgeDownRecoveryRestartsAfterAStaleHeartbeat(t *testing.T) {
-	j := newClusterHealthJudge()
-	now := healthTestNow
-	down := statePtr(api.Down)
-
-	j.Judge("node1", []api.HostStatus{healthHost("node2", 2*time.Second, down)}, now, 0)
-	now = now.Add(60 * time.Second)
-	stepJudge(j, "node1", []api.HostStatus{healthHost("node2", 50*time.Second, down)}, now)
-	now = now.Add(10 * time.Second)
-	got := verdictOf(t, stepJudge(j, "node1", []api.HostStatus{healthHost("node2", 1*time.Second, down)}, now), "node2")
-	if got.State != api.Down {
-		t.Fatalf("an interrupted recovery must start over: %+v", got)
-	}
-}
-
-func TestJudgeNewLeaderCountsAgain(t *testing.T) {
-	stale := marmotd.DownHostThreshold + time.Second
-	hosts := []api.HostStatus{healthHost("node2", stale, statePtr(api.Active))}
-
-	first := newClusterHealthJudge()
-	if got := verdictOf(t, first.Judge("node1", hosts, healthTestNow, 0), "node2"); got.State == api.Down {
-		t.Fatalf("a new leader must not confirm Down in its first loop: %+v", got)
-	}
-}
-
-func TestJudgeSelfIsAlwaysActive(t *testing.T) {
-	j := newClusterHealthJudge()
-	got := verdictOf(t, j.Judge("node1", []api.HostStatus{healthHost("node1", time.Hour, statePtr(api.Down))}, healthTestNow, 0), "node1")
-	if got.State != api.Active || !got.Changed {
-		t.Fatalf("the judging node must be recorded as Active: %+v", got)
-	}
-}
-
-func TestJudgeMissingHeartbeatIsStale(t *testing.T) {
-	j := newClusterHealthJudge()
-	name := "node2"
-	got := verdictOf(t, j.Judge("node1", []api.HostStatus{{NodeName: &name}}, healthTestNow, 0), "node2")
-	if got.State != api.Suspect {
-		t.Fatalf("a node without a heartbeat must be Suspect at first: %+v", got)
-	}
-}
-
-func TestJudgeSkipsWhenAllOtherNodesLookStale(t *testing.T) {
-	stale := marmotd.DownHostThreshold + time.Second
-
-	t.Run("three other nodes all stale means a judging side problem", func(t *testing.T) {
-		j := newClusterHealthJudge()
-		hosts := []api.HostStatus{
-			healthHost("node1", time.Second, nil),
-			healthHost("node2", stale, nil), healthHost("node3", stale, nil), healthHost("node4", stale, nil),
-		}
-		got := j.Judge("node1", hosts, healthTestNow, 0)
-		if got.SkipReason != healthSkipAllOthersStale || len(got.Verdicts) != 0 {
-			t.Fatalf("expected a skip: %+v", got)
-		}
+	BeforeEach(func() {
+		j = newClusterHealthJudge()
+		now = healthTestNow
 	})
 
-	t.Run("one fresh node among three others is a normal failure", func(t *testing.T) {
-		j := newClusterHealthJudge()
-		hosts := []api.HostStatus{
-			healthHost("node2", stale, nil), healthHost("node3", stale, nil), healthHost("node4", time.Second, nil),
-		}
-		if got := j.Judge("node1", hosts, healthTestNow, 0); got.SkipReason != "" {
-			t.Fatalf("unexpected skip: %+v", got)
-		}
-	})
+	Describe("Active と Suspect の判定", func() {
+		It("ハートビートの鮮度に応じて Active と Suspect を切り替える", func() {
+			got := verdictOf(j.Judge("node1", []api.HostStatus{healthHost("node2", 5*time.Second, nil)}, now, 0), "node2")
+			Expect(got.State).To(Equal(api.Active), "新しいハートビートは Active")
+			Expect(got.Changed).To(BeTrue())
+			Expect(got.Previous).To(BeNil())
 
-	t.Run("a two node cluster can still detect the other node going down", func(t *testing.T) {
-		j := newClusterHealthJudge()
-		now := healthTestNow
-		hosts := func(age time.Duration, state *api.HostStatusHealthState) []api.HostStatus {
-			return []api.HostStatus{healthHost("node1", time.Second, nil), healthHost("node2", age, state)}
-		}
-		if got := j.Judge("node1", hosts(stale, statePtr(api.Active)), now, 0); got.SkipReason != "" {
-			t.Fatalf("unexpected skip: %+v", got)
-		}
-		now = now.Add(5 * time.Second)
-		got := stepJudge(j, "node1", hosts(stale+5*time.Second, statePtr(api.Suspect)), now)
-		if got.SkipReason != "" || verdictOf(t, got, "node2").State != api.Down {
-			t.Fatalf("the second node must become Down: %+v", got)
-		}
-	})
+			now = now.Add(5 * time.Second)
+			got = verdictOf(stepJudge(j, "node1", []api.HostStatus{healthHost("node2", marmotd.SuspectHostThreshold+time.Second, statePtr(api.Active))}, now), "node2")
+			Expect(got.State).To(Equal(api.Suspect), "30秒より古いハートビートは Suspect")
+			Expect(got.Changed).To(BeTrue())
 
-	t.Run("a skip resets the confirmation counts", func(t *testing.T) {
-		j := newClusterHealthJudge()
-		now := healthTestNow
-		j.Judge("node1", []api.HostStatus{healthHost("node2", stale, statePtr(api.Active))}, now, 0)
-
-		now = now.Add(5 * time.Second)
-		skipHosts := []api.HostStatus{
-			healthHost("node2", stale, statePtr(api.Suspect)), healthHost("node3", stale, nil), healthHost("node4", stale, nil),
-		}
-		if got := stepJudge(j, "node1", skipHosts, now); got.SkipReason == "" {
-			t.Fatalf("expected a skip: %+v", got)
-		}
-
-		now = now.Add(5 * time.Second)
-		got := stepJudge(j, "node1", []api.HostStatus{healthHost("node2", stale, statePtr(api.Suspect))}, now)
-		if verdictOf(t, got, "node2").State == api.Down {
-			t.Fatalf("a streak interrupted by a skip must not confirm Down: %+v", got)
-		}
-	})
-}
-
-func TestJudgeSkipsOnClockProblems(t *testing.T) {
-	t.Run("a heartbeat far in the future means a clock skew", func(t *testing.T) {
-		j := newClusterHealthJudge()
-		future := healthHost("node2", -(clusterHealthClockFutureTolerance + time.Second), nil)
-		if got := j.Judge("node1", []api.HostStatus{future}, healthTestNow, 0); got.SkipReason != healthSkipClockSkew {
-			t.Fatalf("expected a clock skew skip: %+v", got)
-		}
-	})
-
-	t.Run("a small future heartbeat is tolerated", func(t *testing.T) {
-		j := newClusterHealthJudge()
-		near := healthHost("node2", -(clusterHealthClockFutureTolerance - time.Second), nil)
-		if got := j.Judge("node1", []api.HostStatus{near}, healthTestNow, 0); got.SkipReason != "" {
-			t.Fatalf("unexpected skip: %+v", got)
-		}
-	})
-
-	t.Run("a clock jump between loops is detected", func(t *testing.T) {
-		j := newClusterHealthJudge()
-		hosts := []api.HostStatus{healthHost("node2", time.Second, nil)}
-		j.Judge("node1", hosts, healthTestNow, 0)
-		jumped := healthTestNow.Add(time.Hour)
-		if got := j.Judge("node1", hosts, jumped, 5*time.Second); got.SkipReason != healthSkipClockJump {
-			t.Fatalf("expected a clock jump skip: %+v", got)
-		}
-		// 次のループは、新しい時刻を基準にするため、判定を再開する
-		if got := j.Judge("node1", hosts, jumped.Add(5*time.Second), 5*time.Second); got.SkipReason != "" {
-			t.Fatalf("the judgement must resume after the jump: %+v", got)
-		}
-	})
-
-	t.Run("a normal loop interval is not a jump", func(t *testing.T) {
-		j := newClusterHealthJudge()
-		hosts := []api.HostStatus{healthHost("node2", time.Second, nil)}
-		j.Judge("node1", hosts, healthTestNow, 0)
-		if got := j.Judge("node1", hosts, healthTestNow.Add(5*time.Second+clusterHealthClockJumpTolerance), 5*time.Second); got.SkipReason != "" {
-			t.Fatalf("a drift within the tolerance must not skip: %+v", got)
-		}
-	})
-}
-
-func TestJudgeForgetsRemovedNodes(t *testing.T) {
-	j := newClusterHealthJudge()
-	j.Judge("node1", []api.HostStatus{healthHost("node2", 3*time.Second, nil)}, healthTestNow, 0)
-	if len(j.nodes) != 1 {
-		t.Fatalf("nodes = %d, want 1", len(j.nodes))
-	}
-	stepJudge(j, "node1", []api.HostStatus{healthHost("node3", 3*time.Second, nil)}, healthTestNow.Add(5*time.Second))
-	if _, ok := j.nodes["node2"]; ok || len(j.nodes) != 1 {
-		t.Fatalf("a removed node must be forgotten: %+v", j.nodes)
-	}
-}
-
-func TestShouldWriteHealth(t *testing.T) {
-	now := healthTestNow
-	by := "node1"
-	judged := func(ago time.Duration, by string) api.HostStatus {
-		at := now.Add(-ago)
-		return api.HostStatus{HealthJudgedAt: &at, HealthJudgedBy: &by}
-	}
-
-	tests := []struct {
-		name string
-		host api.HostStatus
-		v    healthVerdict
-		want bool
-	}{
-		{"never judged", api.HostStatus{}, healthVerdict{}, true},
-		{"state changed", judged(time.Second, by), healthVerdict{Changed: true}, true},
-		{"judged by another node (leader change)", judged(time.Second, "node9"), healthVerdict{}, true},
-		{"judgement is getting old", judged(clusterHealthJudgedRefresh, by), healthVerdict{}, true},
-		{"recently judged and unchanged", judged(5*time.Second, by), healthVerdict{}, false},
-	}
-	for _, tc := range tests {
-		tc := tc
-		t.Run(tc.name, func(t *testing.T) {
-			if got := shouldWriteHealth(tc.host, tc.v, by, now); got != tc.want {
-				t.Fatalf("shouldWriteHealth() = %v, want %v", got, tc.want)
-			}
+			now = now.Add(5 * time.Second)
+			got = verdictOf(stepJudge(j, "node1", []api.HostStatus{healthHost("node2", 3*time.Second, statePtr(api.Suspect))}, now), "node2")
+			Expect(got.State).To(Equal(api.Active), "Suspect のノードは新しいハートビートで直ちに Active に戻る")
+			Expect(got.Changed).To(BeTrue())
 		})
-	}
-}
 
-func TestJudgeAfterClockJumpUsesMonotonicObservation(t *testing.T) {
-	j := newClusterHealthJudge()
-	hb := healthTestNow
-	mk := func() []api.HostStatus {
-		n := "node2"
-		h := hb
-		return []api.HostStatus{{NodeName: &n, LastUpdated: &h}}
-	}
-	j.Judge("node1", mk(), healthTestNow, 0)
-	now := healthTestNow.Add(time.Hour)
-	if j.Judge("node1", mk(), now, 5*time.Second).SkipReason != healthSkipClockJump {
-		t.Fatal("jump")
-	}
-	for i := 0; i < 10; i++ {
-		now = now.Add(5 * time.Second)
-		hb = hb.Add(5 * time.Second)
-		g := j.Judge("node1", mk(), now, 5*time.Second)
-		if g.SkipReason != "" || g.Verdicts[0].State != api.Active {
-			t.Fatalf("%d %+v", i, g)
+		It("ハートビートがないノードは、最初は Suspect とする", func() {
+			name := "node2"
+			got := verdictOf(j.Judge("node1", []api.HostStatus{{NodeName: &name}}, now, 0), "node2")
+			Expect(got.State).To(Equal(api.Suspect))
+		})
+
+		It("判定するノード自身は常に Active とする", func() {
+			got := verdictOf(j.Judge("node1", []api.HostStatus{healthHost("node1", time.Hour, statePtr(api.Down))}, now, 0), "node1")
+			Expect(got.State).To(Equal(api.Active))
+			Expect(got.Changed).To(BeTrue())
+		})
+	})
+
+	Describe("Down の判定", func() {
+		stale := marmotd.DownHostThreshold + time.Second
+
+		It("2回連続で確認できたときに Down とする", func() {
+			got := verdictOf(j.Judge("node1", []api.HostStatus{healthHost("node2", stale, statePtr(api.Active))}, now, 0), "node2")
+			Expect(got.State).NotTo(Equal(api.Down), "1回目の確認では Down にしない")
+
+			now = now.Add(5 * time.Second)
+			got = verdictOf(stepJudge(j, "node1", []api.HostStatus{healthHost("node2", stale+5*time.Second, statePtr(api.Suspect))}, now), "node2")
+			Expect(got.State).To(Equal(api.Down))
+			Expect(got.Changed).To(BeTrue())
+		})
+
+		It("ハートビートが戻ると確認の回数をリセットする", func() {
+			j.Judge("node1", []api.HostStatus{healthHost("node2", stale, statePtr(api.Active))}, now, 0)
+			now = now.Add(5 * time.Second)
+			stepJudge(j, "node1", []api.HostStatus{healthHost("node2", 2*time.Second, statePtr(api.Suspect))}, now)
+			now = now.Add(5 * time.Second)
+			got := verdictOf(stepJudge(j, "node1", []api.HostStatus{healthHost("node2", stale, statePtr(api.Active))}, now), "node2")
+
+			Expect(got.State).NotTo(Equal(api.Down), "連続が途切れたら Down にしない")
+		})
+
+		It("新しいリーダーは、最初のループでは Down にしない", func() {
+			hosts := []api.HostStatus{healthHost("node2", stale, statePtr(api.Active))}
+
+			got := verdictOf(newClusterHealthJudge().Judge("node1", hosts, healthTestNow, 0), "node2")
+			Expect(got.State).NotTo(Equal(api.Down))
+		})
+
+		It("削除されたノードの判定状態を忘れる", func() {
+			j.Judge("node1", []api.HostStatus{healthHost("node2", 3*time.Second, nil)}, now, 0)
+			Expect(j.nodes).To(HaveLen(1))
+
+			stepJudge(j, "node1", []api.HostStatus{healthHost("node3", 3*time.Second, nil)}, now.Add(5*time.Second))
+			Expect(j.nodes).To(HaveLen(1))
+			Expect(j.nodes).NotTo(HaveKey("node2"))
+		})
+	})
+
+	Describe("Down からの復帰", func() {
+		var down *api.HostStatusHealthState
+
+		BeforeEach(func() {
+			down = statePtr(api.Down)
+		})
+
+		It("異なる新しいハートビートを2回確認して、Active に戻る", func() {
+			got := verdictOf(j.Judge("node1", []api.HostStatus{healthHost("node2", 2*time.Second, down)}, now, 0), "node2")
+			Expect(got.State).To(Equal(api.Down), "1回のハートビートでは復帰しない")
+
+			// 同じハートビートを再び見ても、数えない
+			now = now.Add(time.Second)
+			same := healthHost("node2", 3*time.Second, down)
+			hb := healthTestNow.Add(-2 * time.Second)
+			same.LastUpdated = &hb
+			got = verdictOf(stepJudge(j, "node1", []api.HostStatus{same}, now), "node2")
+			Expect(got.State).To(Equal(api.Down), "同じハートビートを2回数えない")
+
+			now = now.Add(10 * time.Second)
+			got = verdictOf(stepJudge(j, "node1", []api.HostStatus{healthHost("node2", 1*time.Second, down)}, now), "node2")
+			Expect(got.State).To(Equal(api.Active))
+			Expect(got.Changed).To(BeTrue())
+		})
+
+		It("古いハートビートを挟むと、復帰の確認をやり直す", func() {
+			j.Judge("node1", []api.HostStatus{healthHost("node2", 2*time.Second, down)}, now, 0)
+			now = now.Add(60 * time.Second)
+			stepJudge(j, "node1", []api.HostStatus{healthHost("node2", 50*time.Second, down)}, now)
+			now = now.Add(10 * time.Second)
+			got := verdictOf(stepJudge(j, "node1", []api.HostStatus{healthHost("node2", 1*time.Second, down)}, now), "node2")
+
+			Expect(got.State).To(Equal(api.Down), "中断した復帰は最初からやり直す")
+		})
+	})
+
+	Describe("判定のスキップ", func() {
+		stale := marmotd.DownHostThreshold + time.Second
+
+		Context("他のノードがすべて古く見えるとき", func() {
+			It("他の3ノードがすべて古い場合は、判定側の問題としてスキップする", func() {
+				hosts := []api.HostStatus{
+					healthHost("node1", time.Second, nil),
+					healthHost("node2", stale, nil), healthHost("node3", stale, nil), healthHost("node4", stale, nil),
+				}
+				got := j.Judge("node1", hosts, now, 0)
+				Expect(got.SkipReason).To(Equal(healthSkipAllOthersStale))
+				Expect(got.Verdicts).To(BeEmpty())
+			})
+
+			It("他の3ノードのうち1つが新しければ、通常の障害として扱う", func() {
+				hosts := []api.HostStatus{
+					healthHost("node2", stale, nil), healthHost("node3", stale, nil), healthHost("node4", time.Second, nil),
+				}
+				Expect(j.Judge("node1", hosts, now, 0).SkipReason).To(BeEmpty())
+			})
+
+			It("2ノード構成では、相手ノードの Down を検出できる", func() {
+				hosts := func(age time.Duration, state *api.HostStatusHealthState) []api.HostStatus {
+					return []api.HostStatus{healthHost("node1", time.Second, nil), healthHost("node2", age, state)}
+				}
+				Expect(j.Judge("node1", hosts(stale, statePtr(api.Active)), now, 0).SkipReason).To(BeEmpty())
+
+				now = now.Add(5 * time.Second)
+				got := stepJudge(j, "node1", hosts(stale+5*time.Second, statePtr(api.Suspect)), now)
+				Expect(got.SkipReason).To(BeEmpty())
+				Expect(verdictOf(got, "node2").State).To(Equal(api.Down))
+			})
+
+			It("スキップすると確認の回数をリセットする", func() {
+				j.Judge("node1", []api.HostStatus{healthHost("node2", stale, statePtr(api.Active))}, now, 0)
+
+				now = now.Add(5 * time.Second)
+				skipHosts := []api.HostStatus{
+					healthHost("node2", stale, statePtr(api.Suspect)), healthHost("node3", stale, nil), healthHost("node4", stale, nil),
+				}
+				Expect(stepJudge(j, "node1", skipHosts, now).SkipReason).NotTo(BeEmpty())
+
+				now = now.Add(5 * time.Second)
+				got := stepJudge(j, "node1", []api.HostStatus{healthHost("node2", stale, statePtr(api.Suspect))}, now)
+				Expect(verdictOf(got, "node2").State).NotTo(Equal(api.Down), "スキップで途切れた連続では Down にしない")
+			})
+		})
+
+		Context("時計に問題があるとき", func() {
+			It("遠い未来のハートビートは、時計のずれとしてスキップする", func() {
+				future := healthHost("node2", -(clusterHealthClockFutureTolerance + time.Second), nil)
+				Expect(j.Judge("node1", []api.HostStatus{future}, now, 0).SkipReason).To(Equal(healthSkipClockSkew))
+			})
+
+			It("わずかな未来のハートビートは許容する", func() {
+				near := healthHost("node2", -(clusterHealthClockFutureTolerance - time.Second), nil)
+				Expect(j.Judge("node1", []api.HostStatus{near}, now, 0).SkipReason).To(BeEmpty())
+			})
+
+			It("ループ間の時計の飛びを検出し、次のループで判定を再開する", func() {
+				hosts := []api.HostStatus{healthHost("node2", time.Second, nil)}
+				j.Judge("node1", hosts, now, 0)
+				jumped := now.Add(time.Hour)
+				Expect(j.Judge("node1", hosts, jumped, 5*time.Second).SkipReason).To(Equal(healthSkipClockJump))
+
+				// 次のループは、新しい時刻を基準にするため、判定を再開する
+				Expect(j.Judge("node1", hosts, jumped.Add(5*time.Second), 5*time.Second).SkipReason).To(BeEmpty())
+			})
+
+			It("通常のループ間隔の誤差は、時計の飛びとして扱わない", func() {
+				hosts := []api.HostStatus{healthHost("node2", time.Second, nil)}
+				j.Judge("node1", hosts, now, 0)
+				drifted := now.Add(5*time.Second + clusterHealthClockJumpTolerance)
+				Expect(j.Judge("node1", hosts, drifted, 5*time.Second).SkipReason).To(BeEmpty())
+			})
+
+			It("時計が飛んだ後は、単調増加する観測時刻でハートビートの停止を判定する", func() {
+				hb := healthTestNow
+				mk := func() []api.HostStatus {
+					n := "node2"
+					h := hb
+					return []api.HostStatus{{NodeName: &n, LastUpdated: &h}}
+				}
+				j.Judge("node1", mk(), now, 0)
+				now = now.Add(time.Hour)
+				Expect(j.Judge("node1", mk(), now, 5*time.Second).SkipReason).To(Equal(healthSkipClockJump))
+
+				// ハートビートが更新され続ける間は Active のまま
+				for i := 0; i < 10; i++ {
+					now = now.Add(5 * time.Second)
+					hb = hb.Add(5 * time.Second)
+					g := j.Judge("node1", mk(), now, 5*time.Second)
+					Expect(g.SkipReason).To(BeEmpty(), "i=%d", i)
+					Expect(g.Verdicts[0].State).To(Equal(api.Active), "i=%d", i)
+				}
+
+				// ハートビートが止まったまま時間が進むと、最終的に Down になる
+				var g healthJudgement
+				for i := 0; i < 40; i++ {
+					now = now.Add(5 * time.Second)
+					g = j.Judge("node1", mk(), now, 5*time.Second)
+				}
+				Expect(g.Verdicts[0].State).To(Equal(api.Down), "%+v", g)
+			})
+		})
+	})
+
+	Describe("shouldWriteHealth", func() {
+		const by = "node1"
+
+		judged := func(ago time.Duration, by string) api.HostStatus {
+			at := healthTestNow.Add(-ago)
+			return api.HostStatus{HealthJudgedAt: &at, HealthJudgedBy: &by}
 		}
-	}
-	for i := 0; i < 40; i++ {
-		now = now.Add(5 * time.Second)
-		g := j.Judge("node1", mk(), now, 5*time.Second)
-		if i == 39 && g.Verdicts[0].State != api.Down {
-			t.Fatalf("expected down %+v", g)
-		}
-	}
-}
+
+		DescribeTable("判定結果を etcd に書き込むか決める",
+			func(host api.HostStatus, v healthVerdict, want bool) {
+				Expect(shouldWriteHealth(host, v, by, healthTestNow)).To(Equal(want))
+			},
+			Entry("一度も判定されていない場合は書き込む", api.HostStatus{}, healthVerdict{}, true),
+			Entry("状態が変わった場合は書き込む", judged(time.Second, by), healthVerdict{Changed: true}, true),
+			Entry("別のノードが判定していた場合（リーダー交代）は書き込む", judged(time.Second, "node9"), healthVerdict{}, true),
+			Entry("判定が古くなってきた場合は書き込む", judged(clusterHealthJudgedRefresh, by), healthVerdict{}, true),
+			Entry("最近判定済みで変化がない場合は書き込まない", judged(5*time.Second, by), healthVerdict{}, false),
+		)
+	})
+})

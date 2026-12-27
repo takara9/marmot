@@ -19,9 +19,9 @@ import (
 	etcd "go.etcd.io/etcd/client/v3"
 )
 
-var _ = Describe("server controller watch", func() {
+var _ = Describe("サーバーコントローラーの watch", func() {
 	Describe("runServerController", func() {
-		It("coalesces watch notifications and rate limits reconciles", func() {
+		It("watch の通知をまとめ、reconcile の実行頻度を制限する", func() {
 			stop := make(chan struct{})
 			notifications := make(chan struct{}, 1)
 			started := make(chan struct{}, 10)
@@ -53,24 +53,25 @@ var _ = Describe("server controller watch", func() {
 			}
 			releaseOnce.Do(func() { close(release) })
 
-			By("rate limiting the reconcile triggered by notifications")
+			By("通知による reconcile の実行頻度を制限する")
 			Consistently(started).WithTimeout(75 * time.Millisecond).WithPolling(5 * time.Millisecond).ShouldNot(Receive())
 			Eventually(started).WithTimeout(400 * time.Millisecond).Should(Receive())
 
-			By("not triggering another reconcile for duplicate notifications")
+			By("重複した通知では、reconcile を重ねて実行しない")
 			Consistently(started).WithTimeout(200 * time.Millisecond).WithPolling(5 * time.Millisecond).ShouldNot(Receive())
 
-			By("keeping the periodic reconcile")
+			By("定期的な reconcile は維持する")
 			Eventually(started).WithTimeout(400 * time.Millisecond).Should(Receive())
 		})
 	})
 
 	Describe("watchServerChanges", func() {
-		It("restarts the watch after compaction and notifies", func() {
+		It("コンパクション後に watch を再開し、通知する", func() {
 			ctx, cancel := context.WithCancel(context.Background())
 			notifications := make(chan struct{}, 1)
 			attempts := make(chan int, 3)
 			count := 0
+			// 1回目の watch はコンパクションで取り消され、2回目で確立される
 			watch := func(ctx context.Context, key string, opts ...etcd.OpOption) etcd.WatchChan {
 				count++
 				attempts <- count
@@ -102,11 +103,12 @@ var _ = Describe("server controller watch", func() {
 			Eventually(notifications).WithTimeout(time.Second).Should(Receive())
 		})
 
-		It("triggers a reconcile on etcd updates and after etcd restarts", func() {
+		It("etcd の更新時と、etcd の再起動後に reconcile を実行する", func() {
 			binary, err := exec.LookPath("etcd")
 			if err != nil {
-				Skip("etcd binary not available")
+				Skip("etcd バイナリが見つからないためスキップ")
 			}
+			// 空きポートを取得して、テスト用の etcd の URL を作る
 			freeAddress := func() string {
 				listener, err := net.Listen("tcp", "127.0.0.1:0")
 				Expect(err).NotTo(HaveOccurred())
@@ -129,7 +131,7 @@ var _ = Describe("server controller watch", func() {
 					"--logger", "zap", "--log-level", "error")
 				if err := cmd.Start(); err != nil {
 					stop()
-					Fail("failed to start etcd: " + err.Error())
+					Fail("etcd の起動に失敗: " + err.Error())
 				}
 				return stop, cmd
 			}
@@ -180,14 +182,14 @@ var _ = Describe("server controller watch", func() {
 				Eventually(controllerDone).WithTimeout(time.Second).Should(BeClosed())
 			})
 
-			By("reconciling when the watch is established")
+			By("watch が確立されたときに reconcile する")
 			Eventually(reconciled).WithTimeout(3 * time.Second).Should(Receive())
 
-			By("reconciling on an etcd update")
+			By("etcd の更新時に reconcile する")
 			put("before-restart")
 			Eventually(reconciled).WithTimeout(2 * time.Second).Should(Receive())
 
-			By("recovering the watch after etcd restarts")
+			By("etcd の再起動後に watch が復帰する")
 			stopProcess()
 			_ = cmd.Wait()
 			stopProcess, cmd = startEtcd()
@@ -202,15 +204,15 @@ var _ = Describe("server controller watch", func() {
 	})
 })
 
-var _ = Describe("server controller helpers", func() {
+var _ = Describe("サーバーコントローラーのヘルパー関数", func() {
 	Describe("clusterHasAnyNode", func() {
-		DescribeTable("cluster node availability",
+		DescribeTable("クラスターに利用できるノードがあるかを判定する",
 			func(statuses []api.HostStatus, want bool) {
 				Expect(clusterHasAnyNode(statuses)).To(Equal(want))
 			},
-			Entry("has valid node", []api.HostStatus{{NodeName: util.StringPtr("hvc")}}, true),
-			Entry("node name with spaces only", []api.HostStatus{{NodeName: util.StringPtr("   ")}, {}}, false),
-			Entry("empty statuses", []api.HostStatus{}, false),
+			Entry("有効なノードがある", []api.HostStatus{{NodeName: util.StringPtr("hvc")}}, true),
+			Entry("ノード名が空白だけ", []api.HostStatus{{NodeName: util.StringPtr("   ")}, {}}, false),
+			Entry("HostStatus が空", []api.HostStatus{}, false),
 		)
 	})
 
@@ -220,21 +222,21 @@ var _ = Describe("server controller helpers", func() {
 		statusesWithNode := []api.HostStatus{{NodeName: util.StringPtr("hvc")}}
 		emptyStatuses := []api.HostStatus{}
 
-		DescribeTable("bypass behavior by status and assignment",
+		DescribeTable("ステータスと割り当て状況に応じて、ノードの確認を省略するかを判定する",
 			func(spec api.Server, statuses []api.HostStatus, wantBypass bool, wantReason string) {
 				gotBypass, gotReason := shouldBypassNodeGateForDeletingServer(spec, statuses)
 				Expect(gotBypass).To(Equal(wantBypass))
 				Expect(gotReason).To(Equal(wantReason))
 			},
-			Entry("not deleting", api.Server{Status: runningStatus}, statusesWithNode, false, ""),
-			Entry("cluster empty", api.Server{Status: deletingStatus}, emptyStatuses, true, "cluster_nodes_empty"),
-			Entry("assigned node not found", api.Server{
+			Entry("削除中ではない", api.Server{Status: runningStatus}, statusesWithNode, false, ""),
+			Entry("クラスターにノードがない", api.Server{Status: deletingStatus}, emptyStatuses, true, "cluster_nodes_empty"),
+			Entry("割り当てられたノードが見つからない", api.Server{
 				Status: deletingStatus,
 				Metadata: api.Metadata{
 					NodeName: util.StringPtr("ws1"),
 				},
 			}, statusesWithNode, true, "assigned_node_not_found"),
-			Entry("assigned node found", api.Server{
+			Entry("割り当てられたノードが見つかる", api.Server{
 				Status: deletingStatus,
 				Metadata: api.Metadata{
 					NodeName: util.StringPtr("hvc"),
@@ -244,20 +246,20 @@ var _ = Describe("server controller helpers", func() {
 	})
 
 	Describe("isRetryableServerProvisionError", func() {
-		DescribeTable("retryable classification",
+		DescribeTable("エラーが再試行できるかを分類する",
 			func(err error, want bool) {
 				Expect(isRetryableServerProvisionError(err)).To(Equal(want))
 			},
-			Entry("network missing is retryable", errors.New("network 'webservers-net' is not found"), true),
-			Entry("network ipam not ready is retryable", errors.New("network 'private-net' is not ready for IP allocation"), true),
-			Entry("ssh key fetch transport error is retryable", errors.New("failed to fetch keys from https://github.com/foo.keys: Get \"https://github.com/foo.keys\": dial tcp: i/o timeout"), true),
-			Entry("ssh key fetch http status error is retryable", errors.New("unexpected HTTP status 503 from https://github.com/foo.keys"), true),
-			Entry("ssh key empty response is retryable", errors.New("no public keys found at https://github.com/foo.keys"), true),
-			Entry("missing qcow2 source file copy is retryable", errors.New("failed to copy QCOW2 volume from /var/lib/marmot/images/x/osimage-x.qcow2 to /var/lib/marmot/volumes/boot-y.qcow2: exit status 1 (output: cp: cannot stat '/var/lib/marmot/images/x/osimage-x.qcow2': No such file or directory)"), true),
-			Entry("other provisioning error is not retryable", errors.New("boot volume path is required for qcow2"), false),
-			Entry("storage volume not ready is retryable", fmt.Errorf("%w: storage[0] volume \"lvm-vol1\" (id=6ba7e) status=PENDING", marmotd.ErrStorageVolumeNotReady), true),
-			Entry("storage volume in error state is not retryable", errors.New("storage[0] volume \"lvm-vol1\" (id=6ba7e) cannot be attached: status=ERROR"), false),
-			Entry("nil error is not retryable", nil, false),
+			Entry("ネットワークが見つからないエラーは再試行できる", errors.New("network 'webservers-net' is not found"), true),
+			Entry("ネットワークの IPAM が未準備のエラーは再試行できる", errors.New("network 'private-net' is not ready for IP allocation"), true),
+			Entry("SSH 鍵の取得で通信エラーなら再試行できる", errors.New("failed to fetch keys from https://github.com/foo.keys: Get \"https://github.com/foo.keys\": dial tcp: i/o timeout"), true),
+			Entry("SSH 鍵の取得で HTTP ステータスのエラーなら再試行できる", errors.New("unexpected HTTP status 503 from https://github.com/foo.keys"), true),
+			Entry("SSH 鍵の応答が空なら再試行できる", errors.New("no public keys found at https://github.com/foo.keys"), true),
+			Entry("QCOW2 のコピー元ファイルがなければ再試行できる", errors.New("failed to copy QCOW2 volume from /var/lib/marmot/images/x/osimage-x.qcow2 to /var/lib/marmot/volumes/boot-y.qcow2: exit status 1 (output: cp: cannot stat '/var/lib/marmot/images/x/osimage-x.qcow2': No such file or directory)"), true),
+			Entry("その他のプロビジョニングエラーは再試行しない", errors.New("boot volume path is required for qcow2"), false),
+			Entry("ストレージボリュームが未準備なら再試行できる", fmt.Errorf("%w: storage[0] volume \"lvm-vol1\" (id=6ba7e) status=PENDING", marmotd.ErrStorageVolumeNotReady), true),
+			Entry("ストレージボリュームが ERROR 状態なら再試行しない", errors.New("storage[0] volume \"lvm-vol1\" (id=6ba7e) cannot be attached: status=ERROR"), false),
+			Entry("エラーなし（nil）は再試行しない", nil, false),
 		)
 	})
 })

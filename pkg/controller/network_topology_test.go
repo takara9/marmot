@@ -1,62 +1,55 @@
 package controller
 
 import (
-	"reflect"
-	"testing"
 	"time"
 
 	"github.com/takara9/marmot/api"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
 )
 
-func TestIsGeneveOverlay(t *testing.T) {
-	mode := api.Geneve
-	vnet := api.VirtualNetwork{Spec: api.VirtualNetworkSpec{OverlayMode: &mode}}
-	if !isGeneveOverlay(vnet) {
-		t.Fatalf("expected geneve overlay to be detected")
-	}
-}
+var _ = Describe("isGeneveOverlay", func() {
+	It("overlay モードが geneve のネットワークを、geneve オーバーレイとして検出する", func() {
+		mode := api.Geneve
+		vnet := api.VirtualNetwork{Spec: api.VirtualNetworkSpec{OverlayMode: &mode}}
+		Expect(isGeneveOverlay(vnet)).To(BeTrue())
+	})
 
-func TestIsGeneveOverlay_NonGeneve(t *testing.T) {
-	none := api.None
-	vnet := api.VirtualNetwork{Spec: api.VirtualNetworkSpec{OverlayMode: &none}}
-	if isGeneveOverlay(vnet) {
-		t.Fatalf("none overlay must not be treated as geneve")
-	}
+	It("overlay モードが none や未設定のネットワークは、geneve として扱わない", func() {
+		none := api.None
+		vnet := api.VirtualNetwork{Spec: api.VirtualNetworkSpec{OverlayMode: &none}}
+		Expect(isGeneveOverlay(vnet)).To(BeFalse(), "none は geneve として扱ってはならない")
 
-	vnet.Spec.OverlayMode = nil
-	if isGeneveOverlay(vnet) {
-		t.Fatalf("nil overlay must not be treated as geneve")
-	}
-}
+		vnet.Spec.OverlayMode = nil
+		Expect(isGeneveOverlay(vnet)).To(BeFalse(), "未設定（nil）は geneve として扱ってはならない")
+	})
+})
 
-func TestCollectClusterMemberNodes_DedupAndSort(t *testing.T) {
-	now := time.Now()
-	marmot1 := "marmot1"
-	marmot2 := "marmot2"
-	statuses := []api.HostStatus{
-		{NodeName: &marmot2, LastUpdated: &now},
-		{NodeName: &marmot1, LastUpdated: &now},
-		{NodeName: &marmot2, LastUpdated: &now},
-		{},
-	}
+var _ = Describe("collectClusterMemberNodes", func() {
+	It("ノード名の重複を除き、昇順に並べて返す。ノード名のない HostStatus は無視する", func() {
+		now := time.Now()
+		marmot1 := "marmot1"
+		marmot2 := "marmot2"
+		statuses := []api.HostStatus{
+			{NodeName: &marmot2, LastUpdated: &now},
+			{NodeName: &marmot1, LastUpdated: &now},
+			{NodeName: &marmot2, LastUpdated: &now},
+			{},
+		}
 
-	got := collectClusterMemberNodes(statuses)
-	want := []string{"marmot1", "marmot2"}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("unexpected members: got=%v want=%v", got, want)
-	}
-}
+		Expect(collectClusterMemberNodes(statuses)).To(Equal([]string{"marmot1", "marmot2"}))
+	})
+})
 
-func TestClusterMemberSignature_OrderIndependent(t *testing.T) {
-	now := time.Now()
-	marmot1 := "marmot1"
-	marmot2 := "marmot2"
-	statusesA := []api.HostStatus{{NodeName: &marmot1, LastUpdated: &now}, {NodeName: &marmot2, LastUpdated: &now}}
-	statusesB := []api.HostStatus{{NodeName: &marmot2, LastUpdated: &now}, {NodeName: &marmot1, LastUpdated: &now}}
+var _ = Describe("clusterMemberSignature", func() {
+	It("HostStatus の並び順に依存しない", func() {
+		now := time.Now()
+		marmot1 := "marmot1"
+		marmot2 := "marmot2"
+		statusesA := []api.HostStatus{{NodeName: &marmot1, LastUpdated: &now}, {NodeName: &marmot2, LastUpdated: &now}}
+		statusesB := []api.HostStatus{{NodeName: &marmot2, LastUpdated: &now}, {NodeName: &marmot1, LastUpdated: &now}}
 
-	sigA := clusterMemberSignature(statusesA)
-	sigB := clusterMemberSignature(statusesB)
-	if sigA != sigB {
-		t.Fatalf("signature should be order independent: sigA=%s sigB=%s", sigA, sigB)
-	}
-}
+		Expect(clusterMemberSignature(statusesA)).To(Equal(clusterMemberSignature(statusesB)))
+	})
+})

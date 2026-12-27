@@ -11,10 +11,11 @@ import (
 )
 
 var _ = Describe("EnsureKubernetesEngineControlPlaneAssets", func() {
-	It("issues API server certs and scheduler/controller-manager kubeconfigs", func() {
+	It("API サーバーの証明書と、scheduler / controller-manager の kubeconfig を発行する", func() {
 		assets, err := EnsureKubernetesEngineControlPlaneAssets(GinkgoT().TempDir(), GinkgoT().TempDir(), "demo", "172.16.90.100", 6443, "203.0.113.10")
 		Expect(err).NotTo(HaveOccurred())
 
+		// API サーバーの証明書に、必要な IP アドレスと DNS 名が含まれること
 		certPEM, err := os.ReadFile(assets.APIServerCertPath)
 		Expect(err).NotTo(HaveOccurred())
 		block, _ := pem.Decode(certPEM)
@@ -27,6 +28,8 @@ var _ = Describe("EnsureKubernetesEngineControlPlaneAssets", func() {
 		Expect(containsIP(cert.IPAddresses, "10.96.0.1")).To(BeTrue())
 		Expect(containsString(cert.DNSNames, "kubernetes.default.svc")).To(BeTrue())
 
+		// scheduler と controller-manager の kubeconfig が API サーバーの URL を指し、
+		// ServiceAccount の鍵ペアが生成されていること
 		for _, path := range []string{assets.SchedulerKubeconfigPath, assets.ControllerManagerConfigPath} {
 			data, err := os.ReadFile(path)
 			Expect(err).NotTo(HaveOccurred())
@@ -35,6 +38,7 @@ var _ = Describe("EnsureKubernetesEngineControlPlaneAssets", func() {
 		Expect(certFileExists(assets.ServiceAccountPublicKeyPath)).To(BeTrue())
 		Expect(certFileExists(assets.ServiceAccountPrivateKeyPath)).To(BeTrue())
 
+		// kubelet のクライアント証明書は system:masters グループを持つこと
 		kubeletClientCertPEM, err := os.ReadFile(assets.KubeletClientCertPath)
 		Expect(err).NotTo(HaveOccurred())
 		block, _ = pem.Decode(kubeletClientCertPEM)
@@ -44,6 +48,7 @@ var _ = Describe("EnsureKubernetesEngineControlPlaneAssets", func() {
 		Expect(kubeletClientCert.Subject.Organization).To(ContainElement("system:masters"))
 		Expect(certFileExists(assets.KubeletClientKeyPath)).To(BeTrue())
 
+		// front-proxy 用の CA とクライアント証明書が生成されていること
 		Expect(certFileExists(assets.FrontProxyCACertPath)).To(BeTrue())
 		proxyClientCertPEM, err := os.ReadFile(assets.ProxyClientCertPath)
 		Expect(err).NotTo(HaveOccurred())
@@ -54,7 +59,7 @@ var _ = Describe("EnsureKubernetesEngineControlPlaneAssets", func() {
 		Expect(proxyClientCert.Subject.CommonName).To(Equal("front-proxy-client"))
 		Expect(certFileExists(assets.ProxyClientKeyPath)).To(BeTrue())
 
-		// front-proxy-clientはクラスタCAではなくfront-proxy CAで署名されている必要がある。
+		// front-proxy-client はクラスタ CA ではなく front-proxy CA で署名されている必要がある。
 		frontProxyCACertPEM, err := os.ReadFile(assets.FrontProxyCACertPath)
 		Expect(err).NotTo(HaveOccurred())
 		block, _ = pem.Decode(frontProxyCACertPEM)

@@ -6,12 +6,16 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"testing"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
 )
 
-func runMTUFixScript(t *testing.T, currentMTU int) string {
-	t.Helper()
-	dir := t.TempDir()
+// runMTUFixScript は、現在の MTU を返す偽の ip コマンドを PATH の先頭に置いて MTU 修正スクリプトを実行し、
+// スクリプトが MTU を変更するために呼んだ ip コマンドの引数（呼ばれなければ空文字列）を返す。
+func runMTUFixScript(currentMTU int) string {
+	GinkgoHelper()
+	dir := GinkgoT().TempDir()
 	log := filepath.Join(dir, "calls.log")
 	fakeIP := `#!/bin/sh
 if [ "$1" = "-o" ] && [ "$2" = "-4" ]; then
@@ -22,30 +26,25 @@ else
   echo "$@" >> ` + log + `
 fi
 `
-	if err := os.WriteFile(filepath.Join(dir, "ip"), []byte(fakeIP), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	Expect(os.WriteFile(filepath.Join(dir, "ip"), []byte(fakeIP), 0o755)).To(Succeed())
 	script := filepath.Join(dir, "fix.sh")
-	if err := os.WriteFile(script, []byte(kubernetesEngineNodeMTUFixScript("10.0.0.5")), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	Expect(os.WriteFile(script, []byte(kubernetesEngineNodeMTUFixScript("10.0.0.5")), 0o755)).To(Succeed())
+
 	cmd := exec.Command("/bin/sh", script)
 	cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"))
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("script failed: %v: %s", err, out)
-	}
+	out, err := cmd.CombinedOutput()
+	Expect(err).NotTo(HaveOccurred(), "スクリプトの実行に失敗: %s", out)
+
 	b, _ := os.ReadFile(log)
 	return strings.TrimSpace(string(b))
 }
 
-func TestKubernetesEngineNodeMTUFixScriptDoesNotRaiseMTU(t *testing.T) {
-	if got := runMTUFixScript(t, 1442); got != "" {
-		t.Fatalf("MTU 1442 must not be changed, got call: %q", got)
-	}
-}
+var _ = Describe("kubernetesEngineNodeMTUFixScript", func() {
+	It("MTU が目標値以下なら、MTU を引き上げない", func() {
+		Expect(runMTUFixScript(1442)).To(BeEmpty(), "MTU 1442 は変更してはならない")
+	})
 
-func TestKubernetesEngineNodeMTUFixScriptLowersMTU(t *testing.T) {
-	if got := runMTUFixScript(t, 1500); got != "link set dev ens4 mtu 1450" {
-		t.Fatalf("unexpected call: %q", got)
-	}
-}
+	It("MTU が目標値より大きければ、1450 に引き下げる", func() {
+		Expect(runMTUFixScript(1500)).To(Equal("link set dev ens4 mtu 1450"))
+	})
+})

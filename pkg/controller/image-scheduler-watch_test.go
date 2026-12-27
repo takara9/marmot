@@ -12,12 +12,13 @@ import (
 	etcd "go.etcd.io/etcd/client/v3"
 )
 
-var _ = Describe("image and scheduler controller watch", func() {
-	It("reconciles only on the keys each controller owns", func() {
+var _ = Describe("イメージとスケジューラーコントローラーの watch", func() {
+	It("各コントローラーが担当するキーの変更だけで reconcile する", func() {
 		binary, err := exec.LookPath("etcd")
 		if err != nil {
-			Skip("etcd binary not available")
+			Skip("etcd バイナリが見つからないためスキップ")
 		}
+		// 空きポートを取得して、テスト用の etcd の URL を作る
 		listener := func() string {
 			l, err := net.Listen("tcp", "127.0.0.1:0")
 			Expect(err).NotTo(HaveOccurred())
@@ -54,6 +55,7 @@ var _ = Describe("image and scheduler controller watch", func() {
 			_, err := cli.Put(ctx, key, "value")
 			Expect(err).NotTo(HaveOccurred())
 		}
+		// watch とコントローラーを起動し、初回の reconcile を待ってから通知用チャネルを返す
 		startController := func(prefix, resource string, minInterval time.Duration) <-chan struct{} {
 			watchCtx, stopWatch := context.WithCancel(context.Background())
 			notifications := make(chan struct{}, 1)
@@ -79,14 +81,14 @@ var _ = Describe("image and scheduler controller watch", func() {
 			return reconciled
 		}
 
-		By("the image controller ignores the OS template image keys")
+		By("イメージコントローラーは OS テンプレートイメージのキーを無視する")
 		image := startController(db.ImagePrefix, "Image", imageWatchMinInterval)
 		put(db.OsTemplateImagePrefix + "/watch-test")
 		Consistently(image).WithTimeout(500 * time.Millisecond).ShouldNot(Receive())
 		put(db.ImagePrefix + "/watch-test")
 		Eventually(image).WithTimeout(2 * time.Second).Should(Receive())
 
-		By("the scheduler controller ignores the host status heartbeat")
+		By("スケジューラーコントローラーはホストステータスのハートビートを無視する")
 		scheduler := startController(db.ServerPrefix, "Scheduler", schedulerWatchMinInterval)
 		put(db.HostStatusPrefix + "/watch-test")
 		Consistently(scheduler).WithTimeout(500 * time.Millisecond).ShouldNot(Receive())

@@ -12,7 +12,8 @@ import (
 )
 
 var _ = Describe("KubernetesControlPlaneBinaries", func() {
-	It("resolves a Kubernetes minor version to its latest patch version", func() {
+	It("Kubernetes のマイナーバージョンを、最新のパッチバージョンに解決する", func() {
+		// ダウンロード処理を差し替え、テスト終了時に元へ戻す
 		origDownload := kubernetesDownload
 		DeferCleanup(func() { kubernetesDownload = origDownload })
 		var gotURL string
@@ -29,7 +30,7 @@ var _ = Describe("KubernetesControlPlaneBinaries", func() {
 		}
 	})
 
-	It("downloads control-plane binaries and caches them across calls", func() {
+	It("コントロールプレーンのバイナリをダウンロードし、2回目以降はキャッシュを使う", func() {
 		origDownload := kubernetesDownload
 		DeferCleanup(func() { kubernetesDownload = origDownload })
 		binaryDownloads := 0
@@ -57,16 +58,17 @@ var _ = Describe("KubernetesControlPlaneBinaries", func() {
 		Expect(paths).To(HaveLen(3))
 		for name, path := range paths {
 			info, err := os.Stat(path)
-			Expect(err).NotTo(HaveOccurred(), "binary %s not written", name)
+			Expect(err).NotTo(HaveOccurred(), "バイナリ %s が書き込まれていない", name)
 			Expect(info.Mode().Perm()).To(Equal(os.FileMode(0o755)))
 		}
 
+		// 別のバージョン表記で再度呼んでも、同じ解決後のバージョンのキャッシュが使われ、再ダウンロードされない
 		_, _, err = EnsureKubernetesControlPlaneBinaries(cacheDir, "v1.36")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(binaryDownloads).To(Equal(3))
 	})
 
-	It("rejects a checksum mismatch", func() {
+	It("チェックサムが一致しない場合は拒否する", func() {
 		origDownload := kubernetesDownload
 		DeferCleanup(func() { kubernetesDownload = origDownload })
 		kubernetesDownload = func(rawURL string) ([]byte, error) {

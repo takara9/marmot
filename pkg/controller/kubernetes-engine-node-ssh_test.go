@@ -16,8 +16,8 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-// writeTestSSHPrivateKey writes a freshly generated RSA private key (PKCS#1 PEM, the
-// format ssh.ParsePrivateKey accepts) to dir and returns its path.
+// writeTestSSHPrivateKey は、新しく生成した RSA 秘密鍵（ssh.ParsePrivateKey が受け付ける
+// PKCS#1 PEM 形式）を dir に書き出し、そのパスを返す。
 func writeTestSSHPrivateKey(dir string) string {
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	Expect(err).NotTo(HaveOccurred())
@@ -27,8 +27,8 @@ func writeTestSSHPrivateKey(dir string) string {
 	return path
 }
 
-// fakeKubernetesEngineNodeCommandRunner records every command/file write issued by
-// runKubernetesEngineNodeProvisionSteps so it can be verified without a real SSH connection.
+// fakeKubernetesEngineNodeCommandRunner は、runKubernetesEngineNodeProvisionSteps が発行する
+// すべてのコマンドとファイル書き込みを記録し、実際の SSH 接続なしで検証できるようにする。
 type fakeKubernetesEngineNodeCommandRunner struct {
 	commands []string
 	files    map[string]string
@@ -65,7 +65,7 @@ func (r *fakeKubernetesEngineNodeCommandRunner) writeFile(path, mode string, con
 }
 
 var _ = Describe("dialKubernetesEngineNodeSSH", func() {
-	It("routes the TCP dial through the requested network namespace", func() {
+	It("TCP のダイヤルを、指定されたネットワーク namespace 経由で行う", func() {
 		origDial := kubernetesEngineNodeDialTCP
 		DeferCleanup(func() { kubernetesEngineNodeDialTCP = origDial })
 
@@ -91,7 +91,7 @@ var _ = Describe("dialKubernetesEngineNodeSSH", func() {
 		Expect(gotAddress).To(Equal("172.16.1.10:22"))
 	})
 
-	It("dials directly when no namespace is given", func() {
+	It("namespace が指定されていなければ、直接ダイヤルする", func() {
 		origDial := kubernetesEngineNodeDialTCP
 		DeferCleanup(func() { kubernetesEngineNodeDialTCP = origDial })
 
@@ -135,7 +135,7 @@ func newTestKubernetesEngineNodeProvisionData() kubernetesEngineNodeProvisionDat
 }
 
 var _ = Describe("runKubernetesEngineNodeProvisionSteps", func() {
-	It("installs, configures and enables containerd/kubelet/kube-proxy on x86_64", func() {
+	It("x86_64 のノードに、containerd・kubelet・kube-proxy をインストールして設定し、有効化する", func() {
 		runner := &fakeKubernetesEngineNodeCommandRunner{outputs: map[string]string{"uname -m": "x86_64"}}
 		data := newTestKubernetesEngineNodeProvisionData()
 
@@ -182,7 +182,7 @@ var _ = Describe("runKubernetesEngineNodeProvisionSteps", func() {
 		Expect(runner.files["/etc/systemd/system/kubelet.service"]).NotTo(ContainSubstring("--cloud-provider=external"))
 	})
 
-	It("adds --cloud-provider=external to the kubelet unit when CloudProviderEnabled is set", func() {
+	It("CloudProviderEnabled が設定されていれば、kubelet の unit に --cloud-provider=external を加える", func() {
 		runner := &fakeKubernetesEngineNodeCommandRunner{outputs: map[string]string{"uname -m": "x86_64"}}
 		data := newTestKubernetesEngineNodeProvisionData()
 		data.CloudProviderEnabled = true
@@ -192,7 +192,7 @@ var _ = Describe("runKubernetesEngineNodeProvisionSteps", func() {
 		Expect(runner.files["/etc/systemd/system/kubelet.service"]).To(ContainSubstring("--hostname-override=mke-demo-node-1 --node-ip=172.16.1.10 --cloud-provider=external"))
 	})
 
-	It("selects arm64 assets when the node reports an aarch64 architecture", func() {
+	It("ノードが aarch64 を報告したら、arm64 用のアセットを選ぶ", func() {
 		runner := &fakeKubernetesEngineNodeCommandRunner{outputs: map[string]string{"uname -m": "aarch64"}}
 		data := newTestKubernetesEngineNodeProvisionData()
 
@@ -203,7 +203,7 @@ var _ = Describe("runKubernetesEngineNodeProvisionSteps", func() {
 		Expect(joined).To(ContainSubstring("runc.arm64"))
 	})
 
-	It("wraps a failed step with its step name", func() {
+	It("失敗したステップを、ステップ名付きのエラーとして返す", func() {
 		runner := &fakeKubernetesEngineNodeCommandRunner{
 			outputs: map[string]string{"uname -m": "x86_64"},
 			failCmd: "apt-get install",
@@ -215,7 +215,7 @@ var _ = Describe("runKubernetesEngineNodeProvisionSteps", func() {
 		Expect(err.Error()).To(ContainSubstring("install runtime dependencies"))
 	})
 
-	It("installs and configures the bridge CNI when network.cni-plugin is not cilium", func() {
+	It("network.cni-plugin が cilium でなければ、bridge CNI をインストールして設定する", func() {
 		runner := &fakeKubernetesEngineNodeCommandRunner{outputs: map[string]string{"uname -m": "x86_64"}}
 		data := newTestKubernetesEngineNodeProvisionData()
 
@@ -228,7 +228,7 @@ var _ = Describe("runKubernetesEngineNodeProvisionSteps", func() {
 		Expect(runner.files["/etc/cni/net.d/10-bridge.conflist"]).To(ContainSubstring(`"subnet": "10.244.1.0/24"`))
 	})
 
-	It("persists the pod network NAT rules so a node reboot does not lose them", func() {
+	It("ノードを再起動しても失われないよう、Pod ネットワークの NAT ルールを永続化する", func() {
 		runner := &fakeKubernetesEngineNodeCommandRunner{outputs: map[string]string{"uname -m": "x86_64"}}
 		data := newTestKubernetesEngineNodeProvisionData()
 
@@ -244,7 +244,7 @@ var _ = Describe("runKubernetesEngineNodeProvisionSteps", func() {
 		Expect(runner.files["/etc/systemd/system/marmot-mke-iptables-restore.service"]).To(ContainSubstring("ExecStop=/usr/local/sbin/marmot-mke-iptables-restore.sh save"))
 	})
 
-	It("skips the bridge CNI installation when network.cni-plugin is cilium", func() {
+	It("network.cni-plugin が cilium なら、bridge CNI のインストールを省略する", func() {
 		runner := &fakeKubernetesEngineNodeCommandRunner{outputs: map[string]string{"uname -m": "x86_64"}}
 		data := newTestKubernetesEngineNodeProvisionData()
 		data.NetworkKind = kubernetesEngineNetworkKindCilium
@@ -259,7 +259,7 @@ var _ = Describe("runKubernetesEngineNodeProvisionSteps", func() {
 })
 
 var _ = Describe("kubernetesEnginePodNetworkNATScript", func() {
-	It("exempts pod-to-pod traffic and masquerades traffic leaving the pod network", func() {
+	It("Pod 間の通信は NAT の対象外とし、Pod ネットワークの外へ出る通信は MASQUERADE する", func() {
 		script := kubernetesEnginePodNetworkNATScript("10.244.0.0/16")
 		Expect(script).To(ContainSubstring("-s 10.244.0.0/16 -d 10.244.0.0/16 -j RETURN"))
 		Expect(script).To(ContainSubstring("-s 10.244.0.0/16 ! -d 10.244.0.0/16 -j MASQUERADE"))
@@ -268,11 +268,11 @@ var _ = Describe("kubernetesEnginePodNetworkNATScript", func() {
 })
 
 var _ = Describe("applyKubernetesEngineNodeRoutes", func() {
-	It("does nothing when there are no routes to apply", func() {
+	It("適用するルートがなければ、何もしない", func() {
 		Expect(applyKubernetesEngineNodeRoutes("172.16.1.10", "/nonexistent/key", "", "node-1", nil)).To(Succeed())
 	})
 
-	It("fails to dial when the private key cannot be read", func() {
+	It("秘密鍵を読み込めなければ、ダイヤルに失敗する", func() {
 		routes := []kubernetesEngineNodeRoute{{CIDR: "10.244.2.0/24", Via: "172.16.1.11"}}
 		err := applyKubernetesEngineNodeRoutes("172.16.1.10", "/nonexistent/key", "", "node-1", routes)
 		Expect(err).To(HaveOccurred())

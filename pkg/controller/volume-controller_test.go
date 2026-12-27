@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net"
 	"os/exec"
-	"testing"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -16,12 +15,13 @@ import (
 	etcd "go.etcd.io/etcd/client/v3"
 )
 
-var _ = Describe("volume controller watch", func() {
-	It("restarts a compacted watch on the volume prefix and notifies", func() {
+var _ = Describe("ボリュームコントローラーの watch", func() {
+	It("コンパクションされたボリュームのプレフィックスの watch を再開し、通知する", func() {
 		ctx, cancel := context.WithCancel(context.Background())
 		notifications := make(chan struct{}, 1)
 		keys := make(chan string, 2)
 		attempts := 0
+		// 1回目の watch はコンパクションで取り消され、2回目で確立される
 		watch := func(ctx context.Context, key string, _ ...etcd.OpOption) etcd.WatchChan {
 			keys <- key
 			attempts++
@@ -53,11 +53,12 @@ var _ = Describe("volume controller watch", func() {
 		Eventually(notifications).WithTimeout(time.Second).Should(Receive())
 	})
 
-	It("reconciles volume changes before the periodic tick and recovers after etcd restarts", func() {
+	It("定期実行を待たずにボリュームの変更を reconcile し、etcd の再起動後も復帰する", func() {
 		binary, err := exec.LookPath("etcd")
 		if err != nil {
-			Skip("etcd binary not available")
+			Skip("etcd バイナリが見つからないためスキップ")
 		}
+		// 空きポートを取得して、テスト用の etcd の URL を作る
 		freeAddress := func() string {
 			listener, err := net.Listen("tcp", "127.0.0.1:0")
 			Expect(err).NotTo(HaveOccurred())
@@ -134,19 +135,19 @@ var _ = Describe("volume controller watch", func() {
 			Eventually(done).WithTimeout(time.Second).Should(BeClosed())
 		})
 
-		By("reconciling when the watch starts")
+		By("watch の開始時に reconcile する")
 		Eventually(reconciled).WithTimeout(3 * time.Second).Should(Receive(Equal("")))
-		By("ignoring changes outside the volume prefix")
+		By("ボリュームのプレフィックス以外の変更は無視する")
 		put(db.ServerPrefix+"/watch-test", "unrelated")
 		Consistently(reconciled).WithTimeout(250 * time.Millisecond).ShouldNot(Receive())
-		By("reconciling a volume update without waiting for the five-second tick")
+		By("5秒の定期実行を待たずに、ボリュームの更新を reconcile する")
 		put(db.VolumePrefix+"/watch-test", "before-restart")
 		Eventually(reconciled).WithTimeout(2 * time.Second).Should(Receive(Equal("before-restart")))
-		By("rate limiting another update using the production interval")
+		By("本番と同じ間隔で、続けての更新の実行頻度を制限する")
 		put(db.VolumePrefix+"/watch-test", "second-update")
 		Consistently(reconciled).WithTimeout(700 * time.Millisecond).ShouldNot(Receive())
 		Eventually(reconciled).WithTimeout(2 * time.Second).Should(Receive(Equal("second-update")))
-		By("recovering after etcd restarts")
+		By("etcd の再起動後に復帰する")
 		stopProcess()
 		_ = cmd.Wait()
 		stopProcess, cmd = startEtcd()
@@ -160,157 +161,88 @@ var _ = Describe("volume controller watch", func() {
 	})
 })
 
-func TestShouldDeleteVolumeForMissingAssignedNode(t *testing.T) {
+var _ = Describe("ボリュームコントローラーの割り当てノード確認", func() {
 	hvc := util.StringPtr("hvc")
 	ws1 := util.StringPtr("ws1")
 	statuses := []api.HostStatus{{NodeName: hvc}}
 
-	tests := []struct {
-		name       string
-		vol        api.Volume
-		statuses   []api.HostStatus
-		wantDelete bool
-		wantReason string
-	}{
-		{
-			name: "pending volume with missing assigned node does not delete",
-			vol: api.Volume{
-				Metadata: api.Metadata{NodeName: ws1},
-				Status:   &api.Status{StatusCode: db.VOLUME_PENDING},
+	Describe("shouldDeleteVolumeForMissingAssignedNode", func() {
+		DescribeTable("割り当てられたノードが存在しないボリュームを、削除するかを判定する",
+			func(vol api.Volume, hostStatuses []api.HostStatus, wantDelete bool, wantReason string) {
+				gotDelete, gotReason := shouldDeleteVolumeForMissingAssignedNode(vol, hostStatuses)
+				Expect(gotDelete).To(Equal(wantDelete))
+				Expect(gotReason).To(Equal(wantReason))
 			},
-			statuses:   statuses,
-			wantDelete: false,
-			wantReason: "",
-		},
-		{
-			name: "deleting volume with existing assigned node does not delete",
-			vol: api.Volume{
-				Metadata: api.Metadata{NodeName: hvc},
-				Status:   &api.Status{StatusCode: db.VOLUME_DELETING},
-			},
-			statuses:   statuses,
-			wantDelete: false,
-			wantReason: "",
-		},
-		{
-			name: "deleting volume with missing assigned node deletes",
-			vol: api.Volume{
-				Metadata: api.Metadata{NodeName: ws1},
-				Status:   &api.Status{StatusCode: db.VOLUME_DELETING},
-			},
-			statuses:   statuses,
-			wantDelete: true,
-			wantReason: "assigned_node_not_found",
-		},
-		{
-			name: "empty cluster status skips delete to avoid false positives",
-			vol: api.Volume{
-				Metadata: api.Metadata{NodeName: ws1},
-				Status:   &api.Status{StatusCode: db.VOLUME_DELETING},
-			},
-			statuses:   []api.HostStatus{},
-			wantDelete: false,
-			wantReason: "",
-		},
-		{
-			name: "nil nodeName does not delete",
-			vol: api.Volume{
-				Metadata: api.Metadata{},
-				Status:   &api.Status{StatusCode: db.VOLUME_DELETING},
-			},
-			statuses:   statuses,
-			wantDelete: false,
-			wantReason: "",
-		},
-	}
+			Entry("PENDING のボリュームは、割り当てノードがなくても削除しない",
+				api.Volume{
+					Metadata: api.Metadata{NodeName: ws1},
+					Status:   &api.Status{StatusCode: db.VOLUME_PENDING},
+				}, statuses, false, ""),
+			Entry("DELETING のボリュームは、割り当てノードが存在すれば削除しない",
+				api.Volume{
+					Metadata: api.Metadata{NodeName: hvc},
+					Status:   &api.Status{StatusCode: db.VOLUME_DELETING},
+				}, statuses, false, ""),
+			Entry("DELETING のボリュームは、割り当てノードが存在しなければ削除する",
+				api.Volume{
+					Metadata: api.Metadata{NodeName: ws1},
+					Status:   &api.Status{StatusCode: db.VOLUME_DELETING},
+				}, statuses, true, "assigned_node_not_found"),
+			Entry("クラスターのステータスが空なら、誤判定を避けるため削除しない",
+				api.Volume{
+					Metadata: api.Metadata{NodeName: ws1},
+					Status:   &api.Status{StatusCode: db.VOLUME_DELETING},
+				}, []api.HostStatus{}, false, ""),
+			Entry("nodeName が未設定なら削除しない",
+				api.Volume{
+					Metadata: api.Metadata{},
+					Status:   &api.Status{StatusCode: db.VOLUME_DELETING},
+				}, statuses, false, ""),
+		)
+	})
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			gotDelete, gotReason := shouldDeleteVolumeForMissingAssignedNode(tt.vol, tt.statuses)
-			if gotDelete != tt.wantDelete {
-				t.Fatalf("shouldDeleteVolumeForMissingAssignedNode() = %v, want %v", gotDelete, tt.wantDelete)
-			}
-			if gotReason != tt.wantReason {
-				t.Fatalf("shouldDeleteVolumeForMissingAssignedNode() reason = %q, want %q", gotReason, tt.wantReason)
-			}
-		})
-	}
-}
+	Describe("shouldFailVolumeForMissingAssignedNode", func() {
+		const missingNodeMessage = "metadata.nodeName \"ws1\" is not found in cluster"
 
-func TestShouldFailVolumeForMissingAssignedNode(t *testing.T) {
-	hvc := util.StringPtr("hvc")
-	ws1 := util.StringPtr("ws1")
-	statuses := []api.HostStatus{{NodeName: hvc}}
-
-	tests := []struct {
-		name       string
-		vol        api.Volume
-		statuses   []api.HostStatus
-		wantFail bool
-		wantMessage string
-	}{
-		{
-			name: "pending volume with missing assigned node fails",
-			vol: api.Volume{
-				Metadata: api.Metadata{NodeName: ws1},
-				Status:   &api.Status{StatusCode: db.VOLUME_PENDING},
+		DescribeTable("割り当てられたノードが存在しないボリュームを、失敗にするかを判定する",
+			func(vol api.Volume, hostStatuses []api.HostStatus, wantFail bool, wantMessage string) {
+				gotFail, gotMessage := shouldFailVolumeForMissingAssignedNode(vol, hostStatuses)
+				Expect(gotFail).To(Equal(wantFail))
+				Expect(gotMessage).To(Equal(wantMessage))
 			},
-			statuses:    statuses,
-			wantFail:    true,
-			wantMessage: "metadata.nodeName \"ws1\" is not found in cluster",
-		},
-		{
-			name: "provisioning volume with missing assigned node fails",
-			vol: api.Volume{
-				Metadata: api.Metadata{NodeName: ws1},
-				Status:   &api.Status{StatusCode: db.VOLUME_PROVISIONING},
-			},
-			statuses:    statuses,
-			wantFail:    true,
-			wantMessage: "metadata.nodeName \"ws1\" is not found in cluster",
-		},
-		{
-			name: "deleting volume with missing assigned node does not fail",
-			vol: api.Volume{
-				Metadata: api.Metadata{NodeName: ws1},
-				Status:   &api.Status{StatusCode: db.VOLUME_DELETING},
-			},
-			statuses:    statuses,
-			wantFail:    false,
-			wantMessage: "",
-		},
-	}
+			Entry("PENDING のボリュームは、割り当てノードが存在しなければ失敗にする",
+				api.Volume{
+					Metadata: api.Metadata{NodeName: ws1},
+					Status:   &api.Status{StatusCode: db.VOLUME_PENDING},
+				}, statuses, true, missingNodeMessage),
+			Entry("PROVISIONING のボリュームは、割り当てノードが存在しなければ失敗にする",
+				api.Volume{
+					Metadata: api.Metadata{NodeName: ws1},
+					Status:   &api.Status{StatusCode: db.VOLUME_PROVISIONING},
+				}, statuses, true, missingNodeMessage),
+			Entry("DELETING のボリュームは、割り当てノードが存在しなくても失敗にしない",
+				api.Volume{
+					Metadata: api.Metadata{NodeName: ws1},
+					Status:   &api.Status{StatusCode: db.VOLUME_DELETING},
+				}, statuses, false, ""),
+		)
+	})
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			gotFail, gotMessage := shouldFailVolumeForMissingAssignedNode(tt.vol, tt.statuses)
-			if gotFail != tt.wantFail {
-				t.Fatalf("shouldFailVolumeForMissingAssignedNode() = %v, want %v", gotFail, tt.wantFail)
-			}
-			if gotMessage != tt.wantMessage {
-				t.Fatalf("shouldFailVolumeForMissingAssignedNode() message = %q, want %q", gotMessage, tt.wantMessage)
-			}
-		})
-	}
-}
+	It("DELETING のボリュームは、失敗の判定ではスキップされず、削除の判定で削除対象になる", func() {
+		vol := api.Volume{
+			Metadata: api.Metadata{NodeName: ws1},
+			Status:   &api.Status{StatusCode: db.VOLUME_DELETING},
+		}
 
-func TestDeletingVolumeIsNotSkippedByNodeAssignmentCheck(t *testing.T) {
-	ws1 := util.StringPtr("ws1")
-	statuses := []api.HostStatus{{NodeName: util.StringPtr("hvc")}}
-	vol := api.Volume{
-		Metadata: api.Metadata{NodeName: ws1},
-		Status:   &api.Status{StatusCode: db.VOLUME_DELETING},
-	}
+		shouldFail, _ := shouldFailVolumeForMissingAssignedNode(vol, statuses)
+		Expect(shouldFail).To(BeFalse(), "削除中のボリュームは失敗にしてはならない")
+		shouldDelete, reason := shouldDeleteVolumeForMissingAssignedNode(vol, statuses)
+		Expect(shouldDelete).To(BeTrue())
+		Expect(reason).To(Equal("assigned_node_not_found"))
+	})
+})
 
-	if shouldFail, _ := shouldFailVolumeForMissingAssignedNode(vol, statuses); shouldFail {
-		t.Fatal("shouldFailVolumeForMissingAssignedNode() = true, want false for deleting volume")
-	}
-	if shouldDelete, reason := shouldDeleteVolumeForMissingAssignedNode(vol, statuses); !shouldDelete || reason != "assigned_node_not_found" {
-		t.Fatalf("shouldDeleteVolumeForMissingAssignedNode() = (%v, %q), want (true, \"assigned_node_not_found\")", shouldDelete, reason)
-	}
-}
-
-var _ = Describe("volume controller status write failures", func() {
+var _ = Describe("ボリュームコントローラーのステータス書き込み失敗", func() {
 	var (
 		c        *volumeController
 		statuses []int
@@ -360,7 +292,7 @@ var _ = Describe("volume controller status write failures", func() {
 	})
 
 	Describe("retryVolumeStatusWrite", func() {
-		It("returns nil once the write succeeds", func() {
+		It("書き込みが成功した時点で、nil を返す", func() {
 			calls := 0
 			err := retryVolumeStatusWrite(3, time.Millisecond, func() error {
 				calls++
@@ -373,7 +305,7 @@ var _ = Describe("volume controller status write failures", func() {
 			Expect(calls).To(Equal(3))
 		})
 
-		It("returns the last error after all attempts fail", func() {
+		It("すべての試行が失敗したら、最後のエラーを返す", func() {
 			calls := 0
 			err := retryVolumeStatusWrite(3, time.Millisecond, func() error {
 				calls++
@@ -385,14 +317,14 @@ var _ = Describe("volume controller status write failures", func() {
 	})
 
 	Describe("provisionPendingVolume", func() {
-		It("records AVAILABLE after creating the volume", func() {
+		It("ボリュームの作成後に、AVAILABLE を記録する", func() {
 			c.provisionPendingVolume(pendingVolume, ops)
 			Expect(created).To(Equal(1))
 			Expect(statuses).To(Equal([]int{db.VOLUME_PROVISIONING, db.VOLUME_AVAILABLE}))
 			Expect(c.unrecordedVolumes).To(BeEmpty())
 		})
 
-		It("does not create the volume when PROVISIONING cannot be recorded", func() {
+		It("PROVISIONING を記録できなければ、ボリュームを作成しない", func() {
 			setStatusResults = []error{writeErr}
 			c.provisionPendingVolume(pendingVolume, ops)
 			Expect(created).To(Equal(0))
@@ -401,7 +333,7 @@ var _ = Describe("volume controller status write failures", func() {
 			Expect(c.unrecordedVolumes).To(BeEmpty())
 		})
 
-		It("records ERROR and skips AVAILABLE when creation fails", func() {
+		It("作成に失敗したら、ERROR を記録し、AVAILABLE は記録しない", func() {
 			ops.create = func(string) error { created++; return errors.New("lvcreate failed") }
 			c.provisionPendingVolume(pendingVolume, ops)
 			Expect(created).To(Equal(1))
@@ -409,21 +341,21 @@ var _ = Describe("volume controller status write failures", func() {
 			Expect(statuses).To(Equal([]int{db.VOLUME_PROVISIONING}))
 		})
 
-		It("configures iSCSI only for iSCSI volumes", func() {
+		It("iSCSI のボリュームに対してだけ、iSCSI を設定する", func() {
 			c.provisionPendingVolume(pendingVolume, ops)
 			Expect(iscsi).To(Equal(0))
 			c.provisionPendingVolume(iscsiVolume, ops)
 			Expect(iscsi).To(Equal(1))
 		})
 
-		It("records ERROR and skips AVAILABLE when iSCSI configuration fails", func() {
+		It("iSCSI の設定に失敗したら、ERROR を記録し、AVAILABLE は記録しない", func() {
 			ops.configureISCSI = func(string) error { iscsi++; return errors.New("targetcli failed") }
 			c.provisionPendingVolume(iscsiVolume, ops)
 			Expect(messages).To(Equal([]int{db.VOLUME_ERROR}))
 			Expect(statuses).To(Equal([]int{db.VOLUME_PROVISIONING}))
 		})
 
-		It("keeps the created volume and retries AVAILABLE when it cannot be recorded", func() {
+		It("AVAILABLE を記録できなくても、作成したボリュームは残し、記録を再試行する", func() {
 			setStatusResults = []error{nil, writeErr, writeErr, writeErr}
 			c.provisionPendingVolume(pendingVolume, ops)
 			Expect(created).To(Equal(1))
@@ -432,7 +364,7 @@ var _ = Describe("volume controller status write failures", func() {
 			Expect(c.unrecordedVolumes).To(HaveKey("vol01"))
 		})
 
-		It("does not register the volume when a retry records AVAILABLE", func() {
+		It("再試行で AVAILABLE を記録できたら、ボリュームを未記録として登録しない", func() {
 			setStatusResults = []error{nil, writeErr, nil}
 			c.provisionPendingVolume(pendingVolume, ops)
 			Expect(statuses).To(Equal([]int{db.VOLUME_PROVISIONING, db.VOLUME_AVAILABLE, db.VOLUME_AVAILABLE}))
@@ -452,19 +384,19 @@ var _ = Describe("volume controller status write failures", func() {
 			}
 		}
 
-		It("ignores volumes that were not registered", func() {
+		It("未記録として登録されていないボリュームは、無視する", func() {
 			Expect(c.retryUnrecordedVolume(provisioning(nil, time.Now()), ops.setStatus)).To(BeFalse())
 			Expect(statuses).To(BeEmpty())
 		})
 
-		It("records AVAILABLE and unregisters the volume", func() {
+		It("AVAILABLE を記録し、ボリュームの登録を解除する", func() {
 			c.unrecordedVolumes["vol01"] = struct{}{}
 			Expect(c.retryUnrecordedVolume(provisioning(nil, time.Now()), ops.setStatus)).To(BeTrue())
 			Expect(statuses).To(Equal([]int{db.VOLUME_AVAILABLE}))
 			Expect(c.unrecordedVolumes).To(BeEmpty())
 		})
 
-		It("keeps the volume registered and protected from stale deletion while the write keeps failing", func() {
+		It("書き込みが失敗し続ける間は、ボリュームを登録したままにし、古いものとして削除されないよう保護する", func() {
 			c.unrecordedVolumes["vol01"] = struct{}{}
 			setStatusResults = []error{writeErr}
 			staleSince := time.Now().Add(-2 * VOLUME_STALE_TIMEOUT)
@@ -472,7 +404,7 @@ var _ = Describe("volume controller status write failures", func() {
 			Expect(c.unrecordedVolumes).To(HaveKey("vol01"))
 		})
 
-		It("does not overwrite the status of a volume requested for deletion", func() {
+		It("削除を要求されたボリュームのステータスは、上書きしない", func() {
 			c.unrecordedVolumes["vol01"] = struct{}{}
 			deletion := time.Now()
 			Expect(c.retryUnrecordedVolume(provisioning(&deletion, time.Now()), ops.setStatus)).To(BeFalse())
@@ -480,7 +412,7 @@ var _ = Describe("volume controller status write failures", func() {
 			Expect(c.unrecordedVolumes).To(BeEmpty())
 		})
 
-		It("does not overwrite a status that is no longer PROVISIONING", func() {
+		It("PROVISIONING ではなくなったステータスは、上書きしない", func() {
 			c.unrecordedVolumes["vol01"] = struct{}{}
 			vol := provisioning(nil, time.Now())
 			vol.Status.StatusCode = db.VOLUME_DELETING
@@ -491,7 +423,7 @@ var _ = Describe("volume controller status write failures", func() {
 	})
 
 	Describe("forgetMissingUnrecordedVolumes", func() {
-		It("drops volumes that no longer exist", func() {
+		It("存在しなくなったボリュームは、未記録の登録から外す", func() {
 			c.unrecordedVolumes["vol01"] = struct{}{}
 			c.unrecordedVolumes["gone"] = struct{}{}
 			c.forgetMissingUnrecordedVolumes([]api.Volume{{Metadata: api.Metadata{Id: "vol01"}}})

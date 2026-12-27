@@ -1,14 +1,15 @@
 package controller
 
 import (
-	"reflect"
-	"testing"
-
 	"github.com/takara9/marmot/api"
 	"github.com/takara9/marmot/pkg/db"
 	"github.com/takara9/marmot/pkg/util"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
 )
 
+// mgmtTestNetwork は、指定した ID・所有ノード・同期ロールを持つ mgmt ネットワークを返す。
 func mgmtTestNetwork(id, node, role string) api.VirtualNetwork {
 	labels := map[string]interface{}{}
 	db.SetNetworkSyncLabels(labels, role, "", node)
@@ -17,35 +18,36 @@ func mgmtTestNetwork(id, node, role string) api.VirtualNetwork {
 	return n
 }
 
-func TestManagementHeadToHandOver(t *testing.T) {
+var _ = Describe("managementHeadToHandOver", func() {
+	// クラスターのメンバーは node-b と node-c
 	statuses := []api.HostStatus{{NodeName: util.StringPtr("node-c")}, {NodeName: util.StringPtr("node-b")}}
 
-	t.Run("head のノードがクラスタに居なければ引き継ぎ対象", func(t *testing.T) {
+	It("head のノードがクラスタに居なければ引き継ぎ対象", func() {
 		vnets := []api.VirtualNetwork{
 			mgmtTestNetwork("f1", "node-b", "follower"),
 			mgmtTestNetwork("h1", "node-a", "head"),
 		}
 		id, members, ok := managementHeadToHandOver(vnets, statuses)
-		if !ok || id != "h1" || !reflect.DeepEqual(members, []string{"node-b", "node-c"}) {
-			t.Fatalf("got id=%q members=%v ok=%v", id, members, ok)
-		}
+		Expect(ok).To(BeTrue())
+		Expect(id).To(Equal("h1"))
+		Expect(members).To(Equal([]string{"node-b", "node-c"}))
 	})
 
-	t.Run("head のノードがメンバーなら対象外", func(t *testing.T) {
+	It("head のノードがメンバーなら対象外", func() {
 		vnets := []api.VirtualNetwork{mgmtTestNetwork("h1", "node-b", "head")}
-		if _, _, ok := managementHeadToHandOver(vnets, statuses); ok {
-			t.Fatal("must not hand over while the head node is a member")
-		}
+		_, _, ok := managementHeadToHandOver(vnets, statuses)
+		Expect(ok).To(BeFalse(), "head のノードがメンバーである間は引き継いではならない")
 	})
 
-	t.Run("mgmt 以外のネットワークと HostStatus が空の場合は対象外", func(t *testing.T) {
+	It("mgmt 以外のネットワークと HostStatus が空の場合は対象外", func() {
+		// mgmt 以外のネットワークは対象外
 		other := mgmtTestNetwork("h2", "node-a", "head")
 		other.Metadata.Name = "user-net"
-		if _, _, ok := managementHeadToHandOver([]api.VirtualNetwork{other}, statuses); ok {
-			t.Fatal("only mgmt must be handed over")
-		}
-		if _, _, ok := managementHeadToHandOver([]api.VirtualNetwork{mgmtTestNetwork("h1", "node-a", "head")}, nil); ok {
-			t.Fatal("must not hand over without cluster members")
-		}
+		_, _, ok := managementHeadToHandOver([]api.VirtualNetwork{other}, statuses)
+		Expect(ok).To(BeFalse(), "引き継ぎ対象は mgmt だけ")
+
+		// クラスターのメンバーがいなければ対象外
+		_, _, ok = managementHeadToHandOver([]api.VirtualNetwork{mgmtTestNetwork("h1", "node-a", "head")}, nil)
+		Expect(ok).To(BeFalse(), "クラスターのメンバーがいない場合は引き継いではならない")
 	})
-}
+})

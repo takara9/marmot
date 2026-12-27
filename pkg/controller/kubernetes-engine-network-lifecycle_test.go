@@ -1,303 +1,245 @@
 package controller
 
 import (
-	"testing"
-
 	"github.com/takara9/marmot/api"
 	"github.com/takara9/marmot/pkg/db"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
 )
 
-func newTestKubernetesEngine(t *testing.T, database *db.Database, name string) api.KubernetesEngine {
-	t.Helper()
-	ke, err := database.CreateKubernetesEngine(api.KubernetesEngine{
-		ApiVersion: "v1",
-		Kind:       "KubernetesEngine",
-		Metadata:   api.Metadata{Name: name},
+var _ = Describe("KubernetesEngine コントローラー ネットワーク・ライフサイクル", func() {
+	var (
+		database *db.Database
+		ctrl     *kubernetesEngineController
+	)
+
+	BeforeEach(func() {
+		database = newGatewayTestDatabase(GinkgoT())
+		ctrl = &kubernetesEngineController{db: database, node: "node-a"}
 	})
-	if err != nil {
-		t.Fatalf("CreateKubernetesEngine(%q) failed: %v", name, err)
-	}
-	return ke
-}
 
-// Pending: 専用ネットワークが1つだけ作成され、node割当・ラベルが正しく設定され、PROVISIONINGへ遷移することを確認する。
-func TestReconcileKubernetesEnginePendingCreatesAssignedNetworkAndTransitions(t *testing.T) {
-	database := newGatewayTestDatabase(t)
-	ctrl := &kubernetesEngineController{db: database, node: "node-a"}
-
-	ke := newTestKubernetesEngine(t, database, "demo")
-	id := api.KubernetesEngineID(ke)
-	networkName := kubernetesEngineNetworkName(ke)
-
-	ctrl.reconcileKubernetesEnginePending(ke)
-
-	network, err := database.GetVirtualNetworkByName(networkName)
-	if err != nil {
-		t.Fatalf("GetVirtualNetworkByName(%q) failed: %v", networkName, err)
-	}
-	if network.Metadata.NodeName == nil || *network.Metadata.NodeName != "node-a" {
-		t.Fatalf("network NodeName = %v, want node-a", network.Metadata.NodeName)
-	}
-	if network.Metadata.Labels == nil {
-		t.Fatalf("network labels are nil")
-	}
-	labels := *network.Metadata.Labels
-	if owner, _ := labels[db.KubernetesEngineNetworkLabelOwner].(string); owner != id {
-		t.Fatalf("owner label = %v, want %v", owner, id)
-	}
-	if managedBy, _ := labels[db.KubernetesEngineNetworkLabelManagedBy].(string); managedBy != db.KubernetesEngineNetworkLabelManagedByValue {
-		t.Fatalf("managedBy label = %v, want %v", managedBy, db.KubernetesEngineNetworkLabelManagedByValue)
-	}
-	if syncRole := db.GetNetworkSyncRole(labels); syncRole != "head" {
-		t.Fatalf("syncRole label = %v, want head", syncRole)
+	// createEngine は、テスト用の KubernetesEngine を作成する。
+	createEngine := func(name string) api.KubernetesEngine {
+		GinkgoHelper()
+		ke, err := database.CreateKubernetesEngine(api.KubernetesEngine{
+			ApiVersion: "v1",
+			Kind:       "KubernetesEngine",
+			Metadata:   api.Metadata{Name: name},
+		})
+		Expect(err).NotTo(HaveOccurred())
+		return ke
 	}
 
-	updated, err := database.GetKubernetesEngineById(id)
-	if err != nil {
-		t.Fatalf("GetKubernetesEngineById() failed: %v", err)
-	}
-	if updated.Status == nil || updated.Status.StatusCode != db.KUBERNETES_ENGINE_PROVISIONING {
-		t.Fatalf("status = %+v, want PROVISIONING", updated.Status)
-	}
-
-	// 再実行しても同じネットワークが1つのままであること(冪等性)を確認する。
-	ctrl.reconcileKubernetesEnginePending(ke)
-	networks, err := database.GetVirtualNetworks()
-	if err != nil {
-		t.Fatalf("GetVirtualNetworks() failed: %v", err)
-	}
-	count := 0
-	for _, n := range networks {
-		if n.Metadata.Name == networkName {
-			count++
-		}
-	}
-	if count != 1 {
-		t.Fatalf("network count for %q = %d, want 1", networkName, count)
-	}
-}
-
-// Pending: 同名ネットワークが別所有者に使われている場合はネットワークを作成せず、PENDINGのまま留まる(次tickで再試行)ことを確認する。
-func TestReconcileKubernetesEnginePendingRetriesOnNameCollision(t *testing.T) {
-	database := newGatewayTestDatabase(t)
-	ctrl := &kubernetesEngineController{db: database, node: "node-a"}
-
-	ke := newTestKubernetesEngine(t, database, "collide")
-	id := api.KubernetesEngineID(ke)
-	networkName := kubernetesEngineNetworkName(ke)
-
-	// 所有者ラベルの無い同名ネットワークを事前に作成しておく(名前の衝突を再現)。
-	if _, err := database.CreateVirtualNetwork(api.VirtualNetwork{
-		ApiVersion: "v1",
-		Kind:       "VirtualNetwork",
-		Metadata:   api.Metadata{Name: networkName},
-	}); err != nil {
-		t.Fatalf("CreateVirtualNetwork(%q) failed: %v", networkName, err)
+	getEngine := func(id string) api.KubernetesEngine {
+		GinkgoHelper()
+		ke, err := database.GetKubernetesEngineById(id)
+		Expect(err).NotTo(HaveOccurred())
+		return ke
 	}
 
-	ctrl.reconcileKubernetesEnginePending(ke)
-
-	updated, err := database.GetKubernetesEngineById(id)
-	if err != nil {
-		t.Fatalf("GetKubernetesEngineById() failed: %v", err)
-	}
-	if updated.Status == nil || updated.Status.StatusCode != db.KUBERNETES_ENGINE_PENDING {
-		t.Fatalf("status = %+v, want to remain PENDING after name collision", updated.Status)
-	}
-}
-
-// Deleting: 削除タイムスタンプは1度だけ設定され(再実行してもリセットされない)、ネットワークが
-// 存在する間はクラスタ本体は削除されず、ネットワークがErrNotFoundになって初めて実削除されることを確認する。
-func TestReconcileKubernetesEngineDeletingWaitsForNetworkRemoval(t *testing.T) {
-	database := newGatewayTestDatabase(t)
-	ctrl := &kubernetesEngineController{db: database, node: "node-a"}
-
-	ke := newTestKubernetesEngine(t, database, "teardown")
-	id := api.KubernetesEngineID(ke)
-	networkName := kubernetesEngineNetworkName(ke)
-
-	ctrl.reconcileKubernetesEnginePending(ke)
-	ke, err := database.GetKubernetesEngineById(id)
-	if err != nil {
-		t.Fatalf("GetKubernetesEngineById() failed: %v", err)
+	getNetworkByName := func(name string) api.VirtualNetwork {
+		GinkgoHelper()
+		network, err := database.GetVirtualNetworkByName(name)
+		Expect(err).NotTo(HaveOccurred(), "GetVirtualNetworkByName(%q)", name)
+		return network
 	}
 
-	ctrl.reconcileKubernetesEngineDeleting(ke)
+	Context("Pending", func() {
+		// 専用ネットワークが1つだけ作成され、node 割当・ラベルが正しく設定され、PROVISIONING へ遷移することを確認する。
+		It("専用ネットワークを1つだけ作成して node とラベルを設定し、PROVISIONING に遷移する", func() {
+			ke := createEngine("demo")
+			id := api.KubernetesEngineID(ke)
+			networkName := kubernetesEngineNetworkName(ke)
 
-	network, err := database.GetVirtualNetworkByName(networkName)
-	if err != nil {
-		t.Fatalf("GetVirtualNetworkByName(%q) failed: %v", networkName, err)
-	}
-	if network.Status == nil || network.Status.DeletionTimeStamp == nil {
-		t.Fatalf("network DeletionTimeStamp not set after first Deleting reconcile")
-	}
-	firstTimestamp := *network.Status.DeletionTimeStamp
+			ctrl.reconcileKubernetesEnginePending(ke)
 
-	if _, err := database.GetKubernetesEngineById(id); err != nil {
-		t.Fatalf("kubernetes engine was deleted while network still exists: %v", err)
-	}
+			network := getNetworkByName(networkName)
+			Expect(network.Metadata.NodeName).NotTo(BeNil())
+			Expect(*network.Metadata.NodeName).To(Equal("node-a"))
+			Expect(network.Metadata.Labels).NotTo(BeNil(), "ネットワークのラベルが nil")
+			labels := *network.Metadata.Labels
+			owner, _ := labels[db.KubernetesEngineNetworkLabelOwner].(string)
+			Expect(owner).To(Equal(id), "所有者ラベル")
+			managedBy, _ := labels[db.KubernetesEngineNetworkLabelManagedBy].(string)
+			Expect(managedBy).To(Equal(db.KubernetesEngineNetworkLabelManagedByValue), "managedBy ラベル")
+			Expect(db.GetNetworkSyncRole(labels)).To(Equal("head"), "syncRole ラベル")
 
-	// 2回目のreconcileでタイムスタンプがリセットされない(冪等)ことを確認する。
-	ctrl.reconcileKubernetesEngineDeleting(ke)
-	network, err = database.GetVirtualNetworkByName(networkName)
-	if err != nil {
-		t.Fatalf("GetVirtualNetworkByName(%q) failed after 2nd reconcile: %v", networkName, err)
-	}
-	if network.Status == nil || network.Status.DeletionTimeStamp == nil || !network.Status.DeletionTimeStamp.Equal(firstTimestamp) {
-		t.Fatalf("DeletionTimeStamp was reset: got %v, want %v", network.Status.DeletionTimeStamp, firstTimestamp)
-	}
+			updated := getEngine(id)
+			Expect(updated.Status).NotTo(BeNil())
+			Expect(updated.Status.StatusCode).To(Equal(db.KUBERNETES_ENGINE_PROVISIONING))
 
-	// ネットワークコントローラーによる実削除完了を模擬する。
-	if err := database.DeleteVirtualNetworkById(api.VirtualNetworkID(network)); err != nil {
-		t.Fatalf("DeleteVirtualNetworkById() failed: %v", err)
-	}
+			// 再実行しても同じネットワークが1つのままであること（冪等性）を確認する。
+			ctrl.reconcileKubernetesEnginePending(ke)
+			networks, err := database.GetVirtualNetworks()
+			Expect(err).NotTo(HaveOccurred())
+			count := 0
+			for _, n := range networks {
+				if n.Metadata.Name == networkName {
+					count++
+				}
+			}
+			Expect(count).To(Equal(1), "ネットワーク %q の数", networkName)
+		})
 
-	ctrl.reconcileKubernetesEngineDeleting(ke)
+		// 同名ネットワークが別所有者に使われている場合はネットワークを作成せず、
+		// PENDING のまま留まる（次の周期で再試行）ことを確認する。
+		It("同名のネットワークが別の所有者に使われていれば、PENDING のまま留まる", func() {
+			ke := createEngine("collide")
+			id := api.KubernetesEngineID(ke)
+			networkName := kubernetesEngineNetworkName(ke)
 
-	if _, err := database.GetKubernetesEngineById(id); err != db.ErrNotFound {
-		t.Fatalf("GetKubernetesEngineById() after network removal = %v, want ErrNotFound", err)
-	}
-}
+			// 所有者ラベルの無い同名ネットワークを事前に作成しておく（名前の衝突を再現）。
+			_, err := database.CreateVirtualNetwork(api.VirtualNetwork{
+				ApiVersion: "v1",
+				Kind:       "VirtualNetwork",
+				Metadata:   api.Metadata{Name: networkName},
+			})
+			Expect(err).NotTo(HaveOccurred())
 
-// Deleting: フォロワーエントリはヘッドの所有者ラベルを引き継ぐため、ヘッド削除後もフォロワーが
-// 残っている間はクラスタ本体が削除されず、フォロワーも削除されて初めて実削除されることを確認する。
-func TestReconcileKubernetesEngineDeletingWaitsForFollowerNetworkRemoval(t *testing.T) {
-	database := newGatewayTestDatabase(t)
-	ctrl := &kubernetesEngineController{db: database, node: "node-a"}
+			ctrl.reconcileKubernetesEnginePending(ke)
 
-	ke := newTestKubernetesEngine(t, database, "teardown-follower")
-	id := api.KubernetesEngineID(ke)
-	networkName := kubernetesEngineNetworkName(ke)
-
-	ctrl.reconcileKubernetesEnginePending(ke)
-	ke, err := database.GetKubernetesEngineById(id)
-	if err != nil {
-		t.Fatalf("GetKubernetesEngineById() failed: %v", err)
-	}
-
-	head, err := database.GetVirtualNetworkByName(networkName)
-	if err != nil {
-		t.Fatalf("GetVirtualNetworkByName(%q) failed: %v", networkName, err)
-	}
-	headID := api.VirtualNetworkID(head)
-
-	followerID, err := database.MakeFollowerVirtualNetworkEntry(head, "node-b", headID)
-	if err != nil {
-		t.Fatalf("MakeFollowerVirtualNetworkEntry() failed: %v", err)
-	}
-
-	follower, err := database.GetVirtualNetworkById(followerID)
-	if err != nil {
-		t.Fatalf("GetVirtualNetworkById(%q) failed: %v", followerID, err)
-	}
-	if follower.Metadata.Labels == nil {
-		t.Fatalf("follower labels are nil")
-	}
-	followerLabels := *follower.Metadata.Labels
-	if owner, _ := followerLabels[db.KubernetesEngineNetworkLabelOwner].(string); owner != id {
-		t.Fatalf("follower owner label = %v, want %v", owner, id)
-	}
-	if managedBy, _ := followerLabels[db.KubernetesEngineNetworkLabelManagedBy].(string); managedBy != db.KubernetesEngineNetworkLabelManagedByValue {
-		t.Fatalf("follower managedBy label = %v, want %v", managedBy, db.KubernetesEngineNetworkLabelManagedByValue)
-	}
-
-	// ヘッドネットワークを先に削除し、フォロワーのみが残っている状態を再現する。
-	if err := database.DeleteVirtualNetworkById(headID); err != nil {
-		t.Fatalf("DeleteVirtualNetworkById(head) failed: %v", err)
-	}
-
-	ctrl.reconcileKubernetesEngineDeleting(ke)
-
-	if _, err := database.GetKubernetesEngineById(id); err != nil {
-		t.Fatalf("kubernetes engine was deleted while follower network still exists: %v", err)
-	}
-
-	follower, err = database.GetVirtualNetworkById(followerID)
-	if err != nil {
-		t.Fatalf("GetVirtualNetworkById(%q) failed: %v", followerID, err)
-	}
-	if follower.Status == nil || follower.Status.DeletionTimeStamp == nil {
-		t.Fatalf("follower DeletionTimeStamp not set after Deleting reconcile")
-	}
-
-	// フォロワーの実削除完了を模擬する。
-	if err := database.DeleteVirtualNetworkById(followerID); err != nil {
-		t.Fatalf("DeleteVirtualNetworkById(follower) failed: %v", err)
-	}
-
-	ctrl.reconcileKubernetesEngineDeleting(ke)
-
-	if _, err := database.GetKubernetesEngineById(id); err != db.ErrNotFound {
-		t.Fatalf("GetKubernetesEngineById() after follower removal = %v, want ErrNotFound", err)
-	}
-}
-
-// Deleting: このクラスタが所有するノード用仮想サーバーは、ネットワーク/コントロールプレーンの解体より
-// 先に削除要求され、サーバーが消えるまでクラスタ本体は削除されないことを確認する。
-func TestReconcileKubernetesEngineDeletingWaitsForNodeServerRemoval(t *testing.T) {
-	database := newGatewayTestDatabase(t)
-	ctrl := &kubernetesEngineController{db: database, node: "node-a"}
-
-	ke := newTestKubernetesEngine(t, database, "teardown-node")
-	id := api.KubernetesEngineID(ke)
-
-	nodeLabels := map[string]interface{}{
-		kubernetesEngineNodeLabelOwner: id,
-		kubernetesEngineNodeLabelRole:  kubernetesEngineNodeRoleValue,
-	}
-	server, err := database.MakeServerEntry(api.Server{
-		Metadata: api.Metadata{Name: "mke-teardown-node-node-1", Labels: &nodeLabels},
+			updated := getEngine(id)
+			Expect(updated.Status).NotTo(BeNil())
+			Expect(updated.Status.StatusCode).To(Equal(db.KUBERNETES_ENGINE_PENDING), "名前の衝突後は PENDING のまま")
+		})
 	})
-	if err != nil {
-		t.Fatalf("MakeServerEntry() failed: %v", err)
-	}
-	serverID := api.ServerID(server)
 
-	if err := database.UpdateKubernetesEngineStatusWithMessage(id, db.KUBERNETES_ENGINE_DELETING, ""); err != nil {
-		t.Fatalf("failed to set DELETING: %v", err)
-	}
-	ke, err = database.GetKubernetesEngineById(id)
-	if err != nil {
-		t.Fatalf("GetKubernetesEngineById() failed: %v", err)
-	}
+	Context("Deleting", func() {
+		// 削除タイムスタンプは1度だけ設定され（再実行してもリセットされない）、ネットワークが
+		// 存在する間はクラスター本体は削除されず、ネットワークが ErrNotFound になって初めて実削除されることを確認する。
+		It("ネットワークが消えるまでクラスターを削除せず、削除タイムスタンプも再設定しない", func() {
+			ke := createEngine("teardown")
+			id := api.KubernetesEngineID(ke)
+			networkName := kubernetesEngineNetworkName(ke)
 
-	ctrl.reconcileKubernetesEngineDeleting(ke)
+			ctrl.reconcileKubernetesEnginePending(ke)
+			// Deleting の reconcile は DELETING 状態のクラスターだけを処理するため、削除状態にしておく
+			Expect(database.UpdateKubernetesEngineStatusWithMessage(id, db.KUBERNETES_ENGINE_DELETING, "")).To(Succeed())
+			ke = getEngine(id)
 
-	updatedServer, err := database.GetServerById(serverID)
-	if err != nil {
-		t.Fatalf("GetServerById() failed: %v", err)
-	}
-	if updatedServer.Status == nil || updatedServer.Status.DeletionTimeStamp == nil {
-		t.Fatalf("node server DeletionTimeStamp not set after first Deleting reconcile")
-	}
+			ctrl.reconcileKubernetesEngineDeleting(ke)
 
-	if _, err := database.GetKubernetesEngineById(id); err != nil {
-		t.Fatalf("kubernetes engine was deleted while node server still exists: %v", err)
-	}
+			network := getNetworkByName(networkName)
+			Expect(network.Status).NotTo(BeNil())
+			Expect(network.Status.DeletionTimeStamp).NotTo(BeNil(), "1回目の Deleting 後にネットワークの DeletionTimeStamp が設定されていない")
+			firstTimestamp := *network.Status.DeletionTimeStamp
 
-	// 2回目のreconcileでもタイムスタンプがリセットされず(冪等)、クラスタ本体も削除されないことを確認する。
-	ctrl.reconcileKubernetesEngineDeleting(ke)
-	updatedServer, err = database.GetServerById(serverID)
-	if err != nil {
-		t.Fatalf("GetServerById() failed after 2nd reconcile: %v", err)
-	}
-	if updatedServer.Status == nil || updatedServer.Status.DeletionTimeStamp == nil {
-		t.Fatalf("node server DeletionTimeStamp was lost after 2nd reconcile")
-	}
-	if _, err := database.GetKubernetesEngineById(id); err != nil {
-		t.Fatalf("kubernetes engine was deleted while node server still exists (2nd reconcile): %v", err)
-	}
+			_, err := database.GetKubernetesEngineById(id)
+			Expect(err).NotTo(HaveOccurred(), "ネットワークが残っている間にクラスターが削除された")
 
-	// ノードコントローラーによる仮想サーバーの実削除完了を模擬する。
-	if err := database.DeleteServerById(serverID); err != nil {
-		t.Fatalf("DeleteServerById() failed: %v", err)
-	}
+			// 2回目の reconcile でタイムスタンプがリセットされない（冪等）ことを確認する。
+			ctrl.reconcileKubernetesEngineDeleting(ke)
+			network = getNetworkByName(networkName)
+			Expect(network.Status).NotTo(BeNil())
+			Expect(network.Status.DeletionTimeStamp).NotTo(BeNil())
+			Expect(network.Status.DeletionTimeStamp.Equal(firstTimestamp)).To(BeTrue(), "DeletionTimeStamp がリセットされた")
 
-	ctrl.reconcileKubernetesEngineDeleting(ke)
+			// ネットワークコントローラーによる実削除完了を模擬する。
+			Expect(database.DeleteVirtualNetworkById(api.VirtualNetworkID(network))).To(Succeed())
 
-	// このテストではネットワークを一度も作成していないため、ノードサーバー削除完了後は
-	// ネットワーク待ちに入らずクラスタ本体が直ちに削除される。
-	if _, err := database.GetKubernetesEngineById(id); err != db.ErrNotFound {
-		t.Fatalf("GetKubernetesEngineById() after node server removal = %v, want ErrNotFound", err)
-	}
-}
+			ctrl.reconcileKubernetesEngineDeleting(ke)
+
+			_, err = database.GetKubernetesEngineById(id)
+			Expect(err).To(Equal(db.ErrNotFound), "ネットワーク削除後はクラスターも削除される")
+		})
+
+		// フォロワーエントリはヘッドの所有者ラベルを引き継ぐため、ヘッド削除後もフォロワーが
+		// 残っている間はクラスター本体が削除されず、フォロワーも削除されて初めて実削除されることを確認する。
+		It("ヘッドが消えてもフォロワーのネットワークが残っている間は、クラスターを削除しない", func() {
+			ke := createEngine("teardown-follower")
+			id := api.KubernetesEngineID(ke)
+			networkName := kubernetesEngineNetworkName(ke)
+
+			ctrl.reconcileKubernetesEnginePending(ke)
+			// Deleting の reconcile は DELETING 状態のクラスターだけを処理するため、削除状態にしておく
+			Expect(database.UpdateKubernetesEngineStatusWithMessage(id, db.KUBERNETES_ENGINE_DELETING, "")).To(Succeed())
+			ke = getEngine(id)
+
+			head := getNetworkByName(networkName)
+			headID := api.VirtualNetworkID(head)
+
+			followerID, err := database.MakeFollowerVirtualNetworkEntry(head, "node-b", headID)
+			Expect(err).NotTo(HaveOccurred())
+
+			follower, err := database.GetVirtualNetworkById(followerID)
+			Expect(err).NotTo(HaveOccurred(), "GetVirtualNetworkById(%q)", followerID)
+			Expect(follower.Metadata.Labels).NotTo(BeNil(), "フォロワーのラベルが nil")
+			followerLabels := *follower.Metadata.Labels
+			owner, _ := followerLabels[db.KubernetesEngineNetworkLabelOwner].(string)
+			Expect(owner).To(Equal(id), "フォロワーの所有者ラベル")
+			managedBy, _ := followerLabels[db.KubernetesEngineNetworkLabelManagedBy].(string)
+			Expect(managedBy).To(Equal(db.KubernetesEngineNetworkLabelManagedByValue), "フォロワーの managedBy ラベル")
+
+			// ヘッドネットワークを先に削除し、フォロワーのみが残っている状態を再現する。
+			Expect(database.DeleteVirtualNetworkById(headID)).To(Succeed())
+
+			ctrl.reconcileKubernetesEngineDeleting(ke)
+
+			_, err = database.GetKubernetesEngineById(id)
+			Expect(err).NotTo(HaveOccurred(), "フォロワーのネットワークが残っている間にクラスターが削除された")
+
+			follower, err = database.GetVirtualNetworkById(followerID)
+			Expect(err).NotTo(HaveOccurred(), "GetVirtualNetworkById(%q)", followerID)
+			Expect(follower.Status).NotTo(BeNil())
+			Expect(follower.Status.DeletionTimeStamp).NotTo(BeNil(), "Deleting 後にフォロワーの DeletionTimeStamp が設定されていない")
+
+			// フォロワーの実削除完了を模擬する。
+			Expect(database.DeleteVirtualNetworkById(followerID)).To(Succeed())
+
+			ctrl.reconcileKubernetesEngineDeleting(ke)
+
+			_, err = database.GetKubernetesEngineById(id)
+			Expect(err).To(Equal(db.ErrNotFound), "フォロワー削除後はクラスターも削除される")
+		})
+
+		// このクラスターが所有するノード用仮想サーバーは、ネットワーク / コントロールプレーンの解体より
+		// 先に削除要求され、サーバーが消えるまでクラスター本体は削除されないことを確認する。
+		It("ノード用のサーバーを先に削除要求し、サーバーが消えるまでクラスターを削除しない", func() {
+			ke := createEngine("teardown-node")
+			id := api.KubernetesEngineID(ke)
+
+			nodeLabels := map[string]interface{}{
+				kubernetesEngineNodeLabelOwner: id,
+				kubernetesEngineNodeLabelRole:  kubernetesEngineNodeRoleValue,
+			}
+			server, err := database.MakeServerEntry(api.Server{
+				Metadata: api.Metadata{Name: "mke-teardown-node-node-1", Labels: &nodeLabels},
+			})
+			Expect(err).NotTo(HaveOccurred())
+			serverID := api.ServerID(server)
+
+			Expect(database.UpdateKubernetesEngineStatusWithMessage(id, db.KUBERNETES_ENGINE_DELETING, "")).To(Succeed())
+			ke = getEngine(id)
+
+			ctrl.reconcileKubernetesEngineDeleting(ke)
+
+			updatedServer, err := database.GetServerById(serverID)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(updatedServer.Status).NotTo(BeNil())
+			Expect(updatedServer.Status.DeletionTimeStamp).NotTo(BeNil(), "1回目の Deleting 後にノードサーバーの DeletionTimeStamp が設定されていない")
+
+			_, err = database.GetKubernetesEngineById(id)
+			Expect(err).NotTo(HaveOccurred(), "ノードサーバーが残っている間にクラスターが削除された")
+
+			// 2回目の reconcile でもタイムスタンプがリセットされず（冪等）、クラスター本体も削除されないことを確認する。
+			ctrl.reconcileKubernetesEngineDeleting(ke)
+			updatedServer, err = database.GetServerById(serverID)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(updatedServer.Status).NotTo(BeNil())
+			Expect(updatedServer.Status.DeletionTimeStamp).NotTo(BeNil(), "2回目の reconcile 後にノードサーバーの DeletionTimeStamp が失われた")
+			_, err = database.GetKubernetesEngineById(id)
+			Expect(err).NotTo(HaveOccurred(), "ノードサーバーが残っている間にクラスターが削除された（2回目の reconcile）")
+
+			// ノードコントローラーによる仮想サーバーの実削除完了を模擬する。
+			Expect(database.DeleteServerById(serverID)).To(Succeed())
+
+			ctrl.reconcileKubernetesEngineDeleting(ke)
+
+			// このテストではネットワークを一度も作成していないため、ノードサーバー削除完了後は
+			// ネットワーク待ちに入らずクラスター本体が直ちに削除される。
+			_, err = database.GetKubernetesEngineById(id)
+			Expect(err).To(Equal(db.ErrNotFound), "ノードサーバー削除後はクラスターも削除される")
+		})
+	})
+})

@@ -6,17 +6,18 @@ import (
 )
 
 var _ = Describe("kubernetesEngineCloudControllerManagerRBACManifests", func() {
-	It("returns manifests supported by applyKubernetesEngineManifestObject", func() {
+	It("applyKubernetesEngineManifestObject が対応しているマニフェストだけを返す", func() {
 		docs := kubernetesEngineCloudControllerManagerRBACManifests()
 		Expect(docs).To(HaveLen(2))
 		for _, doc := range docs {
+			// 存在しないネームスペースへの適用は失敗するが、マニフェスト自体の不備によるエラーではないこと
 			err := applyKubernetesEngineManifestObject("nonexistent-ns", "/ca", "/cert", "/key", "https://127.0.0.1:6443", []byte(doc))
 			Expect(err).NotTo(MatchError(ContainSubstring("unsupported manifest resource")))
 			Expect(err).NotTo(MatchError(ContainSubstring("missing metadata.name")))
 		}
 	})
 
-	It("grants nodes/services access required by cmd/mke-node-controller's reconcile loop", func() {
+	It("cmd/mke-node-controller の reconcile ループが必要とする nodes/services へのアクセス権を付与する", func() {
 		clusterRole := kubernetesEngineCloudControllerManagerClusterRoleYAML()
 		Expect(clusterRole).To(ContainSubstring("name: system:cloud-controller-manager"))
 		Expect(clusterRole).To(ContainSubstring(`resources: ["nodes"]`))
@@ -25,7 +26,7 @@ var _ = Describe("kubernetesEngineCloudControllerManagerRBACManifests", func() {
 		Expect(clusterRole).To(ContainSubstring(`resources: ["services/status"]`))
 	})
 
-	It("binds the ClusterRole to the cloud-controller-manager client certificate identity", func() {
+	It("ClusterRole を cloud-controller-manager のクライアント証明書のユーザーに紐づける", func() {
 		binding := kubernetesEngineCloudControllerManagerClusterRoleBindingYAML()
 		Expect(binding).To(ContainSubstring("name: system:cloud-controller-manager"))
 		Expect(binding).To(ContainSubstring("kind: User"))

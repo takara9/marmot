@@ -20,11 +20,12 @@ import (
 )
 
 var _ = Describe("retryOrphanedFollowerSync", func() {
-	It("returns a CREATING follower to WAITING only when no sync is running", func() {
+	It("同期が実行中でないときだけ、CREATING のフォロワーを WAITING に戻す", func() {
 		binary, err := exec.LookPath("etcd")
 		if err != nil {
-			Skip("etcd binary not available")
+			Skip("etcd バイナリが見つからないためスキップ")
 		}
+		// 空きポートを取得して、テスト用の etcd の URL を作る
 		listener := func() string {
 			l, err := net.Listen("tcp", "127.0.0.1:0")
 			Expect(err).NotTo(HaveOccurred())
@@ -73,15 +74,18 @@ var _ = Describe("retryOrphanedFollowerSync", func() {
 
 		c := &imageController{marmot: &marmotd.Marmot{NodeName: "node-3", Db: database}}
 
+		// 同期中のフォロワーは CREATING のまま
 		running := putImage("running", "follower")
 		c.syncingFollowers.Store("running", struct{}{})
 		Expect(c.retryOrphanedFollowerSync(running)).To(Succeed())
 		Expect(statusOf("running")).To(Equal(db.IMAGE_CREATING))
 
+		// フォロワーではないイメージ（ヘッド）は対象外
 		head := putImage("head", "")
 		Expect(c.retryOrphanedFollowerSync(head)).To(Succeed())
 		Expect(statusOf("head")).To(Equal(db.IMAGE_CREATING))
 
+		// 同期が実行されていない孤立したフォロワーは WAITING に戻す
 		orphan := putImage("orphan", "follower")
 		Expect(c.retryOrphanedFollowerSync(orphan)).To(Succeed())
 		Expect(statusOf("orphan")).To(Equal(db.IMAGE_WAITING))
@@ -89,7 +93,7 @@ var _ = Describe("retryOrphanedFollowerSync", func() {
 })
 
 var _ = Describe("downloadImageFromHeadWithContext", func() {
-	It("tries HTTPS first regardless of the follower's own TLS configuration", func() {
+	It("フォロワー自身の TLS 設定にかかわらず、HTTPS を先に試す", func() {
 		orig := marmotd.CurrentConfig()
 		runtimeConfig := &marmotd.MarmotdConfig{}
 		runtimeConfig.APIListenAddr = "0.0.0.0:9443"
@@ -99,7 +103,7 @@ var _ = Describe("downloadImageFromHeadWithContext", func() {
 		Expect(buildHeadImageDownloadURL("10.0.0.2", "image-123")).To(Equal("https://10.0.0.2:9443/api/v1/image/image-123/qcow2"))
 	})
 
-	It("does not fall back to HTTP when the head node is not explicitly allowed", func() {
+	It("ヘッドノードが明示的に許可されていなければ、HTTP にフォールバックしない", func() {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusOK)
 		}))
@@ -112,7 +116,7 @@ var _ = Describe("downloadImageFromHeadWithContext", func() {
 		Expect(os.IsNotExist(err)).To(BeTrue())
 	})
 
-	It("falls back to HTTP when the head node only serves HTTP and is explicitly allowed", func() {
+	It("ヘッドノードが HTTP のみで、明示的に許可されていれば、HTTP にフォールバックする", func() {
 		orig := marmotd.CurrentConfig()
 		runtimeConfig := &marmotd.MarmotdConfig{}
 		runtimeConfig.ImageSyncHTTPAllowedHeads = []string{"127.0.0.1"}
@@ -134,7 +138,7 @@ var _ = Describe("downloadImageFromHeadWithContext", func() {
 		Expect(string(data)).To(Equal("qcow2-bytes"))
 	})
 
-	It("downloads from a head node that uses a self-signed certificate", func() {
+	It("自己署名証明書を使うヘッドノードからもダウンロードできる", func() {
 		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte("qcow2-bytes"))
@@ -149,7 +153,7 @@ var _ = Describe("downloadImageFromHeadWithContext", func() {
 		Expect(string(data)).To(Equal("qcow2-bytes"))
 	})
 
-	It("sends the auth token as a Bearer header", func() {
+	It("認証トークンを Bearer ヘッダーで送信する", func() {
 		var gotAuthz string
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			gotAuthz = r.Header.Get("Authorization")
@@ -168,7 +172,7 @@ var _ = Describe("downloadImageFromHeadWithContext", func() {
 		Expect(string(data)).To(Equal("qcow2-bytes"))
 	})
 
-	It("returns an error when the head node rejects the request as unauthorized", func() {
+	It("ヘッドノードが認証エラー（401）で拒否したときは、エラーを返す", func() {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusUnauthorized)
 		}))
