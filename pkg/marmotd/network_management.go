@@ -1,6 +1,7 @@
 package marmotd
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/netip"
@@ -119,6 +120,53 @@ func (m *Marmot) EnsureManagementNetwork() error {
 	}
 
 	slog.Debug("management network created", "name", ManagementNetworkName, "cidr", CurrentConfig().ManagementCIDR())
+	return nil
+}
+
+// ApplyManagementNetworkCIDR は、management_network_cidr が変更されていた場合に mgmt の IP ネットワークを
+// 作り直す。起動時にだけ呼ぶ。作り直すのは mgmt の head ノードで、ゲストに IP を割り当てていない場合に限る。
+func (m *Marmot) ApplyManagementNetworkCIDR() error {
+	vnet, err := m.Db.GetVirtualNetworkByName(ManagementNetworkName)
+	if errors.Is(err, db.ErrNotFound) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+
+	cidr := CurrentConfig().ManagementCIDR()
+	if vnet.Spec.IpNetworkId == nil || vnet.Spec.IPNetworkAddress == nil || strings.TrimSpace(*vnet.Spec.IPNetworkAddress) == cidr {
+		return nil
+	}
+	// 設定が古いノードの再起動で CIDR が戻らないように、head ノードの設定だけを反映する
+	if vnet.Metadata.NodeName != nil && *vnet.Metadata.NodeName != m.NodeName {
+		return nil
+	}
+
+	vnetID := api.VirtualNetworkID(vnet)
+	oldCIDR := *vnet.Spec.IPNetworkAddress
+	allocated, err := m.Db.GetAllocatedIPs(vnetID, *vnet.Spec.IpNetworkId)
+	switch {
+	case errors.Is(err, db.ErrNotFound):
+		// 前回の作り直しが、古い IP ネットワークの削除後に中断した
+	case err != nil:
+		return err
+	case len(allocated) > 0:
+		return fmt.Errorf("cannot change the management network CIDR from %s to %s: %d addresses are allocated to guests; restore management_network_cidr", oldCIDR, cidr, len(allocated))
+	default:
+		if err := m.Db.DeleteIpNetworkById(vnetID, *vnet.Spec.IpNetworkId); err != nil {
+			return err
+		}
+	}
+
+	ipNetID, err := m.Db.CreateIpNetwork(vnetID, &api.IPNetwork{AddressMaskLen: util.StringPtr(cidr)})
+	if err != nil && (ipNetID == "" || !strings.Contains(err.Error(), db.ErrAlreadyExists)) {
+		return fmt.Errorf("failed to create the management network %s: %w", cidr, err)
+	}
+	patch := api.VirtualNetwork{Spec: api.VirtualNetworkSpec{IPNetworkAddress: util.StringPtr(cidr), IpNetworkId: util.StringPtr(ipNetID)}}
+	if err := m.Db.UpdateVirtualNetworkById(vnetID, patch); err != nil {
+		return err
+	}
+	slog.Info("management network CIDR changed", "from", oldCIDR, "to", cidr)
 	return nil
 }
 

@@ -233,7 +233,8 @@ type ClusterConfig struct {
 	CephPoolByClass map[string]string `json:"ceph_pool_by_class"`
 
 	// マネジメント専用ネットワーク(mgmt)の IPv4 ネットワーク。省略時は 10.245.0.0/16。
-	// Marmot の VM 上にクラスタを作る場合は、外側と重ならない値にする。mgmt の作成後は変更できない。
+	// Marmot の VM 上にクラスタを作る場合は、外側と重ならない値にする。
+	// 変更は起動時に反映し、ゲストが mgmt に接続していると起動に失敗する。
 	// 例: "10.246.0.0/16"
 	ManagementNetworkCIDR string `json:"management_network_cidr"`
 

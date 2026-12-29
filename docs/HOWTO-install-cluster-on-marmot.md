@@ -119,7 +119,10 @@ root@marmot1:/tmp# systemctl status etcd
 あわせて、`management_network_acl_allow` の `10.245.0.1/32` を `10.246.0.1/32` に変更します。`host-bridge-default` の nameserver に `10.245.0.1` を指定している場合は、それも変更します。
 共有設定を使うクラスタでは、`maadm cluster config push` で反映します。
 
-この値は、mgmt ネットワークを作る前に指定します。作成後に変更すると、marmotd は起動に失敗します。
+この値は、mgmt ネットワークを作る前でも後でも指定できます。作成後に変更した場合は、marmotd の起動時に、mgmt の IP ネットワークを作り直します。条件は次のとおりです。
+
+- ゲストが mgmt に接続していないこと。接続している場合、marmotd は起動に失敗します。値を元に戻して起動し、ゲストを削除してから、変更してください。
+- 作り直すのは、mgmt の head ノード（`mactl network list` の NODE-NAME）だけです。クラスタでは、head ノードから先に再起動してください。
 
 ## marmot のクラスタ設定
 
