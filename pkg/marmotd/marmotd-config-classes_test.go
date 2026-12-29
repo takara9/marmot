@@ -57,6 +57,7 @@ var (
 		"ceph_crush_rule_by_class",
 		"ceph_pool_by_class",
 		"management_network_acl_allow",
+		"management_network_cidr",
 		"apt_cacher_ng_enabled",
 	}
 )

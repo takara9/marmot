@@ -52,7 +52,10 @@ type lokiStream struct {
 }
 
 func SetupDefaultLogger(cfg *MarmotdConfig) (func(context.Context) error, error) {
-	opts := &slog.HandlerOptions{AddSource: true}
+	opts := &slog.HandlerOptions{
+		AddSource: true,
+		Level:     slog.LevelDebug,
+	}
 	base := slog.NewJSONHandler(os.Stderr, opts)
 
 	if cfg == nil || strings.TrimSpace(cfg.LokiPushURL) == "" {
@@ -248,6 +251,10 @@ func attrValueToAny(v slog.Value) interface{} {
 	case slog.KindLogValuer:
 		return attrValueToAny(v.Resolve())
 	case slog.KindAny:
+		// error は json.Marshal するとメッセージが失われるため文字列にする
+		if err, ok := v.Any().(error); ok {
+			return fmt.Sprint(err)
+		}
 		return v.Any()
 	default:
 		return v.String()

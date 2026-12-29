@@ -250,7 +250,7 @@ func (m *Marmot) DeployVirtualNetwork(vnet api.VirtualNetwork) error {
 
 	// mgmt は固定CIDRのみ許可する。自動採番すると別CIDRの mgmt が生じるため拒否する(issue #696)。
 	if vnet.Spec.IPNetworkAddress == nil && isImportExcludedNetworkName(vnet.Metadata.Name) {
-		err := fmt.Errorf("network %q requires ipNetworkAddress %s; automatic CIDR allocation is not allowed", ManagementNetworkName, ManagementNetworkCIDR)
+		err := fmt.Errorf("network %q requires ipNetworkAddress %s; automatic CIDR allocation is not allowed", ManagementNetworkName, CurrentConfig().ManagementCIDR())
 		slog.Error("DeployVirtualNetwork() rejected", "vnetId", vnetID, "err", err)
 		return err
 	}

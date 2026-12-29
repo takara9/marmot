@@ -3,6 +3,7 @@ package marmotd
 import (
 	"encoding/json"
 	"fmt"
+	"net/netip"
 	"os"
 	"strconv"
 	"strings"
@@ -231,6 +232,11 @@ type ClusterConfig struct {
 	// 旧 map 形式はサポートしない。
 	CephPoolByClass map[string]string `json:"ceph_pool_by_class"`
 
+	// マネジメント専用ネットワーク(mgmt)の IPv4 ネットワーク。省略時は 10.245.0.0/16。
+	// Marmot の VM 上にクラスタを作る場合は、外側と重ならない値にする。mgmt の作成後は変更できない。
+	// 例: "10.246.0.0/16"
+	ManagementNetworkCIDR string `json:"management_network_cidr"`
+
 	// マネジメント専用ネットワーク(mgmt)上で、ゲストVMからの通信を許可する宛先の一覧(issue #696)。
 	// ここに列挙されていない宛先への通信は拒否される(ゲストVM同士の通信を含む)。
 	// 例: [{"description":"prometheus","cidr":"10.245.0.1/32","protocol":"tcp","port":9090}]
@@ -238,7 +244,7 @@ type ClusterConfig struct {
 
 	// apt-cacher-ng連携の有効/無効フラグ(issue #696)。
 	// true の場合のみ、新規作成するUbuntu/Debian系ゲストにAPTプロキシ設定
-	// (http://10.245.0.1:3142)を自動書き込みする。apt-cacher-ngが実際に到達可能な
+	// (mgmtのホストアドレス:3142)を自動書き込みする。apt-cacher-ngが実際に到達可能な
 	// 環境(パッケージインストール済み、ACL許可リストにも登録済み)でのみ有効化すること。
 	// false（省略時）の場合、ゲストのAPT設定には一切手を加えない。
 	AptCacherNGEnabled bool `json:"apt_cacher_ng_enabled"`
@@ -390,6 +396,7 @@ func defaultConfig() *MarmotdConfig {
 			CephEnabled:                       false,
 			CephCrushRuleByClass:              make(map[string]string),
 			CephPoolByClass:                   make(map[string]string),
+			ManagementNetworkCIDR:             DefaultManagementNetworkCIDR,
 			ManagementNetworkACLAllow:         []ManagementNetworkACLAllowEntry{},
 			AptCacherNGEnabled:                false,
 		},
@@ -436,6 +443,7 @@ func normalizeConfig(cfg *MarmotdConfig) *MarmotdConfig {
 		normalized.DNSUpstreamAllowCIDRs = allowed
 	}
 	normalized.DefaultUnderlayInterface = strings.TrimSpace(normalized.DefaultUnderlayInterface)
+	normalized.ManagementNetworkCIDR = normalized.ManagementCIDR()
 	if normalized.OverlayMTU < 0 {
 		normalized.OverlayMTU = 0
 	}
@@ -583,6 +591,9 @@ func SetRuntimeConfig(cfg *MarmotdConfig) {
 	db.SetStorageClassesEnabled(normalized.StorageClassesEnabled)
 	db.SetStorageClassVolumeGroups(storageClassVolumeGroups)
 	util.SetAptCacherNGEnabled(normalized.AptCacherNGEnabled)
+	if prefix, err := netip.ParsePrefix(normalized.ManagementHostAddress()); err == nil {
+		util.SetAptCacherNGAddress(prefix.Addr().String())
+	}
 }
 
 func CurrentConfig() *MarmotdConfig {
@@ -622,6 +633,9 @@ func LoadConfig(path string) (*MarmotdConfig, error) {
 		return nil, err
 	}
 	if err := validateCephConfig(normalized); err != nil {
+		return nil, err
+	}
+	if err := validateManagementNetworkCIDR(normalized); err != nil {
 		return nil, err
 	}
 	return normalized, nil

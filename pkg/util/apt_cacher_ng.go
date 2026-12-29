@@ -15,3 +15,17 @@ func SetAptCacherNGEnabled(enabled bool) {
 func IsAptCacherNGEnabled() bool {
 	return aptCacherNGEnabled.Load()
 }
+
+var aptCacherNGAddress atomic.Pointer[string]
+
+// SetAptCacherNGAddress は、ゲストに書き込むAPTプロキシのアドレス(mgmtのホストアドレス)を切り替える。
+func SetAptCacherNGAddress(address string) {
+	aptCacherNGAddress.Store(&address)
+}
+
+func aptCacherNGProxyAddress() string {
+	if address := aptCacherNGAddress.Load(); address != nil {
+		return *address
+	}
+	return managementNetworkAptCacherAddress
+}

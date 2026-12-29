@@ -107,6 +107,20 @@ root@marmot1:/tmp# systemctl status etcd
 ```
 
 
+## mgmt ネットワークの CIDR（入れ子構成では必須）
+
+外側の Marmot は、仮想マシンに mgmt の NIC（`10.245.0.0/16`）を付けます。内側のクラスタも同じ CIDR を使うと、内側のゲストへの応答が外側の NIC から出て、DNS などが通らなくなります。
+内側のクラスタは、`marmotd.json` で、外側と重ならない CIDR を指定してください。全ノードで同じ値にします。
+
+```json
+"management_network_cidr": "10.246.0.0/16",
+```
+
+あわせて、`management_network_acl_allow` の `10.245.0.1/32` を `10.246.0.1/32` に変更します。`host-bridge-default` の nameserver に `10.245.0.1` を指定している場合は、それも変更します。
+共有設定を使うクラスタでは、`maadm cluster config push` で反映します。
+
+この値は、mgmt ネットワークを作る前に指定します。作成後に変更すると、marmotd は起動に失敗します。
+
 ## marmot のクラスタ設定
 
 以下３点を修正する。

@@ -44,6 +44,7 @@ var restartRequiredClusterConfigKeys = []string{
 	"tls_cert_file",
 	"tls_key_file",
 	"management_network_acl_allow",
+	"management_network_cidr",
 }
 
 // storageClassesKey は、共有側のクラス名と、ノードの volume_group を結合した結果（NodeConfig のキー）。

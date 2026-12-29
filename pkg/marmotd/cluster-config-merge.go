@@ -35,9 +35,10 @@ var legacyClusterConfigKeys = []string{"dns_upstream_allow_cidrs", "dns_client_a
 // 起動を妨げないよう受け付け、値は無視して警告する。
 var movedToNodeConfigKeys = []string{"dns_listen_addr"}
 
-// node_overrides で上書きできない共有項目。host-bridge の IP ネットワークは、etcd 上の
-// 1 つのオブジェクトとして管理されるため、ノードごとに異なる範囲で更新すると競合する。
+// node_overrides で上書きできない共有項目。host-bridge の IP ネットワークと mgmt の IP ネットワークは、
+// etcd 上の 1 つのオブジェクトとして管理されるため、ノードごとに異なる範囲で更新すると競合する。
 var nonOverridableClusterConfigKeys = map[string]struct{}{
+	"management_network_cidr":   {},
 	"host-bridge-ip-net-addr":   {},
 	"host-bridge-ip-addr-start": {},
 	"host-bridge-ip-addr-end":   {},
@@ -326,6 +327,9 @@ func ApplyClusterConfig(local *MarmotdConfig, nodeStorageClasses []StorageClassE
 		return nil, err
 	}
 	if err := validateCephConfig(normalized); err != nil {
+		return nil, err
+	}
+	if err := validateManagementNetworkCIDR(normalized); err != nil {
 		return nil, err
 	}
 	result.Config = normalized

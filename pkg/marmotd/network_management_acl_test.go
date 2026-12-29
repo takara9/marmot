@@ -118,7 +118,7 @@ func TestValidateExistingManagementNetwork_RejectsIncompatibleConfiguration(t *t
 		t.Fatal("validateExistingManagementNetwork() error = nil, want incompatibility error")
 	}
 	for _, want := range []string{
-		"cidr must be " + ManagementNetworkCIDR,
+		"cidr must be " + DefaultManagementNetworkCIDR,
 		"overlayMode must be geneve",
 		"bridgeName must be " + api.OVNIntegrationBridgeName,
 		"label " + api.NetworkLabelACLEnforced + " must be true",
@@ -145,8 +145,8 @@ func TestReconcileManagementNetworkSpec_NormalizesReservedSettings(t *testing.T)
 
 	reconcileManagementNetworkSpec(&vnet)
 
-	if vnet.Spec.IPNetworkAddress == nil || *vnet.Spec.IPNetworkAddress != ManagementNetworkCIDR {
-		t.Fatalf("IPNetworkAddress = %v, want %q", vnet.Spec.IPNetworkAddress, ManagementNetworkCIDR)
+	if vnet.Spec.IPNetworkAddress == nil || *vnet.Spec.IPNetworkAddress != DefaultManagementNetworkCIDR {
+		t.Fatalf("IPNetworkAddress = %v, want %q", vnet.Spec.IPNetworkAddress, DefaultManagementNetworkCIDR)
 	}
 	if vnet.Spec.BridgeName == nil || *vnet.Spec.BridgeName != api.OVNIntegrationBridgeName {
 		t.Fatalf("BridgeName = %v, want %q", vnet.Spec.BridgeName, api.OVNIntegrationBridgeName)
@@ -173,9 +173,32 @@ func newReservedManagementNetworkForTest() api.VirtualNetwork {
 			Labels: &labels,
 		},
 		Spec: api.VirtualNetworkSpec{
-			IPNetworkAddress: util.StringPtr(ManagementNetworkCIDR),
+			IPNetworkAddress: util.StringPtr(DefaultManagementNetworkCIDR),
 			BridgeName:       util.StringPtr(api.OVNIntegrationBridgeName),
 			OverlayMode:      &overlayMode,
 		},
+	}
+}
+
+func TestConfiguredManagementNetworkCIDRIsUsed(t *testing.T) {
+	orig := CurrentConfig()
+	t.Cleanup(func() { SetRuntimeConfig(orig) })
+	cfg := defaultConfig()
+	cfg.ManagementNetworkCIDR = "10.246.0.0/16"
+	SetRuntimeConfig(cfg)
+
+	if got := CurrentConfig().ManagementHostAddress(); got != "10.246.0.1/16" {
+		t.Fatalf("ManagementHostAddress() = %q, want 10.246.0.1/16", got)
+	}
+	if ns := managementNetworkNameserversFromConfig(); ns == nil || ns.Addresses == nil || (*ns.Addresses)[0] != "10.246.0.1" {
+		t.Fatalf("nameservers = %v, want 10.246.0.1", ns)
+	}
+	vnet := newReservedManagementNetworkForTest()
+	if err := validateExistingManagementNetwork(vnet); err == nil {
+		t.Fatal("validateExistingManagementNetwork() accepted the default CIDR")
+	}
+	reconcileManagementNetworkSpec(&vnet)
+	if err := validateExistingManagementNetwork(vnet); err != nil || *vnet.Spec.IPNetworkAddress != "10.246.0.0/16" {
+		t.Fatalf("reconciled CIDR = %q, error = %v", *vnet.Spec.IPNetworkAddress, err)
 	}
 }

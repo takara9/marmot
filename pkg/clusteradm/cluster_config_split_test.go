@@ -52,6 +52,7 @@ const fullMarmotdJSON = `{
   "ceph_crush_rule_by_class": {"hdd": "rule-hdd"},
   "ceph_pool_by_class": [{"storageClass": "hdd", "pool": "marmot-hdd"}],
   "management_network_acl_allow": [{"description": "dns", "cidr": "10.245.0.1/32", "protocol": "udp", "port": 53}],
+  "management_network_cidr": "10.245.0.0/16",
   "apt_cacher_ng_enabled": true
 }`
 

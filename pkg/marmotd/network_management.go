@@ -17,13 +17,35 @@ import (
 // ManagementNetworkName はマネジメント専用ネットワークの予約名(issue #696)。
 const ManagementNetworkName = db.ManagementNetworkName
 
-// ManagementNetworkCIDR はマネジメント専用ネットワークの固定IPネット(issue #696)。
-const ManagementNetworkCIDR = "10.245.0.0/16"
+// DefaultManagementNetworkCIDR は management_network_cidr を省略した場合の mgmt の IP ネットワーク(issue #696)。
+const DefaultManagementNetworkCIDR = "10.245.0.0/16"
 
-// ManagementNetworkHostAddress は、Marmotホスト自身がmgmtネットワーク上で使用する
-// 固定IP(issue #696)。AllocateIP()はネットワークアドレス+1(ゲートウェイ相当)を
+// ManagementCIDR は、マネジメント専用ネットワークの IP ネットワークを返す。
+func (c *MarmotdConfig) ManagementCIDR() string {
+	if c == nil || strings.TrimSpace(c.ManagementNetworkCIDR) == "" {
+		return DefaultManagementNetworkCIDR
+	}
+	return strings.TrimSpace(c.ManagementNetworkCIDR)
+}
+
+// ManagementHostAddress は、Marmotホスト自身がmgmtネットワーク上で使用する固定IP
+// (ネットワークアドレス+1)を、プレフィックス長付きで返す(issue #696)。AllocateIP()はこのアドレスを
 // 予約領域として自動的にスキップするため、ゲストVMへのIPAM払い出しと衝突しない。
-const ManagementNetworkHostAddress = "10.245.0.1/16"
+func (c *MarmotdConfig) ManagementHostAddress() string {
+	prefix, err := netip.ParsePrefix(c.ManagementCIDR())
+	if err != nil {
+		return ""
+	}
+	return netip.PrefixFrom(prefix.Masked().Addr().Next(), prefix.Bits()).String()
+}
+
+func validateManagementNetworkCIDR(cfg *MarmotdConfig) error {
+	prefix, err := netip.ParsePrefix(cfg.ManagementCIDR())
+	if err != nil || !prefix.Addr().Is4() || prefix != prefix.Masked() || prefix.Bits() > 29 {
+		return fmt.Errorf("management_network_cidr must be an IPv4 network address with a prefix of /29 or shorter: %q", cfg.ManagementCIDR())
+	}
+	return nil
+}
 
 // MaxGuestNetworkInterfaces は、ゲストOS側のインターフェース名対応表
 // (CreateNetplanInterfaces/CreateAlpineInterfaces の固定6要素配列)が
@@ -74,7 +96,7 @@ func (m *Marmot) EnsureManagementNetwork() error {
 			Labels: &labels,
 		},
 		Spec: api.VirtualNetworkSpec{
-			IPNetworkAddress: util.StringPtr(ManagementNetworkCIDR),
+			IPNetworkAddress: util.StringPtr(CurrentConfig().ManagementCIDR()),
 			// ゲストNICをOVN統合ブリッジへ直接接続し、OVN ACLを実効化する(issue #696)。
 			BridgeName: util.StringPtr(api.OVNIntegrationBridgeName),
 		},
@@ -96,7 +118,7 @@ func (m *Marmot) EnsureManagementNetwork() error {
 		return err
 	}
 
-	slog.Debug("management network created", "name", ManagementNetworkName, "cidr", ManagementNetworkCIDR)
+	slog.Debug("management network created", "name", ManagementNetworkName, "cidr", CurrentConfig().ManagementCIDR())
 	return nil
 }
 
@@ -133,7 +155,7 @@ func reconcileManagementNetworkSpec(vnet *api.VirtualNetwork) {
 	if vnet == nil {
 		return
 	}
-	vnet.Spec.IPNetworkAddress = util.StringPtr(ManagementNetworkCIDR)
+	vnet.Spec.IPNetworkAddress = util.StringPtr(CurrentConfig().ManagementCIDR())
 	vnet.Spec.BridgeName = util.StringPtr(api.OVNIntegrationBridgeName)
 	overlayMode := api.Geneve
 	vnet.Spec.OverlayMode = &overlayMode
@@ -150,8 +172,9 @@ func managementNetworkDrift(vnet *api.VirtualNetwork) []string {
 	}
 
 	var drift []string
-	if vnet.Spec.IPNetworkAddress == nil || strings.TrimSpace(*vnet.Spec.IPNetworkAddress) != ManagementNetworkCIDR {
-		drift = append(drift, fmt.Sprintf("cidr must be %s", ManagementNetworkCIDR))
+	cidr := CurrentConfig().ManagementCIDR()
+	if vnet.Spec.IPNetworkAddress == nil || strings.TrimSpace(*vnet.Spec.IPNetworkAddress) != cidr {
+		drift = append(drift, fmt.Sprintf("cidr must be %s", cidr))
 	}
 	if vnet.Spec.OverlayMode == nil || !strings.EqualFold(strings.TrimSpace(string(*vnet.Spec.OverlayMode)), string(api.Geneve)) {
 		drift = append(drift, "overlayMode must be geneve")

@@ -32,7 +32,7 @@ func TestDeployVirtualNetworkRejectsManagementNetworkWithoutCIDR(t *testing.T) {
 	if err == nil {
 		t.Fatal("DeployVirtualNetwork() error = nil, want rejection for mgmt without ipNetworkAddress")
 	}
-	if !strings.Contains(err.Error(), ManagementNetworkCIDR) {
-		t.Fatalf("error = %q, want it to mention %s", err.Error(), ManagementNetworkCIDR)
+	if !strings.Contains(err.Error(), DefaultManagementNetworkCIDR) {
+		t.Fatalf("error = %q, want it to mention %s", err.Error(), DefaultManagementNetworkCIDR)
 	}
 }

@@ -967,7 +967,7 @@ func (c *networkController) ensureOverlayMeshForNetwork(fabric networkfabric.Net
 			}
 		} else {
 			if ovnFabric, ok := fabric.(*networkfabric.OVNFabric); ok {
-				if err := ovnFabric.EnsureHostPresencePort(&vnet, marmotd.ManagementNetworkHostAddress); err != nil {
+				if err := ovnFabric.EnsureHostPresencePort(&vnet, marmotd.CurrentConfig().ManagementHostAddress()); err != nil {
 					return fmt.Errorf("ensure management network host presence failed: %w", err)
 				}
 				// mgmt-hostポートの準備完了後にDNSフォワーダーを起動する(issue #696)。
