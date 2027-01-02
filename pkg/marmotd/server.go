@@ -2029,8 +2029,9 @@ func (m *Marmot) UpdateServerById(id string, serverSpec api.Server) error {
 func (m *Marmot) SyncServerResourcesManage(id string) error {
 	sv, err := m.Db.GetServerById(id)
 	if err != nil {
-		slog.Error("GetServerById()", "err", err)
-		return err
+		// 読み取りの失敗は VM の異常ではない。エラーを返すと ERROR に更新されるため、次の周期で再試行する
+		slog.Warn("サーバー情報を読み取れないため、リソースの照合をスキップ", "serverId", id, "err", err)
+		return nil
 	}
 
 	if sv.Metadata.InstanceName == nil || strings.TrimSpace(*sv.Metadata.InstanceName) == "" {
@@ -2160,6 +2161,49 @@ func (m *Marmot) reconcileRunningDomainState(id, instanceName string) bool {
 	default:
 		return false
 	}
+}
+
+// etcdReadFailureMessagePrefix は、サーバー情報の読み取り失敗で ERROR になったサーバーのステータスメッセージ。
+const etcdReadFailureMessagePrefix = "サーバー設定(CPU/Memory)の反映に失敗: etcd get failed: "
+
+// judgeErrorRecovery は、ERROR の Server を RUNNING に戻せるかを判定する。
+// 対象は、etcd の読み取り失敗で ERROR になり、VM が実行中のものに限る。
+func judgeErrorRecovery(getState func(name string) (virt.DomainState, error), sv api.Server) (bool, error) {
+	if sv.Status == nil || sv.Status.StatusCode != db.SERVER_ERROR ||
+		sv.Status.Message == nil || !strings.HasPrefix(*sv.Status.Message, etcdReadFailureMessagePrefix) {
+		return false, nil
+	}
+	if sv.Metadata.InstanceName == nil || strings.TrimSpace(*sv.Metadata.InstanceName) == "" {
+		return false, nil
+	}
+	state, err := getState(*sv.Metadata.InstanceName)
+	if err != nil {
+		return false, err
+	}
+	return state == virt.DomainStateRunning, nil
+}
+
+// ReconcileErrorServerManage は、etcd の読み取り失敗で ERROR になった Server を、VM が実行中なら RUNNING に戻す。
+// 実状態を取得できない場合は状態を変えず、次の周期で再確認する。
+func (m *Marmot) ReconcileErrorServerManage(id string) error {
+	sv, err := m.Db.GetServerById(id)
+	if err != nil {
+		slog.Error("GetServerById()", "err", err)
+		return err
+	}
+	recoverable, err := judgeErrorRecovery(queryLibvirtDomainState, sv)
+	if err != nil {
+		slog.Warn("libvirt ドメインの実状態を取得できないため、ERROR の復帰をスキップ", "serverId", id, "err", err)
+		return nil
+	}
+	if !recoverable {
+		return nil
+	}
+
+	slog.Info("etcd の読み取り失敗で ERROR になったサーバーを RUNNING に戻す", "serverId", id, "instanceName", *sv.Metadata.InstanceName)
+	msg := "VM が実行中であることを確認したため RUNNING に復帰"
+	m.updateServerStatusIfObserved(id, db.SERVER_ERROR, *sv.Metadata.InstanceName, db.SERVER_RUNNING, msg)
+	return nil
 }
 
 // stoppedDomainVerdict は、STOPPED の Server に対する libvirt 実状態の判定結果。
