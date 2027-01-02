@@ -107,7 +107,7 @@ func StartInternalDNSServer(ctx context.Context, node string, etcdUrl string, cf
 func parseDNSUpstreamAllowCIDRs(cfg *marmotd.MarmotdConfig) ([]netip.Prefix, error) {
 	cidrs := append([]string(nil), cfg.DNSUpstreamAllowCIDRs...)
 	if isWildcardDNSListenAddr(cfg.DNSListenAddr) {
-		cidrs = append(cidrs, marmotd.ManagementNetworkCIDR)
+		cidrs = append(cidrs, cfg.ManagementCIDR())
 	} else if host, _, err := net.SplitHostPort(cfg.DNSListenAddr); err == nil {
 		// mgmt DNSフォワーダーは dns_listen_addr のホストIPから上位へ転送するため、その/32を許可する
 		if ip, err := netip.ParseAddr(host); err == nil {
@@ -244,9 +244,14 @@ func (c *controller) handleRequest(w dns.ResponseWriter, r *dns.Msg) {
 	reply, _, err := c.client.Exchange(r, c.Upstream)
 	if err != nil {
 		dns.HandleFailed(w, r)
+		slog.Warn("Failed to resolve IP address by forwarding external DNS server", "q.Name", q.Name, "err", err)
 		return
 	}
-	_ = w.WriteMsg(reply)
+	// 受信した応答は圧縮指定が落ちており、そのまま送るとクライアントの受信上限を超えることがある
+	reply.Compress = true
+	if err := w.WriteMsg(reply); err != nil {
+		slog.Warn("Failed to send DNS response", "q.Name", q.Name, "client", w.RemoteAddr(), "err", err)
+	}
 }
 
 // isInOwnDomain は qname が自己ドメイン(domain)自身またはその配下かを返す。

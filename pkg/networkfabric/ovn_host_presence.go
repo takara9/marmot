@@ -1,7 +1,9 @@
 package networkfabric
 
 import (
+	"errors"
 	"fmt"
+	"syscall"
 
 	"github.com/takara9/marmot/api"
 	"github.com/vishvananda/netlink"
@@ -73,7 +75,8 @@ func (o *OVNFabric) RemoveHostPresencePort(vnet *api.VirtualNetwork) error {
 	return nil
 }
 
-// ensureLinkAddress はlinkに指定CIDRのIPアドレスが無ければ追加する(冪等)。
+// ensureLinkAddress はlinkのIPv4アドレスをipCIDRだけにする(冪等)。linkはmarmot専用のポートなので、
+// management_network_cidr の変更前のアドレスが残らないように削除する。
 func ensureLinkAddress(link netlink.Link, ipCIDR string) error {
 	desired, err := netlink.ParseAddr(ipCIDR)
 	if err != nil {
@@ -86,11 +89,15 @@ func ensureLinkAddress(link netlink.Link, ipCIDR string) error {
 	}
 	for _, addr := range existing {
 		if addr.IPNet.String() == desired.IPNet.String() {
-			return nil
+			continue
+		}
+		// プライマリの削除で先に消えたセカンダリは、EADDRNOTAVAIL になる
+		if err := netlink.AddrDel(link, &addr); err != nil && !errors.Is(err, syscall.EADDRNOTAVAIL) {
+			return fmt.Errorf("failed to delete stale address %s on %s: %w", addr.IPNet, link.Attrs().Name, err)
 		}
 	}
 
-	if err := netlink.AddrAdd(link, desired); err != nil {
+	if err := netlink.AddrReplace(link, desired); err != nil {
 		return fmt.Errorf("failed to add address %s on %s: %w", ipCIDR, link.Attrs().Name, err)
 	}
 	return nil

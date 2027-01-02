@@ -82,6 +82,12 @@ func StartNetController(node string, etcdUrl string, deletionDelaySeconds int) (
 		return nil, err
 	}
 
+	// management_network_cidr の変更は、起動時にだけ反映する
+	if err := c.marmot.ApplyManagementNetworkCIDR(); err != nil {
+		slog.Error("Failed to apply management network CIDR", "err", err)
+		return nil, err
+	}
+
 	// マネジメント専用ネットワーク(mgmt)が無ければ作成する(issue #696)
 	if err := c.marmot.EnsureManagementNetwork(); err != nil {
 		slog.Error("Failed to ensure management network", "err", err)
@@ -967,7 +973,7 @@ func (c *networkController) ensureOverlayMeshForNetwork(fabric networkfabric.Net
 			}
 		} else {
 			if ovnFabric, ok := fabric.(*networkfabric.OVNFabric); ok {
-				if err := ovnFabric.EnsureHostPresencePort(&vnet, marmotd.ManagementNetworkHostAddress); err != nil {
+				if err := ovnFabric.EnsureHostPresencePort(&vnet, marmotd.CurrentConfig().ManagementHostAddress()); err != nil {
 					return fmt.Errorf("ensure management network host presence failed: %w", err)
 				}
 				// mgmt-hostポートの準備完了後にDNSフォワーダーを起動する(issue #696)。

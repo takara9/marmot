@@ -152,6 +152,10 @@ func TestApplyClusterConfig_RejectsInvalidKeys(t *testing.T) {
 		{"storage_classes in overrides", `{}`, `{"storage_classes":[]}`, `key "storage_classes"`},
 		{"host-bridge range in overrides", `{}`, `{"host-bridge-ip-addr-start":"192.168.1.200"}`, `key "host-bridge-ip-addr-start"`},
 		{"host-bridge default in overrides", `{}`, `{"host-bridge-default":{"netmasklen":24}}`, `key "host-bridge-default"`},
+		{"management network CIDR in overrides", `{}`, `{"management_network_cidr":"10.246.0.0/16"}`, `key "management_network_cidr"`},
+		{"management network CIDR is a host address", `{"management_network_cidr":"10.246.0.1/16"}`, "", "management_network_cidr"},
+		{"management network CIDR is IPv6", `{"management_network_cidr":"fd00::/64"}`, "", "management_network_cidr"},
+		{"management network CIDR is too small", `{"management_network_cidr":"10.246.0.0/30"}`, "", "management_network_cidr"},
 		{"overrides is not an object", `{}`, `"text"`, "must be a JSON object"},
 		{"invalid session_idle_timeout", `{"session_idle_timeout":"forever"}`, "", ""},
 	}

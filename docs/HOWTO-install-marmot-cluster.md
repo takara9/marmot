@@ -44,7 +44,7 @@ etcdの可用性は、etcdクラスタを構成することで対応を計画し
 |---|---|---|
 | ノード固有 | `node_name`、`dns_listen_addr`、`default_underlay_interface`、`os_volume_group`、`data_volume_group`、`iscsi_server`、`storage_classes[].volume_group` | 各ノードの `/etc/marmot/marmotd.json` |
 | 起動用 | `etcd_url` | 各ノードの `/etc/marmot/marmotd.json`（マスターの etcd を指す） |
-| 共有 | `domain`、`api_listen_addr`、`api-advertise-host-bridge-address`、`dns_upstream`、`dns_client_allow_cidrs`、`overlay_mtu`、`host-bridge-*`、`os_images`、`loki_push_url`、`tls_cert_file`、`tls_key_file`、`ceph_*`、各種タイムアウトなど | etcd |
+| 共有 | `domain`、`api_listen_addr`、`api-advertise-host-bridge-address`、`dns_upstream`、`dns_client_allow_cidrs`、`overlay_mtu`、`management_network_cidr`、`host-bridge-*`、`os_images`、`loki_push_url`、`tls_cert_file`、`tls_key_file`、`ceph_*`、各種タイムアウトなど | etcd |
 | ノードごとの上書き | 共有項目のうち、特定のノードだけ値を変えたいもの | etcd（`node_overrides`） |
 
 全項目の分類は、[MEMO-cluster-shared-config.md](MEMO-cluster-shared-config.md) を参照してください。
@@ -56,7 +56,7 @@ etcdの可用性は、etcdクラスタを構成することで対応を計画し
 - 共有設定は、`/var/lib/marmot/cluster-config.cache.json` にキャッシュされます。起動時に etcd へ届かない場合は、このキャッシュで起動します。
 - `push` した共有設定の変更は、稼働中の marmotd が検知して、次の項目だけを、再起動なしで反映します。
   各種タイムアウト、`session_idle_timeout`、`api-advertise-host-bridge-address`、`ceph_*`、`image_sync_http_allowed_heads`、`storage_classes_enabled` と `storage_classes`、`apt_cacher_ng_enabled`（新しく作る VM から効きます）。
-- 上記以外の項目（`domain`、`api_listen_addr`、`dns_upstream`、`dns_client_allow_cidrs`、`overlay_mtu`、`host-bridge-*`、`deletion_delay_seconds`、`os_images`、`loki_push_url`、`tls_*`、`management_network_acl_allow`）は、反映に marmotd の再起動が必要です。変更を検知した marmotd は、ログに警告を出します。
+- 上記以外の項目（`domain`、`api_listen_addr`、`dns_upstream`、`dns_client_allow_cidrs`、`overlay_mtu`、`host-bridge-*`、`deletion_delay_seconds`、`os_images`、`loki_push_url`、`tls_*`、`management_network_acl_allow`、`management_network_cidr`）は、反映に marmotd の再起動が必要です。変更を検知した marmotd は、ログに警告を出します。
 - 変更が不正な場合（値の誤り、`ceph_enabled` で `/etc/ceph` が無い場合など）や、etcd から読めない場合、marmotd は現在の設定を保持して、ログにエラーを出します。`journalctl -u marmot` で確認してください。
 
 ### 共有設定の編集と反映

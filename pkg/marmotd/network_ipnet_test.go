@@ -3,6 +3,7 @@ package marmotd_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -210,5 +211,102 @@ var _ = Describe("VirtualPrivateNetworksUpperlayer", Ordered, func() {
 			Expect(err).NotTo(HaveOccurred())
 			GinkgoWriter.Println("GetIpNetworkById result:", string(jsonBytes))
 		})
+	})
+})
+
+var _ = Describe("management network CIDR の変更", Ordered, func() {
+	const (
+		etcdPort  = 29379
+		etcdImage = "ghcr.io/takara9/etcd:3.6.5"
+		nodeName  = "hvc"
+		newCIDR   = "10.246.0.0/16"
+	)
+	var (
+		m      *marmotd.Marmot
+		vnetID string
+	)
+
+	ipNetworkCIDR := func() string {
+		vnet, err := m.Db.GetVirtualNetworkById(vnetID)
+		Expect(err).NotTo(HaveOccurred())
+		ipnet, err := m.Db.GetIpNetworkById(vnetID, *vnet.Spec.IpNetworkId)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(*vnet.Spec.IPNetworkAddress).To(Equal(*ipnet.AddressMaskLen))
+		return *ipnet.AddressMaskLen
+	}
+
+	BeforeAll(func() {
+		output, err := exec.Command("docker", "run", "-d", "-p", fmt.Sprintf("%d:2379", etcdPort), "--rm", etcdImage).CombinedOutput()
+		Expect(err).NotTo(HaveOccurred(), string(output))
+		containerID := string(output[:12])
+		DeferCleanup(func() { _ = exec.Command("docker", "stop", containerID).Run() })
+
+		database, err := db.NewDatabase(fmt.Sprintf("http://127.0.0.1:%d", etcdPort))
+		Expect(err).NotTo(HaveOccurred())
+		Eventually(func() error {
+			_, err := database.GetVirtualNetworkByName(marmotd.ManagementNetworkName)
+			return err
+		}, 30*time.Second, time.Second).Should(MatchError(db.ErrNotFound))
+		m = &marmotd.Marmot{Db: database, NodeName: nodeName}
+
+		original := marmotd.CurrentConfig()
+		DeferCleanup(func() { marmotd.SetRuntimeConfig(original) })
+
+		Expect(m.EnsureManagementNetwork()).To(Succeed())
+		vnet, err := m.Db.GetVirtualNetworkByName(marmotd.ManagementNetworkName)
+		Expect(err).NotTo(HaveOccurred())
+		vnetID = api.VirtualNetworkID(vnet)
+		ipNetID, err := m.Db.CreateIpNetwork(vnetID, &api.IPNetwork{AddressMaskLen: vnet.Spec.IPNetworkAddress})
+		Expect(err).NotTo(HaveOccurred())
+		vnet.Spec.IpNetworkId = util.StringPtr(ipNetID)
+		Expect(m.Db.UpdateVirtualNetworkById(vnetID, vnet)).To(Succeed())
+
+		cfg := marmotd.CurrentConfig()
+		cfg.ManagementNetworkCIDR = newCIDR
+		marmotd.SetRuntimeConfig(cfg)
+	})
+
+	It("ゲストに IP を割り当てている間は変更しない", func() {
+		vnet, err := m.Db.GetVirtualNetworkById(vnetID)
+		Expect(err).NotTo(HaveOccurred())
+		ip, _, err := m.Db.AllocateIP(vnetID, *vnet.Spec.IpNetworkId, "guest1")
+		Expect(err).NotTo(HaveOccurred())
+
+		Expect(m.ApplyManagementNetworkCIDR()).To(MatchError(ContainSubstring("allocated to guests")))
+		Expect(ipNetworkCIDR()).To(Equal(marmotd.DefaultManagementNetworkCIDR))
+		Expect(m.Db.ReleaseIP(vnetID, *vnet.Spec.IpNetworkId, ip)).To(Succeed())
+	})
+
+	It("確認後に割り当てられた IP がある場合は置き換えない", func() {
+		vnet, err := m.Db.GetVirtualNetworkById(vnetID)
+		Expect(err).NotTo(HaveOccurred())
+		oldID := *vnet.Spec.IpNetworkId
+		ip, _, err := m.Db.AllocateIP(vnetID, oldID, "guest1")
+		Expect(err).NotTo(HaveOccurred())
+
+		_, err = m.Db.ReplaceUnusedIpNetwork(vnetID, oldID, &api.IPNetwork{AddressMaskLen: util.StringPtr(newCIDR)})
+		var inUse *db.IPNetworkInUseError
+		Expect(errors.As(err, &inUse)).To(BeTrue())
+		Expect(ipNetworkCIDR()).To(Equal(marmotd.DefaultManagementNetworkCIDR))
+		Expect(m.Db.GetIpNetworks(vnetID)).To(HaveLen(1))
+		Expect(m.Db.ReleaseIP(vnetID, oldID, ip)).To(Succeed())
+	})
+
+	It("head ではないノードは変更しない", func() {
+		other := &marmotd.Marmot{Db: m.Db, NodeName: "other"}
+		Expect(other.ApplyManagementNetworkCIDR()).To(Succeed())
+		Expect(ipNetworkCIDR()).To(Equal(marmotd.DefaultManagementNetworkCIDR))
+	})
+
+	It("head ノードは指定の CIDR で作り直す", func() {
+		Expect(m.ApplyManagementNetworkCIDR()).To(Succeed())
+		Expect(ipNetworkCIDR()).To(Equal(newCIDR))
+		Expect(m.EnsureManagementNetwork()).To(Succeed())
+
+		vnet, err := m.Db.GetVirtualNetworkById(vnetID)
+		Expect(err).NotTo(HaveOccurred())
+		ip, _, err := m.Db.AllocateIP(vnetID, *vnet.Spec.IpNetworkId, "guest2")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(ip).To(Equal("10.246.0.2"))
 	})
 })

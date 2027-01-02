@@ -202,6 +202,53 @@ func TestHandleRequestMixedCaseRegisteredName(t *testing.T) {
 	}
 }
 
+func TestHandleRequestKeepsForwardedReplyCompressed(t *testing.T) {
+	const qname = "host.example.test."
+
+	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("failed to start test upstream listener: %v", err)
+	}
+	upstream := &dns.Server{PacketConn: conn, Handler: dns.HandlerFunc(func(w dns.ResponseWriter, r *dns.Msg) {
+		m := new(dns.Msg)
+		m.SetReply(r)
+		m.Compress = true
+		for i := range 20 {
+			m.Answer = append(m.Answer, &dns.A{
+				Hdr: dns.RR_Header{Name: qname, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 60},
+				A:   net.IPv4(192, 0, 2, byte(i)),
+			})
+		}
+		_ = w.WriteMsg(m)
+	})}
+	go func() { _ = upstream.ActivateAndServe() }()
+	defer func() { _ = conn.Close() }()
+
+	c := &controller{
+		Upstream: conn.LocalAddr().String(),
+		client:   &dns.Client{},
+		lookupDNSRecord: func(context.Context, string) ([]byte, bool, error) {
+			return nil, false, nil
+		},
+	}
+	request := new(dns.Msg)
+	request.SetQuestion(qname, dns.TypeA)
+	writer := &testDNSResponseWriter{}
+
+	c.handleRequest(writer, request)
+
+	if writer.msg == nil || len(writer.msg.Answer) != 20 {
+		t.Fatalf("response = %v, want 20 answers", writer.msg)
+	}
+	packed, err := writer.msg.Pack()
+	if err != nil {
+		t.Fatalf("failed to pack response: %v", err)
+	}
+	if len(packed) > dns.MinMsgSize {
+		t.Fatalf("response size = %d, want <= %d", len(packed), dns.MinMsgSize)
+	}
+}
+
 func TestShouldForwardUpstream(t *testing.T) {
 	tests := []struct {
 		name string
@@ -368,20 +415,24 @@ func TestParseDNSUpstreamAllowCIDRs(t *testing.T) {
 	tests := []struct {
 		name        string
 		listenAddr  string
+		mgmtCIDR    string
+		clientIP    string
 		mgmtAllowed bool
 	}{
-		{name: "wildcard listener allows management network", listenAddr: "0.0.0.0:53", mgmtAllowed: true},
-		{name: "specific listener does not allow management network", listenAddr: "127.0.0.1:53"},
+		{name: "wildcard listener allows management network", listenAddr: "0.0.0.0:53", clientIP: "10.245.0.10", mgmtAllowed: true},
+		{name: "wildcard listener allows configured management network", listenAddr: "0.0.0.0:53", mgmtCIDR: "10.246.0.0/16", clientIP: "10.246.0.10", mgmtAllowed: true},
+		{name: "specific listener does not allow management network", listenAddr: "127.0.0.1:53", clientIP: "10.245.0.10"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg := &marmotd.MarmotdConfig{}
 			cfg.DNSListenAddr = tt.listenAddr
+			cfg.ManagementNetworkCIDR = tt.mgmtCIDR
 			allowed, err := parseDNSUpstreamAllowCIDRs(cfg)
 			if err != nil {
 				t.Fatalf("parseDNSUpstreamAllowCIDRs() error = %v", err)
 			}
-			addr := &net.UDPAddr{IP: net.ParseIP("10.245.0.10"), Port: 53000}
+			addr := &net.UDPAddr{IP: net.ParseIP(tt.clientIP), Port: 53000}
 			if got := shouldForwardUpstream(addr, allowed); got != tt.mgmtAllowed {
 				t.Fatalf("shouldForwardUpstream() = %v, want %v", got, tt.mgmtAllowed)
 			}

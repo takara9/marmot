@@ -1,6 +1,9 @@
 package marmotd
 
 import (
+	"log/slog"
+	"net"
+	"os"
 	"runtime"
 	"testing"
 )
@@ -58,6 +61,15 @@ func TestSourceFromPC(t *testing.T) {
 	}
 	if line, ok := source["line"].(int); !ok || line <= 0 {
 		t.Fatalf("line is missing or invalid: %#v", source["line"])
+	}
+}
+
+func TestAppendAttrKeepsErrorMessage(t *testing.T) {
+	attrs := map[string]interface{}{}
+	appendAttr(attrs, "", slog.Any("err", &net.OpError{Op: "read", Net: "udp", Err: os.ErrDeadlineExceeded}))
+
+	if got, want := attrs["err"], "read udp: i/o timeout"; got != want {
+		t.Fatalf("err attr = %#v, want %q", got, want)
 	}
 }
 

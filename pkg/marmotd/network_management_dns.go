@@ -16,7 +16,8 @@ import (
 const ManagementDNSForwarderPort = 53
 
 // managementDNSForwarderTimeout は上位(internal-dns)への問い合わせタイムアウト。
-const managementDNSForwarderTimeout = 3 * time.Second
+// internal-dnsの外部DNS待ち(5秒)より長くし、その応答(失敗時はSERVFAIL)を中継できるようにする。
+const managementDNSForwarderTimeout = 6 * time.Second
 
 // managementDNSForwarderBufferSize はDNSメッセージ受信用バッファサイズ(EDNS0を考慮し4096バイト)。
 const managementDNSForwarderBufferSize = 4096
@@ -53,9 +54,9 @@ func EnsureManagementDNSForwarder(cfg *MarmotdConfig) error {
 		return nil
 	}
 
-	prefix, err := netip.ParsePrefix(ManagementNetworkHostAddress)
+	prefix, err := netip.ParsePrefix(cfg.ManagementHostAddress())
 	if err != nil {
-		return fmt.Errorf("invalid management network host address %q: %w", ManagementNetworkHostAddress, err)
+		return fmt.Errorf("invalid management network host address %q: %w", cfg.ManagementHostAddress(), err)
 	}
 	listenAddr := net.JoinHostPort(prefix.Addr().String(), fmt.Sprintf("%d", ManagementDNSForwarderPort))
 
@@ -98,12 +99,13 @@ func isWildcardDNSListenAddr(addr string) bool {
 }
 
 // managementNetworkNameserversFromConfig は、mgmt NIC用のnameserverを返す(issue #696)。
-// EnsureManagementDNSForwarder が Marmotホスト自身の ManagementNetworkHostAddress(10.245.0.1)
+// EnsureManagementDNSForwarder が Marmotホスト自身の ManagementHostAddress
 // で待ち受けるため、ゲストVMはmgmtネットワーク経由でそのアドレスへ問い合わせる。
 func managementNetworkNameserversFromConfig() *api.Nameservers {
-	prefix, err := netip.ParsePrefix(ManagementNetworkHostAddress)
+	hostAddress := CurrentConfig().ManagementHostAddress()
+	prefix, err := netip.ParsePrefix(hostAddress)
 	if err != nil {
-		slog.Error("invalid ManagementNetworkHostAddress", "value", ManagementNetworkHostAddress, "err", err)
+		slog.Error("invalid management network host address", "value", hostAddress, "err", err)
 		return nil
 	}
 	addrs := []string{prefix.Addr().String()}

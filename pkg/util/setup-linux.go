@@ -221,9 +221,8 @@ func setupLinuxMountedVolume(spec api.Server, mountPoint string) error {
 }
 
 // managementNetworkAptCacherAddress / managementNetworkAptCacherPort は
-// marmotd.ManagementNetworkHostAddress ("10.245.0.1")上で稼働するapt-cacher-ngの
-// 固定アドレス・ポート(issue #696)。pkg/marmotd が pkg/util に依存するため、
-// 循環参照を避けるためここに複製している。値を変更する場合は両方を同期すること。
+// mgmtのホストアドレス上で稼働するapt-cacher-ngの既定アドレスと固定ポート(issue #696)。
+// アドレスは management_network_cidr に合わせて SetAptCacherNGAddress で切り替える。
 const managementNetworkAptCacherAddress = "10.245.0.1"
 const managementNetworkAptCacherPort = 3142
 
@@ -238,7 +237,7 @@ func writeAptCacherNGProxyConfig(mountPoint string) error {
 	}
 
 	proxyFile := filepath.Join(aptConfDir, "95marmot-apt-cacher-ng")
-	content := fmt.Sprintf("Acquire::http::Proxy \"http://%s:%d\";\nAcquire::https::Proxy \"DIRECT\";\n", managementNetworkAptCacherAddress, managementNetworkAptCacherPort)
+	content := fmt.Sprintf("Acquire::http::Proxy \"http://%s:%d\";\nAcquire::https::Proxy \"DIRECT\";\n", aptCacherNGProxyAddress(), managementNetworkAptCacherPort)
 	if err := os.WriteFile(proxyFile, []byte(content), 0644); err != nil {
 		return fmt.Errorf("failed to write apt-cacher-ng proxy config: %w", err)
 	}
@@ -1349,7 +1348,7 @@ func waitForAnyDeviceFile(candidates []string, timeout time.Duration) {
 // sysfsのパーティションデバイスノードはNBDデバイス番号の使い回しで古い情報が残ることがあるため
 // 参照せず、オンディスクのパーティションテーブルを直接読む。pkg/marmotd にも同種のロジックが
 // あるが、pkg/marmotd は pkg/util に依存しており循環参照になるため、ここに複製している
-// (managementNetworkAptCacherAddress/Port と同じ理由。値を変更する場合は両方を同期すること)。
+// (managementNetworkAptCacherPort と同じ理由。値を変更する場合は両方を同期すること)。
 func findRootPartitionNumber(nbdDevice string) (int, error) {
 	out, err := exec.Command("parted", "-m", "-s", nbdDevice, "unit", "s", "print").CombinedOutput()
 	if err != nil {

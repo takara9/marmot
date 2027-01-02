@@ -51,7 +51,7 @@ func main() {
 	// SetRuntimeConfig 後に SetupDefaultLogger で Loki 対応ロガーに置き換えられる。
 	opts := &slog.HandlerOptions{
 		AddSource: true,
-		//Level:     slog.LevelDebug,
+		Level:     slog.LevelDebug,
 	}
 	logger := slog.New(slog.NewJSONHandler(os.Stderr, opts))
 	slog.SetDefault(logger)

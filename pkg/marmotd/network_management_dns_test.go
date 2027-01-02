@@ -63,6 +63,51 @@ func TestStartUDPDNSForwarder_RelaysQueryAndResponse(t *testing.T) {
 	}
 }
 
+func TestStartUDPDNSForwarder_RelaysResponseSlowerThanInternalDNSUpstreamTimeout(t *testing.T) {
+	upstream, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("failed to start test upstream listener: %v", err)
+	}
+	defer func() { _ = upstream.Close() }()
+	go func() {
+		buf := make([]byte, managementDNSForwarderBufferSize)
+		_, addr, err := upstream.ReadFrom(buf)
+		if err != nil {
+			return
+		}
+		// internal-dnsが外部DNS待ち(5秒)の後に応答するケース
+		time.Sleep(5200 * time.Millisecond)
+		_, _ = upstream.WriteTo([]byte("late-response"), addr)
+	}()
+
+	forwarderConn, err := startUDPDNSForwarder("127.0.0.1:0", upstream.LocalAddr().String())
+	if err != nil {
+		t.Fatalf("startUDPDNSForwarder() error = %v", err)
+	}
+	defer func() { _ = forwarderConn.Close() }()
+
+	client, err := net.Dial("udp", forwarderConn.LocalAddr().String())
+	if err != nil {
+		t.Fatalf("failed to dial forwarder: %v", err)
+	}
+	defer func() { _ = client.Close() }()
+
+	if _, err := client.Write([]byte("fake-dns-query")); err != nil {
+		t.Fatalf("failed to send query: %v", err)
+	}
+	if err := client.SetReadDeadline(time.Now().Add(8 * time.Second)); err != nil {
+		t.Fatalf("failed to set read deadline: %v", err)
+	}
+	buf := make([]byte, managementDNSForwarderBufferSize)
+	n, err := client.Read(buf)
+	if err != nil {
+		t.Fatalf("failed to read relayed response: %v", err)
+	}
+	if string(buf[:n]) != "late-response" {
+		t.Fatalf("relayed response = %q, want %q", buf[:n], "late-response")
+	}
+}
+
 func TestStartUDPDNSForwarder_InvalidListenAddrReturnsError(t *testing.T) {
 	if _, err := startUDPDNSForwarder("not-a-valid-addr", "127.0.0.1:53"); err == nil {
 		t.Fatal("startUDPDNSForwarder() error = nil, want error for invalid listen address")
