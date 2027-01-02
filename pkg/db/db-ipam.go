@@ -560,6 +560,126 @@ func (d *Database) DeleteIpNetworkById(vnetId, ipnetId string) error {
 	return d.DeleteJSON(key)
 }
 
+// ReplaceUnusedIpNetwork は、割り当てのない IP ネットワークの置き換えと仮想ネットワークの更新を、
+// 1つのトランザクションで行う。割り当てがある場合は IPNetworkInUseError を返す。
+func (d *Database) ReplaceUnusedIpNetwork(vnetID, oldID string, spec *api.IPNetwork) (string, error) {
+	if spec == nil || spec.AddressMaskLen == nil {
+		return "", fmt.Errorf("AddressMaskLen is required")
+	}
+	prefix, err := netip.ParsePrefix(*spec.AddressMaskLen)
+	if err != nil {
+		return "", fmt.Errorf("invalid AddressMaskLen: %w", err)
+	}
+	prefix = prefix.Masked()
+	desired, err := prepareIPNetwork(spec, prefix)
+	if err != nil {
+		return "", err
+	}
+	vnetKey := NetworkPrefix + "/" + vnetID
+	poolPrefix := vnetKey + "/ip_network/"
+	oldKey := poolPrefix + oldID
+	allocPrefix := oldKey + "/ip_address/"
+
+	for attempt := 0; attempt < 10; attempt++ {
+		var vnet api.VirtualNetwork
+		vnetResp, err := d.GetJSON(vnetKey, &vnet)
+		if err != nil {
+			return "", err
+		}
+		if vnet.Spec.IpNetworkId == nil || *vnet.Spec.IpNetworkId != oldID {
+			return "", fmt.Errorf("replace IP network %s: %w", oldID, ErrUpdateConflict)
+		}
+
+		// 旧プールが存在しない場合は、新しいプールの作成と vnet の更新だけを行う
+		var old api.IPNetwork
+		var oldRev int64
+		if oldResp, err := d.GetJSON(oldKey, &old); err == nil {
+			oldRev = oldResp.Kvs[0].ModRevision
+		} else if err != ErrNotFound {
+			return "", err
+		}
+		inUse, err := d.CheckIPnetInUse(vnetID, oldID)
+		if err != nil {
+			return "", err
+		}
+		if inUse {
+			allocations, err := d.GetAllocatedIPs(vnetID, oldID)
+			if err != nil {
+				return "", err
+			}
+			return "", &IPNetworkInUseError{Allocations: allocations}
+		}
+
+		ctx, cancel := context.WithTimeout(d.Ctx, 5*time.Second)
+		snapshot, err := d.Cli.Get(ctx, poolPrefix, etcd.WithPrefix(), etcd.WithLimit(1))
+		cancel()
+		if err != nil {
+			return "", fmt.Errorf("read IP network revision: %w", err)
+		}
+		networks, err := d.GetIpNetworks(vnetID)
+		if err != nil {
+			return "", err
+		}
+		id := ""
+		for _, other := range networks {
+			if other.Id == oldID {
+				continue
+			}
+			if other.AddressMaskLen == nil {
+				return "", fmt.Errorf("IP network %s has no addressMaskLen", other.Id)
+			}
+			otherPrefix, err := netip.ParsePrefix(*other.AddressMaskLen)
+			if err != nil {
+				return "", fmt.Errorf("invalid IP network %s: %w", other.Id, err)
+			}
+			if otherPrefix.Masked() == prefix {
+				id = other.Id
+			} else if prefix.Overlaps(otherPrefix.Masked()) {
+				return "", fmt.Errorf("%s: IP network %s", ErrOverlapsExistingNetwork, other.Id)
+			}
+		}
+
+		comparisons := []etcd.Cmp{
+			etcd.Compare(etcd.ModRevision(vnetKey), "=", vnetResp.Kvs[0].ModRevision),
+			etcd.Compare(etcd.ModRevision(oldKey), "=", oldRev),
+			etcd.Compare(etcd.Version(allocPrefix).WithPrefix(), "=", 0),
+			etcd.Compare(etcd.ModRevision(poolPrefix).WithPrefix(), "<", snapshot.Header.Revision+1),
+		}
+		ops := []etcd.Op{etcd.OpDelete(oldKey)}
+		if id == "" {
+			id = uuid.New().String()[:5]
+			desired.Id = id
+			data, err := json.Marshal(desired)
+			if err != nil {
+				return "", err
+			}
+			comparisons = append(comparisons, etcd.Compare(etcd.Version(poolPrefix+id), "=", 0))
+			ops = append(ops, etcd.OpPut(poolPrefix+id, string(data)))
+		}
+
+		normalizeVirtualNetworkID(&vnet, vnetKey)
+		vnet.Spec.IPNetworkAddress = util.StringPtr(*spec.AddressMaskLen)
+		vnet.Spec.IpNetworkId = util.StringPtr(id)
+		api.SetVirtualNetworkID(&vnet, vnetID)
+		vnetData, err := json.Marshal(vnet)
+		if err != nil {
+			return "", err
+		}
+		ops = append(ops, etcd.OpPut(vnetKey, string(vnetData)))
+
+		ctx, cancel = context.WithTimeout(d.Ctx, 5*time.Second)
+		result, err := d.Cli.Txn(ctx).If(comparisons...).Then(ops...).Commit()
+		cancel()
+		if err != nil {
+			return "", fmt.Errorf("replace IP network: %w", err)
+		}
+		if result.Succeeded {
+			return id, nil
+		}
+	}
+	return "", fmt.Errorf("replace IP network: %w", ErrUpdateConflict)
+}
+
 // IPネットワークのIDをセットして、そのネットワークからIPアドレスを一つ割り当てる。
 // 取得したIPアドレスは、仮想マシンやコンテナのネットワーク設定に使用される。
 // 渡したホストIDは、このホストによって使用中であることを示すために使用される。

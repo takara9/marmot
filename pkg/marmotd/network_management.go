@@ -144,27 +144,13 @@ func (m *Marmot) ApplyManagementNetworkCIDR() error {
 
 	vnetID := api.VirtualNetworkID(vnet)
 	oldCIDR := *vnet.Spec.IPNetworkAddress
-	allocated, err := m.Db.GetAllocatedIPs(vnetID, *vnet.Spec.IpNetworkId)
-	switch {
-	case errors.Is(err, db.ErrNotFound):
-		// 前回の作り直しが、古い IP ネットワークの削除後に中断した
-	case err != nil:
-		return err
-	case len(allocated) > 0:
-		return fmt.Errorf("cannot change the management network CIDR from %s to %s: %d addresses are allocated to guests; restore management_network_cidr", oldCIDR, cidr, len(allocated))
-	default:
-		if err := m.Db.DeleteIpNetworkById(vnetID, *vnet.Spec.IpNetworkId); err != nil {
-			return err
-		}
-	}
-
-	ipNetID, err := m.Db.CreateIpNetwork(vnetID, &api.IPNetwork{AddressMaskLen: util.StringPtr(cidr)})
-	if err != nil && (ipNetID == "" || !strings.Contains(err.Error(), db.ErrAlreadyExists)) {
-		return fmt.Errorf("failed to create the management network %s: %w", cidr, err)
-	}
-	patch := api.VirtualNetwork{Spec: api.VirtualNetworkSpec{IPNetworkAddress: util.StringPtr(cidr), IpNetworkId: util.StringPtr(ipNetID)}}
-	if err := m.Db.UpdateVirtualNetworkById(vnetID, patch); err != nil {
-		return err
+	// 確認と置き換えの間に IP が割り当てられないように、1つのトランザクションで行う
+	_, err = m.Db.ReplaceUnusedIpNetwork(vnetID, *vnet.Spec.IpNetworkId, &api.IPNetwork{AddressMaskLen: util.StringPtr(cidr)})
+	var inUse *db.IPNetworkInUseError
+	if errors.As(err, &inUse) {
+		return fmt.Errorf("cannot change the management network CIDR from %s to %s: %d addresses are allocated to guests; restore management_network_cidr", oldCIDR, cidr, len(inUse.Allocations))
+	} else if err != nil {
+		return fmt.Errorf("failed to change the management network to %s: %w", cidr, err)
 	}
 	slog.Info("management network CIDR changed", "from", oldCIDR, "to", cidr)
 	return nil

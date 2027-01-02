@@ -3,6 +3,7 @@ package marmotd_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -274,6 +275,21 @@ var _ = Describe("management network CIDR の変更", Ordered, func() {
 		Expect(m.ApplyManagementNetworkCIDR()).To(MatchError(ContainSubstring("allocated to guests")))
 		Expect(ipNetworkCIDR()).To(Equal(marmotd.DefaultManagementNetworkCIDR))
 		Expect(m.Db.ReleaseIP(vnetID, *vnet.Spec.IpNetworkId, ip)).To(Succeed())
+	})
+
+	It("確認後に割り当てられた IP がある場合は置き換えない", func() {
+		vnet, err := m.Db.GetVirtualNetworkById(vnetID)
+		Expect(err).NotTo(HaveOccurred())
+		oldID := *vnet.Spec.IpNetworkId
+		ip, _, err := m.Db.AllocateIP(vnetID, oldID, "guest1")
+		Expect(err).NotTo(HaveOccurred())
+
+		_, err = m.Db.ReplaceUnusedIpNetwork(vnetID, oldID, &api.IPNetwork{AddressMaskLen: util.StringPtr(newCIDR)})
+		var inUse *db.IPNetworkInUseError
+		Expect(errors.As(err, &inUse)).To(BeTrue())
+		Expect(ipNetworkCIDR()).To(Equal(marmotd.DefaultManagementNetworkCIDR))
+		Expect(m.Db.GetIpNetworks(vnetID)).To(HaveLen(1))
+		Expect(m.Db.ReleaseIP(vnetID, oldID, ip)).To(Succeed())
 	})
 
 	It("head ではないノードは変更しない", func() {
