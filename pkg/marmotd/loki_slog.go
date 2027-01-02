@@ -52,9 +52,12 @@ type lokiStream struct {
 }
 
 func SetupDefaultLogger(cfg *MarmotdConfig) (func(context.Context) error, error) {
+        //opts := &slog.HandlerOptions{
+        //	AddSource: true,
+        //	Level:     slog.LevelDebug,
+	//}
 	opts := &slog.HandlerOptions{
 		AddSource: true,
-		Level:     slog.LevelInfo,
 	}
 	base := slog.NewJSONHandler(os.Stderr, opts)
 

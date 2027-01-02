@@ -49,9 +49,12 @@ const (
 func main() {
 	// LoadConfig 失敗時のエラー出力用の仮ロガー。
 	// SetRuntimeConfig 後に SetupDefaultLogger で Loki 対応ロガーに置き換えられる。
+	//opts := &slog.HandlerOptions{
+	//	AddSource: true,
+	//	Level:     slog.LevelDebug,
+	//}
 	opts := &slog.HandlerOptions{
 		AddSource: true,
-		Level:     slog.LevelDebug,
 	}
 	logger := slog.New(slog.NewJSONHandler(os.Stderr, opts))
 	slog.SetDefault(logger)
