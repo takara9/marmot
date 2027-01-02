@@ -18,7 +18,7 @@ func TestSyncServerResourcesSkipsWhenEtcdReadTimesOut(t *testing.T) {
 	if err != nil {
 		t.Fatalf("etcd.New() error = %v", err)
 	}
-	defer cli.Close()
+	defer func() { _ = cli.Close() }()
 	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 	defer cancel()
 	m := &Marmot{Db: &db.Database{Cli: cli, Ctx: ctx}}
