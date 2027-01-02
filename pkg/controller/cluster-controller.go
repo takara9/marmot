@@ -180,7 +180,7 @@ func (c *clusterController) clusterControllerLoop() {
 			})
 			if err != nil {
 				// 保存できなかった場合は、保存済みの状態と食い違うため、処置せず、次の周期でやり直す
-				slog.Error("UpdateHostHealth() failed", "node", v.NodeName, "state", v.State, "err", err)
+				slog.Info("UpdateHostHealth() failed, next attempt will retry", "node", v.NodeName, "state", v.State, "err", err)
 				continue
 			}
 			logHealthTransition(v)
